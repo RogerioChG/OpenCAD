@@ -1,0 +1,12 @@
+[package]
+name = "ocs_electrical"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Electrical control-schematic engine (ladders, symbols, tags, wire numbers, cross-references, reports, audit) behind OpenCAD Studio's Electrical tab. Pure Rust: no codec, no UI."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
