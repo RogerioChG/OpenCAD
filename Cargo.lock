@@ -55,6 +55,7 @@ dependencies = [
  "ocs_base",
  "ocs_commands",
  "ocs_constraints",
+ "ocs_electrical",
  "ocs_geom",
  "ocs_io",
  "ocs_mcp",
@@ -4928,6 +4929,10 @@ version = "0.1.0"
 dependencies = [
  "nalgebra",
 ]
+
+[[package]]
+name = "ocs_electrical"
+version = "0.1.0"
 
 [[package]]
 name = "ocs_expr"

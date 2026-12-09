@@ -122,6 +122,7 @@ mod linetype_manager_tests;
 mod measurement;
 mod model_ops;
 mod civil;
+mod electrical;
 #[cfg(test)]
 mod civil_tests;
 mod civil_packages;
