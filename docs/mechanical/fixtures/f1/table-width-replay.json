@@ -3,6 +3,6 @@
   "sha256": "46ee79cd6065f15f4ebdb121c90f0e02cee24735436e60c4de5d1f269d6cd966",
   "bytes": 41396,
   "origin": "Public synthetic own-visual-fixture.dwg before material edit and column width property edit; GUI98d91fb0 reproduction",
-  "source_path": "/home/rogerio/.cache/opencad-mechanical-visual-1905/own-visual-fixture.dwg",
+  "source_path": "own-visual-fixture.dwg (local mechanical visual review cache; not distributed)",
   "scope": "Mechanical TABLE public set_properties columns/2/width25->40 replay; no profile or credentials"
 }
