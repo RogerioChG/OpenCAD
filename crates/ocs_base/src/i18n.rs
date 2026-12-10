@@ -1359,6 +1359,25 @@ mod tests {
         }
     }
 
+    /// The native save preflight names the drawing and the system error;
+    /// both are authored values the translation carries unchanged.
+    #[test]
+    fn save_preflight_failure_keeps_path_and_error_in_portuguese() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        let template = "Save failed: {}: {error}";
+        let path = "/obra/Ação çã/quadro: geral.dwg";
+        let error = "Permission denied (os error 13)";
+        let rendered = format!("Save failed: {path}: {error}");
+        let values = format_values(template, &rendered).expect("path and error values");
+        let (message, attribute) = catalog_ids(template).expect("save preflight key");
+        let mut translated = loader.get_attr(message, attribute);
+        for (index, value) in values.iter().enumerate() {
+            translated = translated.replace(&format!("__ocs_fmt_{index}__"), value);
+        }
+        assert_eq!(translated, format!("Falha ao salvar: {path}: {error}"));
+    }
+
     #[test]
     fn electrical_project_web_source_messages_preserve_paths_and_technical_errors() {
         let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
