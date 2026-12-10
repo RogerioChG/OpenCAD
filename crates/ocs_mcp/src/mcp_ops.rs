@@ -622,7 +622,7 @@ pub static PANEL_BUTTON: OpDef = OpDef {
 
 pub static PANEL_ACTION: OpDef = OpDef {
     name: "panel_action",
-    doc: "Fire ONE panel control's real GUI interaction without a window: `click` on an action-less button (the plugin's click event) or a typed `change` value on Checkbox/Choice/Text/Number drafts. The same Message the rendered widget would send; records, geometry and undo stay untouched.",
+    doc: "Fire ONE panel control's real GUI interaction without a window: `click` on an action-less button (the plugin's click event) or a typed `change` value on Checkbox/Choice/Tabs/Text/Number drafts (a Tabs change selects a page by index). The same Message the rendered widget would send; records, geometry and undo stay untouched.",
     batchable: false,
     params: &[
         req("panel_id", Ty::Str, "Registered native panel id."),
@@ -630,7 +630,7 @@ pub static PANEL_ACTION: OpDef = OpDef {
         opt(
             "action",
             Ty::EnumCi(&["click", "change"]),
-            "Defaults to click. Buttons support click; Checkbox/Choice/Text/Number support change (Color is picker-only).",
+            "Defaults to click. Buttons support click; Checkbox/Choice/Tabs/Text/Number support change (Color is picker-only).",
         ),
         opt(
             "value",

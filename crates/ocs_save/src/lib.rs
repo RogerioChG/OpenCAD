@@ -21,6 +21,8 @@ use document::{
 mod dwg_read_limits;
 mod dxf_reference_integrity;
 mod ifccad;
+mod legacy_dwg_units;
+pub use legacy_dwg_units::{prepare_legacy_dwg_units, restore_legacy_dwg_units};
 
 pub use dwg_read_limits::{
     dwg_decompressed_budget, dwg_decompression_budget_message, dwg_read_error_message,
@@ -38,7 +40,8 @@ pub use dxf_reference_integrity::{
 /// `graphic_data`.
 /// v6 selects the updated Document codec for external plot styles.
 /// v7 includes typed DWG FileDepList records in the serialized Document.
-pub const PROTOCOL_VERSION: u16 = 7;
+/// v8 preserves explicit R14 INSUNITS in a versioned compatibility XRecord.
+pub const PROTOCOL_VERSION: u16 = 8;
 
 /// Serialize a document to an in-memory byte buffer, format chosen by `ext`
 /// (`dxf` → DXF, a listed converter's extension → that converter, anything
@@ -64,6 +67,16 @@ pub fn serialize_document(doc: &Document, ext: &str) -> Result<Vec<u8>, String> 
     if let Some(format) = external_format(&ext) {
         return write_external(doc, format, false);
     }
+    // R14 has no INSUNITS header field. Keep compatibility data on the save
+    // copy, without mutating the caller's document or history.
+    let mut legacy;
+    let doc = if doc.version == document::DxfVersion::AC1014 {
+        legacy = doc.clone();
+        prepare_legacy_dwg_units(&mut legacy)?;
+        &legacy
+    } else {
+        doc
+    };
     let mut buf = std::io::Cursor::new(Vec::new());
     DwgWriter::write_to_writer(&mut buf, doc).map_err(|e| e.to_string())?;
     Ok(buf.into_inner())

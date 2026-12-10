@@ -23,7 +23,13 @@ fn def(id: &'static str, label: &'static str, icon: IconKind) -> ToolDef {
 
 /// Every command of the tab, for the command line's completion and help.
 pub const COMMANDS: &[&str] = &[
+    "AEPROJECT","AENEWPROJECT","AEOPENPROJECT","AECLOSEPROJECT","AEPROJECTPROPERTIES",
+    "AEADDDRAWINGS","AEADDCURRENT","AENEWSHEET","AESHEETPROPERTIES","AEMOVESHEETUP","AEMOVESHEETDOWN","AEREMOVESHEET","AEPREV","AENEXT",
+    "AESAVEPROJECT","AEREBUILDINDEX","AEPROJUPDATE","AEUTILITIES","AESETUPTITLEBLOCK","AEUPDATETITLEBLOCK",
+    "AECOPYPROJECT","AEZIPPROJECT","AEDELETEPROJECT","AEIMPORTPROJECT","AEIMPORTWDP","AEEXPORTWDP","AESURF","AESURFCONT",
+    "AEPLANFUNCTION","AEPLACEFUNCTION","AEUNPLACEFUNCTION","AEPROJECTUNDO","AEPROJECTREDO",
     "AEPROPERTIES",
+    "AECOMPONENTVIEW",
     "AECOMPONENT",
     "AERELAYMENU",
     "AEPUSHBUTTONSMENU",
@@ -52,6 +58,8 @@ pub const COMMANDS: &[&str] = &[
     "AESCHEMATICREPORT",
     "AEMISSINGCATREPORT",
     "AEAUDIT",
+    // Internal (no ribbon button): give every electrical object a stable id.
+    "AEASSIGNIDS",
 ];
 
 inventory::submit!(crate::command::CommandRegistration { names: COMMANDS });
@@ -71,7 +79,14 @@ impl CadModule for ElectricalModule {
             vec![
                 RibbonGroup {
                     title: "Project",
-                    tools: vec![RibbonItem::LargeTool(def("AEPROPERTIES", "Drawing Properties", icon!("properties")))],
+                    tools: vec![
+                        RibbonItem::LargeTool(def("AEPROJECT", "Project Manager", IconKind::Svg(include_bytes!("../../../../../assets/icons/sheetset.svg")))),
+                        RibbonItem::LabeledTool(def("AENEWPROJECT", "New Project", icon!("properties"))),
+                        RibbonItem::LabeledTool(def("AEOPENPROJECT", "Open Project", icon!("properties"))),
+                        RibbonItem::LabeledTool(def("AEPROJECTPROPERTIES", "Project Properties", icon!("properties"))),
+                        RibbonItem::LargeTool(def("AEPROPERTIES", "Drawing Properties", icon!("properties"))),
+                        RibbonItem::LargeTool(def("AECOMPONENTVIEW", "Components", icon!("component_view"))),
+                    ],
                 },
                 RibbonGroup {
                     title: "Insert Components",

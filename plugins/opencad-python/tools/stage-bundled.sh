@@ -48,19 +48,55 @@ mkdir -p "$stage_dir"
 cp "$source_library" "$stage_dir/$library"
 python3 - "$stage_dir/plugin.toml" "$(rustc --version)" "$ocs_repo/Cargo.lock" <<'PY'
 from pathlib import Path
+import json
 import re
 import sys
 
+def patched_acadrust_dir(workspace_manifest):
+    # `acadrust = { path = "..." }` in a [patch.*] section of the workspace
+    # manifest; the same reading as crates/ocs_plugin_api/build.rs.
+    in_patch = False
+    for line in workspace_manifest.read_text().splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            in_patch = line.startswith("[patch.")
+            continue
+        if not in_patch or not line.startswith("acadrust"):
+            continue
+        rest = line[len("acadrust"):].lstrip()
+        match = re.search(r'path\s*=\s*"([^"]+)"', rest)
+        if rest.startswith("=") and match:
+            return workspace_manifest.parent / match.group(1)
+    return None
+
+def vendored_source(lock, package):
+    # A codec patched to a local copy has no source in the lock. The copy's
+    # provenance manifest names the upstream commit it was taken from, which
+    # is what the host declares too (crates/ocs_plugin_api/build.rs).
+    vendor = patched_acadrust_dir(lock.parent / "Cargo.toml")
+    if vendor is None:
+        raise SystemExit(f"acadrust has no source in {lock} and no [patch] path")
+    provenance = vendor / "OCS_UPSTREAM_SHA256.json"
+    manifest = json.loads(provenance.read_text())
+    name = re.search(r'^name = "([^"]+)"$', package, re.M).group(1)
+    version = re.search(r'^version = "([^"]+)"$', package, re.M).group(1)
+    url, rev = manifest["source_url"], manifest["source_rev"]
+    if (manifest["package"], manifest["version"]) != (name, version):
+        raise SystemExit(f"{provenance} names {manifest['package']} {manifest['version']}, lock has {name} {version}")
+    if not url.startswith("https://") or not re.fullmatch(r"[0-9a-fA-F]{40}", rev):
+        raise SystemExit(f"{provenance}: source_url/source_rev must be an https URL and a full commit")
+    return f"git+{url}?rev={rev}#{rev}"
+
 def acadrust_source(path):
-    packages = re.findall(r"(?ms)^\[\[package\]\]\n(.*?)(?=^\[\[package\]\]|\Z)", Path(path).read_text())
+    lock = Path(path)
+    packages = re.findall(r"(?ms)^\[\[package\]\]\n(.*?)(?=^\[\[package\]\]|\Z)", lock.read_text())
     sources = []
     for package in packages:
         # The codec package is `acadrust`; `opencadcodec` is its name before
         # the rename, kept so older locks still stage.
         if re.search(r'^name = "(acadrust|opencadcodec)"$', package, re.M):
             match = re.search(r'^source = "([^"]+)"$', package, re.M)
-            if match:
-                sources.append(match.group(1))
+            sources.append(match.group(1) if match else vendored_source(lock, package))
     if len(sources) != 1:
         raise SystemExit(f"expected one acadrust source in {path}, found {len(sources)}")
     return sources[0]

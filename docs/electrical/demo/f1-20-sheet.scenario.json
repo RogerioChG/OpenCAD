@@ -1,0 +1,367 @@
+{
+  "name": "Gate F1 — vinte folhas",
+  "state": "Fixture specification; host must materialize DWGs and permanent SQLite, not an openable project yet",
+  "folders": [
+    "Comando",
+    "Potência",
+    "Pasta vazia"
+  ],
+  "defaults": {
+    "TAGFMT": "%F%N",
+    "WIREFMT": "%N",
+    "XREFFMT": "%S-%N"
+  },
+  "sheets": [
+    {
+      "number": "01",
+      "path": "folhas/folha-01.dwg",
+      "drawing": "EL-01",
+      "description": "Folha elétrica 01",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HCR1",
+          "TAG1": "K100",
+          "at": [
+            150,
+            0
+          ]
+        }
+      ],
+      "signals": []
+    },
+    {
+      "number": "02",
+      "path": "folhas/folha-02.dwg",
+      "drawing": "EL-02",
+      "description": "Folha elétrica 02",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HCR21",
+          "TAG2": "K100",
+          "at": [
+            60,
+            0
+          ]
+        }
+      ],
+      "signals": []
+    },
+    {
+      "number": "03",
+      "path": "folhas/folha-03.dwg",
+      "drawing": "EL-03",
+      "description": "Folha elétrica 03",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HCR21",
+          "TAG2": "K100",
+          "at": [
+            60,
+            0
+          ]
+        }
+      ],
+      "signals": []
+    },
+    {
+      "number": "04",
+      "path": "folhas/folha-04.dwg",
+      "drawing": "EL-04",
+      "description": "Folha elétrica 04",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HCR22",
+          "TAG2": "K100",
+          "at": [
+            60,
+            0
+          ]
+        }
+      ],
+      "signals": []
+    },
+    {
+      "number": "05",
+      "path": "folhas/folha-05.dwg",
+      "drawing": "EL-05",
+      "description": "Folha elétrica 05",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HPB11",
+          "TAG1": "S500",
+          "at": [
+            150,
+            0
+          ]
+        }
+      ],
+      "signals": [
+        {
+          "role": "source",
+          "code": "S-ENERGIA",
+          "at": [
+            50,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "number": "06",
+      "path": "folhas/folha-06.dwg",
+      "drawing": "EL-06",
+      "description": "Folha elétrica 06",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [
+        {
+          "symbol": "HLT1",
+          "TAG1": "H600",
+          "at": [
+            150,
+            0
+          ]
+        }
+      ],
+      "signals": [
+        {
+          "role": "destination",
+          "code": "S-ENERGIA",
+          "at": [
+            50,
+            0
+          ]
+        }
+      ]
+    },
+    {
+      "number": "07",
+      "path": "folhas/folha-07.dwg",
+      "drawing": "EL-07",
+      "description": "Folha elétrica 07",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "08",
+      "path": "folhas/folha-08.dwg",
+      "drawing": "EL-08",
+      "description": "Folha elétrica 08",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "09",
+      "path": "folhas/folha-09.dwg",
+      "drawing": "EL-09",
+      "description": "Folha elétrica 09",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "10",
+      "path": "folhas/folha-10.dwg",
+      "drawing": "EL-10",
+      "description": "Folha elétrica 10",
+      "folder": "Comando",
+      "section": "EL",
+      "subsection": "Comando",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "11",
+      "path": "folhas/folha-11.dwg",
+      "drawing": "EL-11",
+      "description": "Folha elétrica 11",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "12",
+      "path": "folhas/folha-12.dwg",
+      "drawing": "EL-12",
+      "description": "Folha elétrica 12",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "13",
+      "path": "folhas/folha-13.dwg",
+      "drawing": "EL-13",
+      "description": "Folha elétrica 13",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "14",
+      "path": "folhas/folha-14.dwg",
+      "drawing": "EL-14",
+      "description": "Folha elétrica 14",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "15",
+      "path": "folhas/folha-15.dwg",
+      "drawing": "EL-15",
+      "description": "Folha elétrica 15",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "16",
+      "path": "folhas/folha-16.dwg",
+      "drawing": "EL-16",
+      "description": "Folha elétrica 16",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "17",
+      "path": "folhas/folha-17.dwg",
+      "drawing": "EL-17",
+      "description": "Folha elétrica 17",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "18",
+      "path": "folhas/folha-18.dwg",
+      "drawing": "EL-18",
+      "description": "Folha elétrica 18",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "19",
+      "path": "folhas/folha-19.dwg",
+      "drawing": "EL-19",
+      "description": "Folha elétrica 19",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    },
+    {
+      "number": "20",
+      "path": "folhas/folha-20.dwg",
+      "drawing": "EL-20",
+      "description": "Folha elétrica 20",
+      "folder": "Potência",
+      "section": "EL",
+      "subsection": "Potência",
+      "components": [],
+      "signals": []
+    }
+  ],
+  "unplaced": {
+    "guid": "10000000-0000-4000-8000-000000000001",
+    "definition": "HCR1",
+    "TAG1": "K-RESERVA"
+  },
+  "pending_task": {
+    "op_id": "20000000-0000-4000-8000-000000000001",
+    "kind": "ui-gate-explicit-recovery",
+    "state": "Pending"
+  },
+  "oracles": {
+    "sheet_count": 20,
+    "coil": {
+      "sheet": "01",
+      "tag": "K100",
+      "no_refs": [
+        "02-100",
+        "03-100"
+      ],
+      "nc_refs": [
+        "04-100"
+      ]
+    },
+    "contacts": [
+      {
+        "sheet": "02",
+        "tag": "K100",
+        "parent_ref": "01-100"
+      },
+      {
+        "sheet": "03",
+        "tag": "K100",
+        "parent_ref": "01-100"
+      },
+      {
+        "sheet": "04",
+        "tag": "K100",
+        "parent_ref": "01-100"
+      }
+    ],
+    "signal": {
+      "code": "S-ENERGIA",
+      "source_sheet": "05",
+      "destination_sheet": "06"
+    },
+    "index_rebuild": "Compare canonical rows after removing only derivative index; GUIDs, unplaced function and task unchanged",
+    "copy": "New project ID; internal references preserved; independent source unchanged",
+    "zip": "Restored project keeps original ID and all permanent data; missing external dependency explicitly diagnosed",
+    "recovery": "Apply same recovered task twice; no duplicate functions, drawings or GUIDs",
+    "renumber": {
+      "start": 900,
+      "coil_tag": "K900",
+      "signal_network": "Equal nonempty WIRENO on source05 and destination06"
+    }
+  },
+  "title_block": {
+    "PROJ": "PROJECT_NAME",
+    "FOLHA": "SHEET_NUMBER"
+  }
+}

@@ -216,7 +216,7 @@ fn control_save_after_native_save_as_cannot_replace_the_previous_path() {
     let mut app = open_drawing(&path, true);
     let i = app.active_tab;
     let tab_id = app.tabs[i].id;
-    app.prepare_native_save(i);
+    app.prepare_native_save(i).expect("native save preparation succeeds");
     let task = app.queue_native_save(
         i,
         destination.clone(),

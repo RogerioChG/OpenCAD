@@ -636,6 +636,7 @@ pub fn ribbon_module_title(id: &str, fallback: &str) -> String {
         "mesh" => crate::tr!("ribbon-tab", "mesh"),
         "civil" => crate::tr!("ribbon-tab", "civil"),
         "electrical" => crate::tr!("ribbon-tab", "electrical"),
+        "mechanical" => crate::t!("Mechanical").into_owned(),
         "layout" => crate::tr!("ribbon-tab", "layout"),
         "manage" => crate::tr!("ribbon-tab", "manage"),
         "view" => crate::tr!("ribbon-tab", "view"),
@@ -1213,6 +1214,338 @@ mod tests {
             for attribute in attributes {
                 assert!(!loader.get_attr("donation", &attribute).is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn electrical_project_dynamic_labels_render_in_brazilian_portuguese() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        for (source, expected) in [
+            ("Electrical Project Manager", "Gerenciador de projetos elétricos"),
+            ("Planned Functions", "Funções planejadas"),
+            ("Pending Tasks", "Tarefas pendentes"),
+            ("Create or open an electrical project.", "Crie ou abra um projeto elétrico."),
+            ("Project sheets", "Folhas do projeto"),
+            ("Tag format (blank uses project)", "Formato da identificação (vazio usa o projeto)"),
+            ("Renumber components (1/0)", "Renumerar componentes (1/0)"),
+            ("Attribute=project or sheet field", "Atributo=campo do projeto ou da folha"),
+            ("Type project name to archive the project", "Digite o nome do projeto para arquivá-lo"),
+            ("Save project drawings before packaging.", "Salve os desenhos do projeto antes de compactá-lo."),
+        ] {
+            let (message, attribute) = catalog_ids(source).expect("dynamic label has a source key");
+            assert_eq!(loader.get_attr(message, attribute), expected, "{source}");
+        }
+        let template = "{}: duplicate object GUID {guid}; index was not replaced";
+        let rendered = "folhas/Painel çã.dwg: duplicate object GUID ABC-123; index was not replaced";
+        let values = format_values(template, rendered).expect("recover authored path and GUID");
+        assert_eq!(values, ["folhas/Painel çã.dwg", "ABC-123"]);
+        let (message, attribute) = catalog_ids(template).expect("runtime label key");
+        let mut translated = loader.get_attr(message, attribute);
+        for (index, value) in values.iter().enumerate() {
+            translated = translated.replace(&format!("__ocs_fmt_{index}__"), value);
+        }
+        assert_eq!(translated, "folhas/Painel çã.dwg: GUID de objeto duplicado ABC-123; o índice não foi substituído");
+    }
+
+    #[test]
+    fn electrical_project_picker_and_new_runtime_labels_render_in_portuguese() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        for (source, expected) in [
+            ("Open stored project", "Abrir projeto armazenado"),
+            ("Filter projects", "Filtrar projetos"),
+            ("No stored projects. Create a project or import a project package.", "Nenhum projeto armazenado. Crie um projeto ou importe um pacote de projeto."),
+            ("No projects match the filter.", "Nenhum projeto corresponde ao filtro."),
+            ("Project properties", "Propriedades do projeto"),
+            ("Drawing updated; awaiting database", "Desenho atualizado; aguardando o banco de dados"),
+            ("Needs recovery", "Requer recuperação"),
+            ("Pending", "Pendente"),
+            ("Sheet filename pattern (blank keeps names)", "Padrão dos nomes de arquivo das folhas (vazio mantém os nomes)"),
+            ("Missing or duplicate placed function representation {representation}", "Representação de função inserida ausente ou duplicada: __ocs_fmt_0__"),
+            ("Function representation {representation} is not a block", "A representação da função __ocs_fmt_0__ não é um bloco"),
+            ("Function {} refers to a missing project sheet", "A função __ocs_fmt_0__ refere-se a uma folha ausente do projeto"),
+            ("This drawing contains logical function links; import or copy the complete project package", "Este desenho contém vínculos de funções lógicas; importe ou copie o pacote completo do projeto"),
+            ("Invalid drawing representation GUID", "GUID de representação do desenho inválido"),
+        ] {
+            let (message, attribute) = catalog_ids(source).expect("catalog key");
+            assert_eq!(loader.get_attr(message, attribute), expected, "{source}");
+        }
+        let (message, attribute) = catalog_ids("Could not list stored projects: %{error}").unwrap();
+        let detail = "Projetos/ação.ocep: permission denied";
+        assert_eq!(
+            loader.get_attr(message, attribute).replace("__ocs_arg_error__", detail),
+            format!("Não foi possível listar os projetos armazenados: {detail}")
+        );
+        let source = "Project removed; recovery ZIP: {recovery_path}. Drawings and permanent databases were retained.";
+        let rendered = "Project removed; recovery ZIP: opfs/Ação/recuperação.zip. Drawings and permanent databases were retained.";
+        let values = format_values(source, rendered).expect("authored recovery path");
+        assert_eq!(values, ["opfs/Ação/recuperação.zip"]);
+        let (message, attribute) = catalog_ids(source).unwrap();
+        assert_eq!(loader.get_attr(message, attribute).replace("__ocs_fmt_0__", &values[0]),
+            "Projeto removido; ZIP de recuperação: opfs/Ação/recuperação.zip. Os desenhos e os bancos de dados permanentes foram mantidos.");
+    }
+
+    #[test]
+    fn electrical_project_freshness_archive_and_copy_preserve_authored_values() {
+        // A private loader avoids changing the process-wide UI locale.
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        for (source, expected) in [
+            ("Project manifest changed outside the active session", "O manifesto do projeto mudou fora da sessão ativa"),
+            ("Project source changed outside the active session; rebuild the index", "A fonte do projeto mudou fora da sessão ativa; reconstrua o índice"),
+            ("Project source changed during index construction; rebuild required", "A fonte do projeto mudou durante a construção do índice; é necessário reconstruí-lo"),
+            ("Project source changed while publishing the index; rebuild required", "A fonte do projeto mudou durante a publicação do índice; é necessário reconstruí-lo"),
+            ("Project source changed after saving; the local draft was preserved", "A fonte do projeto mudou após salvar; o rascunho local foi preservado"),
+            ("Permanent project sources changed during saving; rebuild the index", "As fontes permanentes do projeto mudaram durante o salvamento; reconstrua o índice"),
+            ("Project sources changed while publishing the saved index; rebuild required", "As fontes do projeto mudaram durante a publicação do índice salvo; é necessário reconstruí-lo"),
+            ("Project sources changed during archive preparation; manifest preserved", "As fontes do projeto mudaram durante a preparação do arquivo; o manifesto foi preservado"),
+            ("Recovery ZIP could not be verified; project manifest preserved", "Não foi possível verificar o ZIP de recuperação; o manifesto do projeto foi preservado"),
+            ("Recovery ZIP identity mismatch; project manifest preserved", "A identidade do ZIP de recuperação não corresponde; o manifesto do projeto foi preservado"),
+            ("Project source changed after recovery ZIP publication", "A fonte do projeto mudou após a publicação do ZIP de recuperação"),
+            ("Unknown sheet filename token; use number, drawing, description, name or index", "Token desconhecido no nome de arquivo da folha; use number, drawing, description, name ou index"),
+        ] {
+            let (message, attribute) = catalog_ids(source).expect("new diagnostic key");
+            assert_eq!(loader.get_attr(message, attribute), expected, "{source}");
+        }
+        // Form labels arrive as dynamic strings; the authored pattern is data.
+        let label = ["Sheet filename pattern", " (blank keeps names)"].concat();
+        let (message, attribute) = catalog_ids(&label).expect("dynamic pattern label");
+        assert_eq!(loader.get_attr(message, attribute),
+            "Padrão dos nomes de arquivo das folhas (vazio mantém os nomes)");
+        let path = "folhas/Ação {number}/Dínamo ①.dwg";
+        let owner = "folhas/Prévia çã.dwg";
+        let error = "acesso negado: usuário João; valor {$literal}";
+        let task = "opaque_future_v9";
+        let id = "ab12-éç-456";
+        for (template, rendered, expected) in [
+            ("Sheet filename is not portable to desktop filesystems: {path}",
+                format!("Sheet filename is not portable to desktop filesystems: {path}"),
+                format!("O nome de arquivo da folha não é portátil para sistemas de arquivos de desktop: {path}")),
+            ("Opaque project task {} ({}) preserved; CAD links in its payload could not be verified",
+                format!("Opaque project task {id} ({task}) preserved; CAD links in its payload could not be verified"),
+                format!("Tarefa opaca do projeto {id} ({task}) preservada; não foi possível verificar os vínculos CAD em seu conteúdo")),
+            ("Declared project dependency unavailable: {path}: {e}",
+                format!("Declared project dependency unavailable: {path}: {error}"),
+                format!("Dependência declarada do projeto indisponível: {path}: {error}")),
+            ("Project dependency unavailable ({owner} -> {path}): {}",
+                format!("Project dependency unavailable ({owner} -> {path}): {error}"),
+                format!("Dependência do projeto indisponível ({owner} -> {path}): {error}")),
+            ("External catalog {} is unavailable: {e}",
+                format!("External catalog {path} is unavailable: {error}"),
+                format!("O catálogo externo {path} está indisponível: {error}")),
+            ("External catalog {} is unavailable in this browser; import a local project catalog before rebuilding",
+                format!("External catalog {path} is unavailable in this browser; import a local project catalog before rebuilding"),
+                format!("O catálogo externo {path} está indisponível neste navegador; importe um catálogo local do projeto antes de reconstruir o índice")),
+            ("{error}; original project preserved, verified recovery ZIP retained: {path}",
+                format!("{error}; original project preserved, verified recovery ZIP retained: {path}"),
+                format!("{error}; o projeto original foi preservado e o ZIP de recuperação verificado foi mantido: {path}")),
+            ("Project destination already exists: {path}",
+                format!("Project destination already exists: {path}"),
+                format!("O destino do projeto já existe: {path}")),
+            ("{} copy", "Painel çã {number} copy".to_owned(), "Painel çã {number} cópia".to_owned()),
+        ] {
+            let (message, attribute) = catalog_ids(template).expect("formatted diagnostic key");
+            let values = format_values(template, &rendered).expect("authored values recoverable");
+            let mut translated = loader.get_attr(message, attribute);
+            for (index, value) in values.iter().enumerate() {
+                let marker = format!("__ocs_fmt_{index}__");
+                assert_eq!(translated.matches(&marker).count(), 1, "{template}");
+                translated = translated.replace(&marker, value);
+            }
+            assert_eq!(translated, expected, "{template}");
+            assert!(!translated.contains("__ocs_fmt_"), "unresolved placeholder");
+            for value in values { assert!(translated.contains(&value), "authored value changed"); }
+        }
+    }
+
+    #[test]
+    fn electrical_project_web_source_messages_preserve_paths_and_technical_errors() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        for (source, expected) in [
+            ("Missing OPFS project root", "Raiz OPFS do projeto ausente"),
+            ("Project sheet does not belong to the active OPFS root", "A folha do projeto não pertence à raiz OPFS ativa"),
+            ("Project source is not a sheet in the active manifest", "A fonte do projeto não é uma folha do manifesto ativo"),
+            ("Project source count exceeds the browser XREF budget", "A quantidade de fontes do projeto excede o limite XREF do navegador"),
+            ("Project sources exceed the browser XREF byte budget", "As fontes do projeto excedem o limite de bytes XREF do navegador"),
+            ("Duplicate selected source", "Fonte selecionada duplicada"),
+            ("Project manifest changed while preparing browser sources", "O manifesto do projeto mudou durante a preparação das fontes do navegador"),
+            ("Project source opening was cancelled", "A abertura da fonte do projeto foi cancelada"),
+            ("Project source read limit exceeds 64 MiB", "O limite de leitura da fonte do projeto excede 64 MiB"),
+            ("Invalid project source byte budget", "Limite de bytes da fonte do projeto inválido"),
+            ("Invalid saved source digest", "Hash da fonte salva inválido"),
+        ] {
+            let (message, attribute) = catalog_ids(source).expect("web source diagnostic key");
+            assert_eq!(loader.get_attr(message, attribute), expected, "{source}");
+        }
+        let guid = "12345678-abcd-4ef0-9012-0123456789ab";
+        let path = format!("opfs/Ação çã/Invalid saved source digest/{guid}/Project source read limit exceeds 64 MiB.dwg");
+        let error = format!("OS 13; Invalid saved source digest; Project source exceeds remaining byte budget: {path}; authored {{$literal}}");
+        for (template, rendered, expected) in [
+            ("Project source changed while preparing browser references: {source}",
+                format!("Project source changed while preparing browser references: {path}"),
+                format!("A fonte do projeto mudou durante a preparação das referências do navegador: {path}")),
+            ("Project source exceeds remaining byte budget: {path}",
+                format!("Project source exceeds remaining byte budget: {path}"),
+                format!("A fonte do projeto excede o limite de bytes restante: {path}")),
+            ("Could not prepare project source {source}: {error}",
+                format!("Could not prepare project source {path}: {error}"),
+                format!("Não foi possível preparar a fonte do projeto {path}: {error}")),
+        ] {
+            let values = format_values(template, &rendered).expect("authored source/error values");
+            let (message, attribute) = catalog_ids(template).expect("formatted web source key");
+            let mut translated = loader.get_attr(message, attribute);
+            for (index, value) in values.iter().enumerate() {
+                let marker = format!("__ocs_fmt_{index}__");
+                assert_eq!(translated.matches(&marker).count(), 1, "{template}");
+                translated = translated.replace(&marker, value);
+                assert!(translated.contains(value), "authored value changed");
+            }
+            assert_eq!(translated, expected, "{template}");
+            assert!(!translated.contains("__ocs_fmt_"));
+            assert!(translated.contains(guid));
+        }
+    }
+
+    #[test]
+    fn electrical_project_f16_options_and_errors_preserve_authored_values() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        // Labels arrive dynamically from project_form; option values stay data.
+        for (label, expected) in [
+            (["Renumber ", "ladder references (1/0)"].concat(), "Renumerar referências das escadas (1/0)"),
+            (["Starting ", "ladder reference"].concat(), "Referência inicial das escadas"),
+            (["Ladder reference ", "increment"].concat(), "Incremento das referências das escadas"),
+            (["Update ", "title blocks (1/0)"].concat(), "Atualizar carimbos (1/0)"),
+        ] {
+            let (message, attribute) = catalog_ids(&label).expect("dynamic F1.6 label");
+            assert_eq!(loader.get_attr(message, attribute), expected);
+        }
+        for (source, expected) in [
+            ("Ladder reference increment must be positive", "O incremento das referências das escadas deve ser positivo"),
+            ("Ambiguous ladder parts must be repaired before project renumbering", "Repare as partes ambíguas das escadas antes de renumerar o projeto"),
+            ("Invalid ladder record in project drawing", "Registro de escada inválido no desenho do projeto"),
+            ("Ladder reference numbering overflow", "Estouro na numeração das referências das escadas"),
+            ("Ladder part disappeared during preparation", "Uma parte da escada desapareceu durante a preparação"),
+            ("Invalid ladder reference text", "Texto de referência de escada inválido"),
+            ("Ladder reference text disagrees with its record", "O texto de referência da escada não corresponde ao seu registro"),
+            ("Fixed wire number must not be empty", "O número fixo do fio não pode estar vazio"),
+            ("Wire number format must contain %N", "O formato do número do fio deve conter %N"),
+            ("Wire numbering overflow", "Estouro na numeração dos fios"),
+        ] {
+            let (message, attribute) = catalog_ids(source).expect("F1.6 diagnostic key");
+            assert_eq!(loader.get_attr(message, attribute), expected);
+        }
+        let key = "ladder_increment";
+        let text = "Fiação çã/4294967295/%N/{autor}/Wire numbering overflow/12345678-abcd-4ef0-9012-0123456789ab";
+        for (template, rendered, expected) in [
+            ("Invalid project update option: {key}",
+                format!("Invalid project update option: {key}"),
+                format!("Opção de atualização do projeto inválida: {key}")),
+            ("Fixed wire number {text} is used by unrelated project networks",
+                format!("Fixed wire number {text} is used by unrelated project networks"),
+                format!("O número fixo do fio {text} é usado por redes não relacionadas do projeto")),
+        ] {
+            let values = format_values(template, &rendered).expect("authored F1.6 argument");
+            let (message, attribute) = catalog_ids(template).expect("formatted F1.6 key");
+            let mut translated = loader.get_attr(message, attribute);
+            for (index, value) in values.iter().enumerate() {
+                let marker = format!("__ocs_fmt_{index}__");
+                assert_eq!(translated.matches(&marker).count(), 1);
+                translated = translated.replace(&marker, value);
+            }
+            assert_eq!(translated, expected);
+            assert!(!translated.contains("__ocs_fmt_"));
+            for value in values { assert!(translated.contains(&value)); }
+        }
+    }
+
+    #[test]
+    fn f16_unrelated_signal_diagnostic_preserves_authored_code() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        let template = "Signal {code} touches multiple unrelated wire networks";
+        let (message, attribute) = catalog_ids(template).expect("signal diagnostic key");
+        for code in ["SIG-42", "Código ação/çã—①/{autor}", "Signal %N/12345678-abcd-4ef0-9012-0123456789ab/{$literal}"] {
+            let rendered = format!("Signal {code} touches multiple unrelated wire networks");
+            let values = format_values(template, &rendered).expect("authored signal code");
+            assert_eq!(values, [code]);
+            let translated = loader.get_attr(message, attribute);
+            assert_eq!(translated.matches("__ocs_fmt_0__").count(), 1);
+            let translated = translated.replace("__ocs_fmt_0__", code);
+            assert_eq!(translated, format!("O sinal {code} toca várias redes de fios não relacionadas"));
+            assert!(translated.contains(code));
+            assert!(!translated.contains("__ocs_fmt_0__"));
+        }
+    }
+
+    #[test]
+    fn wdp_import_modes_and_diagnostics_preserve_authored_values() {
+        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&loader, Language::PtBr).expect("Brazilian Portuguese resources");
+        for (source, expected) in [
+            (["Import mode", " (new or merge)"].concat(), "Modo de importação (new ou merge)"),
+            (["New project name", " (blank uses WDP name)"].concat(), "Nome do novo projeto (vazio usa o nome do WDP)"),
+            (["New project", " file"].concat(), "Arquivo do novo projeto"),
+            ("Choose explicitly: new project or merge into the active project (new/merge).".into(), "Escolha explicitamente: novo projeto ou mesclar no projeto ativo (new/merge)."),
+            ("Open a project before choosing WDP merge.".into(), "Abra um projeto antes de escolher a mesclagem WDP."),
+            ("WDP exceeds 512 KiB".into(), "O WDP excede 512 KiB"),
+            ("WDP sources exceed 64 MiB".into(), "As fontes WDP excedem 64 MiB"),
+            ("WDP source count exceeds 256".into(), "A quantidade de fontes WDP excede 256"),
+        ] {
+            let (message, attribute) = catalog_ids(&source).expect("WDP label/diagnostic key");
+            assert_eq!(loader.get_attr(message, attribute), expected);
+        }
+        let source = "pasta ação/12345678-abcd-4ef0-9012-0123456789ab/new-merge.dwg";
+        let owner = "a/homônimo.dwg";
+        let error = "OS 13; WDP source count exceeds 256; dado {$literal} new/merge";
+        let retained = vec![source, "pasta ação/new-merge.db"];
+        let attempted = source;
+        let reference = "fonts/Arial Autor çã.shx";
+        for (template, rendered, expected) in [
+            ("WDP dependency unavailable ({owner} -> {source}): {e}",
+                format!("WDP dependency unavailable ({owner} -> {source}): {error}"),
+                format!("Dependência WDP indisponível ({owner} -> {source}): {error}")),
+            ("Could not acquire WDP sources: {error}",
+                format!("Could not acquire WDP sources: {error}"),
+                format!("Não foi possível adquirir as fontes WDP: {error}")),
+            ("Could not create a project from WDP: {error}",
+                format!("Could not create a project from WDP: {error}"),
+                format!("Não foi possível criar um projeto a partir do WDP: {error}")),
+            ("WDP project destination already exists: {path}",
+                format!("WDP project destination already exists: {source}"),
+                format!("O destino do projeto WDP já existe: {source}")),
+            ("Font resource not provided: {reference} (drawing: {owner}). Original reference retained; font availability for rendering is not guaranteed.",
+                format!("Font resource not provided: {reference} (drawing: {owner}). Original reference retained; font availability for rendering is not guaranteed."),
+                format!("Recurso de fonte não fornecido: {reference} (desenho: {owner}). A referência original foi mantida; a disponibilidade da fonte para renderização não é garantida.")),
+            ("WDP source {source}: {error}",
+                format!("WDP source {source}: {error}"),
+                format!("Fonte WDP {source}: {error}")),
+            ("WDP dependency unavailable ({owner} -> {source}): authorized source is missing",
+                format!("WDP dependency unavailable ({owner} -> {source}): authorized source is missing"),
+                format!("Dependência WDP indisponível ({owner} -> {source}): a fonte autorizada está ausente")),
+            ("Captured WDP source disappeared: {source}",
+                format!("Captured WDP source disappeared: {source}"),
+                format!("A fonte WDP capturada desapareceu: {source}")),
+            ("Captured WDP source changed: {source}",
+                format!("Captured WDP source changed: {source}"),
+                format!("A fonte WDP capturada mudou: {source}")),
+            ("WDP merge requires explicit recovery; no automatic rollback: manifest={}, owner={}, logical={}; completed/retained={retained:?}; attempted (verify whether retained)={attempted}; {e}",
+                format!("WDP merge requires explicit recovery; no automatic rollback: manifest={}, owner={}, logical={}; completed/retained={retained:?}; attempted (verify whether retained)={attempted}; {error}",source,"12345678-abcd-4ef0-9012-0123456789ab","pasta ação/new-merge.db"),
+                format!("A mesclagem WDP exige recuperação explícita; sem reversão automática: manifesto={}, proprietário={}, lógico={}; concluídos/mantidos={retained:?}; tentativa (verifique se foi mantida)={attempted}; {error}",source,"12345678-abcd-4ef0-9012-0123456789ab","pasta ação/new-merge.db")),
+        ] {
+            let values = format_values(template, &rendered).expect("authored WDP arguments");
+            let (message, attribute) = catalog_ids(template).expect("formatted WDP key");
+            let mut translated = loader.get_attr(message, attribute);
+            for (index, value) in values.iter().enumerate() {
+                let marker=format!("__ocs_fmt_{index}__");
+                assert_eq!(translated.matches(&marker).count(),1);
+                translated=translated.replace(&marker,value);
+            }
+            assert_eq!(translated, expected);
+            assert!(!translated.contains("__ocs_fmt_"));
+            for value in values {assert!(translated.contains(&value));}
         }
     }
 

@@ -132,8 +132,11 @@ impl OpenCADStudio {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
         self.finish_pending_history(i);
+        self.ensure_saved_content(i);
+        let content = self.tabs[i].history.checkpoint.current_token();
         let checkpoint = self.block_edit_checkpoint(i);
         let main = std::mem::take(&mut self.tabs[i].history);
+        self.tabs[i].history.checkpoint.continue_at(content, false);
         let return_isolation = self.tabs[i].scene.session.visibility.object_isolation.clone();
         self.tabs[i].block_edit_history = Some(BlockEditHistory {
             main,
@@ -530,6 +533,33 @@ impl OpenCADStudio {
         Task::none()
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn observe_block_edit_material(&self, i: usize, stage: &str) {
+        let Some(root) = std::env::var_os("OCS_TOKEN_MATERIAL_EVIDENCE") else { return; };
+        let root = std::path::PathBuf::from(root);
+        std::fs::create_dir_all(&root).unwrap();
+        let tab = &self.tabs[i];
+        std::fs::write(root.join(format!("bsaveas-{stage}-resident.debug")),
+            format!("{:#?}", tab.scene.session.document)).unwrap();
+        if let Some(history) = tab.block_edit_history.as_ref() {
+            std::fs::write(root.join(format!("bsaveas-{stage}-checkpoint.debug")),
+                format!("{:#?}", history.checkpoint.document)).unwrap();
+            std::fs::write(root.join(format!("bsaveas-{stage}-checkpoint-structure.debug")),
+                format!("{:#?}", history.checkpoint.structure)).unwrap();
+            std::fs::write(root.join(format!("bsaveas-{stage}-state.json")),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "dirty":tab.dirty,"matches":self.content_matches_persisted(i),
+                    "path":tab.current_path,"generation":tab.document_generation,
+                    "editor":tab.active_block_edit_session().map(|session|session.block_name.as_str()),
+                    "checkpoint_dirty":history.checkpoint.dirty,
+                    "document_equals_checkpoint":tab.scene.session.document==history.checkpoint.document,
+                    "local_token":format!("{:?}",tab.history.checkpoint.current_token()),
+                    "parent_token":format!("{:?}",history.main.checkpoint.current_token()),
+                    "local_undo":tab.history.undo_stack.len(),"local_pending":tab.history.pending.is_some()
+                })).unwrap()).unwrap();
+        }
+    }
+
     pub(super) fn save_block_edit_as(&mut self, i: usize, raw: &str) -> bool {
         let Some(session) = self.tabs[i].active_block_edit_session() else {
             self.command_line
@@ -654,8 +684,13 @@ impl OpenCADStudio {
         let mut history = self.tabs[i].block_edit_history.take().unwrap();
         std::mem::swap(&mut self.tabs[i].history, &mut history.main);
         self.push_undo_entry(i, HistorySnapshot::Delta(Box::new(delta)));
+        // The copied definition and its preparation are already the after-image
+        // just recorded in the parent. Start the fresh editor history at that
+        // same C, rather than identifying the unchanged document as a new state.
+        let copied_content = self.tabs[i].history.checkpoint.current_token();
         std::mem::swap(&mut self.tabs[i].history, &mut history.main);
         self.tabs[i].history = HistoryState::default();
+        self.tabs[i].history.checkpoint.continue_at(copied_content, false);
         self.tabs[i].dirty = true;
         let session = self.tabs[i].active_block_edit_session_mut().unwrap();
         debug_assert_eq!(session.br_handle, source_handle);
@@ -696,19 +731,25 @@ impl OpenCADStudio {
         &mut self,
         i: usize,
         mut before: Document,
-        changes: &[(document::Handle, crate::scene::ChangeKind)],
-    ) {
+    ) -> Option<bool> {
         let tab = &mut self.tabs[i];
         let mut doc_snapshot = tab.scene.session.document.snapshot_structure();
         let before_snapshot = before.snapshot_structure();
         let structure_changed = before_snapshot != doc_snapshot;
         let _ = &mut doc_snapshot;
-        if changes.is_empty() && !structure_changed {
-            return;
-        }
         let doc = &tab.scene.session.document;
         let mut entity_diffs = Vec::new();
-        for &(handle, _) in changes {
+        // Include terminators/attributes materialized after the action diff,
+        // not only the initially reported action handles.
+        let mut seen = FxHashSet::default();
+        let handles: Vec<_> = before.entities().chain(doc.entities())
+            .map(|entity| entity.common().handle)
+            // entities() deliberately omits BLOCK/ENDBLK. A rewritten
+            // delimiter needs its own before/after body for exact replay.
+            .chain(before.block_records.iter().chain(doc.block_records.iter())
+                .flat_map(|record| [record.block_entity_handle, record.block_end_handle]))
+            .filter(|handle| !handle.is_null() && seen.insert(*handle)).collect();
+        for handle in handles {
             let a = before.get_entity_arc(handle);
             let b = doc.get_entity_arc(handle);
             let same = match (&a, &b) {
@@ -723,13 +764,13 @@ impl OpenCADStudio {
             }
         }
         if entity_diffs.is_empty() && !structure_changed {
-            return;
+            return None;
         }
         let Some(mut entry) = tab.history.last_undo_mut() else {
-            return;
+            return Some(false);
         };
         let HistorySnapshot::Delta(delta) = &mut *entry else {
-            return;
+            return Some(false);
         };
         for (handle, a, b) in entity_diffs {
             if let Some((_, _, after)) = delta.entities.iter_mut().find(|(h, _, _)| *h == handle) {
@@ -751,6 +792,7 @@ impl OpenCADStudio {
             });
         }
         delta.dirty_after = true;
+        Some(true)
     }
 
     pub(super) fn save_block_edit(&mut self, i: usize) -> bool {
@@ -797,6 +839,8 @@ impl OpenCADStudio {
         // state, with erased objects dropped from its states.
         let definition = session.br_handle;
         let mut save_changes = Vec::new();
+        let mut before_preparation = None;
+        let mut no_delta_structure = None;
         if self.block_edit_delta(i, true).is_some() {
             self.reconcile_block_edit_membership(i);
             self.finish_pending_history(i);
@@ -816,7 +860,7 @@ impl OpenCADStudio {
                 Ok(document) => {
                     let (action_changes, action_blocks) =
                         self.apply_action_document_diff(i, document);
-                    self.coalesce_saved_representations(i, before_sync, &action_changes);
+                    before_preparation = Some(before_sync);
                     save_changes.extend(action_changes);
                     // A dynamic block's references are drawn again too.
                     touched.extend(action_blocks);
@@ -827,6 +871,10 @@ impl OpenCADStudio {
                 }
             }
             self.tabs[i].scene.session.visibility.visibility_states.remove(&definition);
+        } else {
+            // With no user delta, only the following structure preparation
+            // runs. Observe that structure without an additional Document clone.
+            no_delta_structure = Some(self.tabs[i].scene.session.document.snapshot_structure());
         }
         // The saved definition advertises attributes because its body holds
         // them, so an attribute authored here marks the record and erasing the
@@ -838,12 +886,26 @@ impl OpenCADStudio {
             self.command_line.push_error(&error);
             return false;
         }
+        if let Some(before) = before_preparation {
+            match self.coalesce_saved_representations(i, before) {
+                Some(true) => self.reidentify_latest_history_after(i),
+                Some(false) => self.note_unrecorded_persistent_content(i),
+                None => {}
+            }
+        } else if no_delta_structure.is_some_and(|before|
+            before != self.tabs[i].scene.session.document.snapshot_structure()) {
+            // A repair without a recorded source is known new material,
+            // never inferred equal to a previously published image.
+            self.note_unrecorded_persistent_content(i);
+        }
         if let Some(delta) = self.block_edit_delta(i, true) {
             let mut history = self.tabs[i].block_edit_history.take().unwrap();
+            let content = self.tabs[i].history.checkpoint.current_token();
             std::mem::swap(&mut self.tabs[i].history, &mut history.main);
             self.push_undo_entry(i, HistorySnapshot::Delta(Box::new(delta)));
+            self.tabs[i].history.checkpoint.bind_latest_after(content);
             std::mem::swap(&mut self.tabs[i].history, &mut history.main);
-            self.tabs[i].dirty = true;
+            self.tabs[i].dirty = !self.restored_content_is_saved(i);
             for &(handle, _) in &save_changes {
                 self.tabs[i].scene.reseed_derived_caches(handle);
             }
@@ -870,6 +932,8 @@ impl OpenCADStudio {
         let Some(session) = self.tabs[i].block_edits.pop() else {
             return;
         };
+        let local_content = self.tabs[i].history.checkpoint.current_token();
+        let had_history = self.tabs[i].block_edit_history.is_some();
         if let Some(history) = self.tabs[i].block_edit_history.take() {
             if discard {
                 if let Some(pre_doc) = session.unpersisted_pre_document {
@@ -887,7 +951,13 @@ impl OpenCADStudio {
                 self.tabs[i].scene.models.block_meshes = history.checkpoint.block_meshes;
                 self.tabs[i].scene.models.solid_models = history.checkpoint.solid_models;
             }
+            let main_content = history.main.checkpoint.current_token();
             self.tabs[i].history = history.main;
+            if !discard && local_content != main_content {
+                // A direct keep-close without a parent commit retains the
+                // current content, but old parent transitions cannot certify it.
+                self.tabs[i].history.checkpoint.continue_at(local_content, true);
+            }
             self.tabs[i].scene.session.visibility.object_isolation = history.return_isolation;
         }
         self.tabs[i].active_block_edit = None;
@@ -901,6 +971,12 @@ impl OpenCADStudio {
             !discard,
         );
         self.cancel_attr_editor();
+        if had_history {
+            self.tabs[i].dirty = !self.restored_content_is_saved(i);
+        }
+        // Closing the source's Test Block tabs removes tabs from `self.tabs`;
+        // a test tab reordered before its source shifts this tab's index, so
+        // `i` must not be used after this point (callers re-resolve by id).
         self.discard_block_tests(self.tabs[i].id);
     }
 
@@ -1002,10 +1078,130 @@ impl OpenCADStudio {
             .iter()
             .any(|tab| tab.dirty && tab.block_test.is_none())
         {
-            self.pending.pending_close = Some(super::PendingClose::Quit);
+            self.pending.pending_close = Some(super::PendingClose::quit());
             self.open_unsaved_dialog_window()
         } else {
             self.exit_app()
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod coalesced_source_kind_tests {
+    use super::*;
+    use crate::io::xref_model::RefKind;
+    use crate::ui::window::xref_manager::XrefPaletteOp;
+    use document::entities::{Line, RasterImage};
+    use document::objects::{ImageDefinition, ObjectType};
+    use document::types::Vector3;
+
+    /// Restricted coalesce contract: the session producer is public and the
+    /// publication is real; preparation's entity change/coalesce is exercised
+    /// directly. This is not an end-to-end public dynamic BSAVE reproduction.
+    #[test]
+    fn image_session_source_becomes_persistent_only_when_coalesce_appends_material() {
+        let scratch = tempfile::tempdir().unwrap();
+        let png = scratch.path().join("source.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([32, 64, 96, 255])).save(&png).unwrap();
+        let drawing = scratch.path().join("coalesced-source.dwg");
+        let mut app = OpenCADStudio::new_for_test();
+        let new = app.automation_op(r#"{"op":"new"}"#);
+        assert_eq!(new["ok"], true, "{new}");
+        let i = app.active_tab;
+        app.prefs.backup_on_save = false;
+        app.push_undo_snapshot(i, "COALESCE FIXTURE");
+        let def_handle = app.tabs[i].scene.session.document.allocate_handle();
+        let mut definition = ImageDefinition::with_dimensions(png.to_string_lossy().as_ref(), 8, 8);
+        definition.handle = def_handle;
+        app.tabs[i].scene.session.document.objects.insert(def_handle, ObjectType::ImageDefinition(definition));
+        let mut raster = RasterImage::new(png.to_string_lossy().as_ref(), Vector3::ZERO, 8.0, 8.0);
+        raster.definition_handle = Some(def_handle);
+        app.tabs[i].scene.session.document.add_entity(EntityType::RasterImage(raster)).unwrap();
+        let line = app.tabs[i].scene.session.document.add_entity(EntityType::Line(
+            Line::from_points(Vector3::ZERO, Vector3::UNIT_X))).unwrap();
+        app.tabs[i].scene.define_block_raw("COALESCE_MARKER", Vector3::ZERO,
+            vec![EntityType::Line(Line::from_points(Vector3::ZERO, Vector3::UNIT_X))]);
+        app.tabs[i].dirty = true;
+        app.finish_all_pending_history();
+        let saved = app.automation_op(&serde_json::json!({"op":"save","path":drawing}).to_string());
+        assert_eq!(saved["ok"], true, "{saved}");
+        assert!(!app.tabs[i].dirty && app.content_matches_persisted(i));
+        let bytes_b = std::fs::read(&drawing).unwrap();
+        let token_b = app.tabs[i].history.checkpoint.current_token();
+        let line_b = app.tabs[i].scene.session.document.get_entity(line).unwrap().clone();
+        let record_b = app.tabs[i].scene.session.document.block_records.get("COALESCE_MARKER").unwrap().clone();
+        let end_b = app.tabs[i].scene.session.document.get_entity(record_b.block_end_handle).unwrap().clone();
+
+        app.refresh_xref_manager();
+        let image = app.xref_ui.xref_manager.entries.iter().position(|entry| entry.kind == RefKind::Image).unwrap();
+        let key = app.xref_ui.xref_manager.entries[image].key;
+        app.xref_ui.xref_manager.selected.insert(image);
+        let before_unload_document = app.tabs[i].scene.session.document.clone();
+        app.xref_manager_op(XrefPaletteOp::Unload);
+        app.finish_all_pending_history();
+        assert!(app.tabs[i].xref_unloaded.is_unloaded(key));
+        let source = app.tabs[i].history.undo_stack.last().unwrap();
+        let HistorySnapshot::Delta(delta) = source else { panic!("image session produces Delta"); };
+        assert!(delta.reference_session.is_some());
+        assert_eq!(app.tabs[i].scene.session.document, before_unload_document,
+            "the public image unload changed no drawing material");
+        assert!(delta.entities.is_empty() && delta.structure.is_none()
+            && delta.active_layer.is_none() && delta.visibility_states.is_none()
+            && delta.current_layout_before == delta.current_layout_after
+            && delta.parametric_constraints.is_empty() && delta.reference_designations.is_empty()
+            && delta.graph.is_none() && delta.named_parameters.is_none(),
+            "the image session source contains no persistent payload");
+        assert!(app.tabs[i].scene.session.document.block_records.iter().all(|record|
+            !record.flags.is_xref && !record.flags.is_xref_overlay),
+            "image loadedness cannot change an XREF block's persisted unloaded flag");
+        assert_eq!(app.tabs[i].history.checkpoint.current_token(), token_b);
+        assert!(!app.tabs[i].dirty && app.content_matches_persisted(i));
+
+        let unchanged = app.tabs[i].scene.session.document.clone();
+        assert_eq!(app.coalesce_saved_representations(i, unchanged), None,
+            "unchanged material does not promote a session-only source");
+        assert_eq!(app.tabs[i].history.checkpoint.current_token(), token_b);
+
+        let before_preparation = app.tabs[i].scene.session.document.clone();
+        let Some(EntityType::Line(current)) = app.tabs[i].scene.session.document.get_entity_mut(line)
+            else { unreachable!() };
+        current.end.x = 7.0;
+        // Exercise the actual delimiter preparer on a body that grew, rather
+        // than fabricate a marker after-image or rely only on line geometry.
+        let mut body = Line::from_points(Vector3::ZERO, Vector3::new(2.0, 3.0, 0.0));
+        body.common.owner_handle = record_b.handle;
+        let added = app.tabs[i].scene.session.document.add_entity(EntityType::Line(body)).unwrap();
+        let record = app.tabs[i].scene.session.document.block_records.get_mut("COALESCE_MARKER").unwrap();
+        if !record.entity_handles.contains(&added) { record.entity_handles.push(added); }
+        app.tabs[i].scene.reterminate_block_definition("COALESCE_MARKER").unwrap();
+        let record_c = app.tabs[i].scene.session.document.block_records.get("COALESCE_MARKER").unwrap().clone();
+        assert_ne!(record_c.block_end_handle, record_b.block_end_handle);
+        let end_c = app.tabs[i].scene.session.document.get_entity(record_c.block_end_handle).unwrap().clone();
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(record_b.block_end_handle), None);
+        assert_eq!(app.coalesce_saved_representations(i, before_preparation), Some(true));
+        app.reidentify_latest_history_after(i);
+        assert_ne!(app.tabs[i].history.checkpoint.current_token(), token_b);
+        assert!(app.tabs[i].dirty && !app.content_matches_persisted(i));
+        assert_eq!(std::fs::read(&drawing).unwrap(), bytes_b);
+        let line_c = app.tabs[i].scene.session.document.get_entity(line).unwrap().clone();
+        assert_ne!(line_c, line_b);
+
+        app.undo_active_tab();
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(line), Some(&line_b));
+        assert_eq!(app.tabs[i].scene.session.document.block_records.get("COALESCE_MARKER").unwrap().block_end_handle,
+            record_b.block_end_handle);
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(record_b.block_end_handle), Some(&end_b));
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(record_c.block_end_handle), None);
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(added), None);
+        assert!(!app.tabs[i].dirty && app.content_matches_persisted(i));
+        app.redo_active_tab();
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(line), Some(&line_c));
+        assert_eq!(app.tabs[i].scene.session.document.block_records.get("COALESCE_MARKER").unwrap().block_end_handle,
+            record_c.block_end_handle);
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(record_c.block_end_handle), Some(&end_c));
+        assert_eq!(app.tabs[i].scene.session.document.get_entity(record_b.block_end_handle), None);
+        assert!(app.tabs[i].scene.session.document.get_entity(added).is_some());
+        assert!(app.tabs[i].dirty && !app.content_matches_persisted(i));
+        assert_eq!(std::fs::read(&drawing).unwrap(), bytes_b);
     }
 }

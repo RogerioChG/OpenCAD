@@ -90,6 +90,11 @@ pub fn parse_document(
             );
         }
     };
+    if ext == "dwg" {
+        if let Err(error) = ocs_save::restore_legacy_dwg_units(&mut outcome.document) {
+            return encode_result(Err((error, Some(outcome.stats))), None, false, &bytes);
+        }
+    }
     if !outcome.stats.has_usable_drawing_data() {
         let error = if recovery_mode {
             format!("initial read failed: {initial_error}; recovery found no usable drawing data")

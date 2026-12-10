@@ -90,7 +90,34 @@ fn current_layout(app: &mut OpenCADStudio) -> String {
 
 const LINE: &[&str] = &["LINE 0,0 10,0 "];
 
+/// The Electrical project panel started no operation and opened no form.
+#[cfg(feature = "electrical-project")]
+fn project_untouched(app: &mut OpenCADStudio) -> bool {
+    let project = &app.control_state()["electrical_project"];
+    project["enabled"] == true && project["busy"] == false && project["form"].is_null()
+}
+
 const ROWS: &[Row] = &[
+    // The Electrical project panel acts only on the epoch read from state:
+    // without it, or with a stale one, nothing runs.
+    #[cfg(feature = "electrical-project")]
+    row_then(
+        "electrical_project",
+        &[],
+        r#"{"action":"cancel"}"#,
+        Code("electrical_project"),
+        project_untouched,
+    ),
+    #[cfg(feature = "electrical-project")]
+    row_then(
+        "electrical_project",
+        &[],
+        r#"{"epoch":18446744073709551615,"action":"cancel"}"#,
+        Code("electrical_project"),
+        project_untouched,
+    ),
+    #[cfg(not(feature = "electrical-project"))]
+    row("electrical_project", "{}", Code("feature_disabled")),
     // Dialog answers with nothing to answer are no-ops.
     row("close_modal", "{}", Completed),
     row("recovery_accept", "{}", Completed),

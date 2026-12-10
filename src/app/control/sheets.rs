@@ -1095,6 +1095,7 @@ impl OpenCADStudio {
         // A whole document just became resident in the tab (API v9): the
         // boundary announces `DocumentOpened` once.
         self.tabs[i].note_document_loaded(None);
+        self.adopt_header_sysvars(i);
         Ok(())
     }
 

@@ -135,6 +135,13 @@ impl OpenCADStudio {
             Message::PdfShxDialog(message) => self.update_pdf_shx_dialog(message),
             Message::PcManager(message) => self.update_pc_manager(message),
             Message::Count(message) => self.on_count(message),
+            Message::ElectricalPanel(message) => self.on_electrical_panel(message),
+            Message::ElectricalProject(message) => {
+                #[cfg(feature="electrical-project")]
+                return self.on_electrical_project(message);
+                #[cfg(not(feature="electrical-project"))]
+                {let _=message;Task::none()}
+            },
             Message::GeometryCleanup(message) => self.on_geometry_cleanup(message),
             Message::NamedSelections(message) => self.on_named_selections(message),
             Message::BricscadVisibility(message) => self.on_bricscad_visibility(message),

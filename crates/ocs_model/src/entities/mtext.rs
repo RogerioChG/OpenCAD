@@ -175,7 +175,7 @@ pub fn layout_of(
             || matches!(t.drawing_direction, DrawingDirection::ByStyle)
                 && resolved_style.is_vertical,
         want_glyph_boxes,
-        break_long_words: false,
+        break_long_words: crate::entities::table::picture::is_generated_picture_text(t, document),
         columns: columns_of(t),
     })
 }
@@ -234,7 +234,7 @@ fn to_render(t: &MText, document: &document::Document) -> RenderEntity {
             || matches!(t.drawing_direction, DrawingDirection::ByStyle)
                 && resolved_style.is_vertical,
         want_glyph_boxes: false,
-        break_long_words: false,
+        break_long_words: crate::entities::table::picture::is_generated_picture_text(t, document),
         columns: columns_of(t),
     });
     let insertion = glam::DVec3::new(

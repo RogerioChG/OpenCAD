@@ -619,14 +619,11 @@ impl OpenCADStudio {
                 task
             }
             #[cfg(not(target_arch = "wasm32"))]
-            SaveMsg::FileInUseRetry => self.on_save_file_in_use_retry(),
+            SaveMsg::FileInUseRetry(callback) => self.on_save_file_in_use_retry(callback),
             #[cfg(not(target_arch = "wasm32"))]
-            SaveMsg::FileInUseSaveAs => self.on_save_file_in_use_save_as(),
+            SaveMsg::FileInUseSaveAs(callback) => self.on_save_file_in_use_save_as(callback),
             #[cfg(not(target_arch = "wasm32"))]
-            SaveMsg::FileInUseCancel => {
-                self.close_active_modal();
-                Task::none()
-            }
+            SaveMsg::FileInUseCancel(callback) => self.cancel_native_save_error(callback, false)
         }
     }
 }
@@ -643,8 +640,17 @@ impl OpenCADStudio {
                 self.active_modal = Some(crate::app::ModalKind::SaveDialog);
                 Task::none()
             }
+            #[cfg(target_arch = "wasm32")]
             SaveWarningMsg::ConversionLossProceed => self.on_conversion_loss_proceed(),
+            #[cfg(not(target_arch = "wasm32"))]
+            SaveWarningMsg::ConversionLossProceed(callback) => self.on_conversion_loss_proceed(callback),
+            #[cfg(target_arch = "wasm32")]
             SaveWarningMsg::IfccadAlphaProceed => self.on_ifccad_alpha_proceed(),
+            #[cfg(not(target_arch = "wasm32"))]
+            SaveWarningMsg::IfccadAlphaProceed(callback) => self.on_ifccad_alpha_proceed(callback),
+            #[cfg(not(target_arch = "wasm32"))]
+            SaveWarningMsg::ConversionLossBack(callback) => self.on_native_conversion_back(callback),
+            #[cfg(target_arch = "wasm32")]
             SaveWarningMsg::ConversionLossBack => {
                 self.active_modal = None;
                 self.pending.pending_conversion_save = None;
@@ -839,16 +845,13 @@ impl OpenCADStudio {
     pub(super) fn update_external_change(&mut self, msg: ExternalChangeMsg) -> Task<Message> {
         match msg {
             #[cfg(not(target_arch = "wasm32"))]
-            ExternalChangeMsg::Reload => self.on_external_change_reload(),
+            ExternalChangeMsg::Reload(callback) => self.on_external_change_reload(callback),
             #[cfg(not(target_arch = "wasm32"))]
-            ExternalChangeMsg::SaveAs => self.on_external_change_save_as(),
+            ExternalChangeMsg::SaveAs(callback) => self.on_external_change_save_as(callback),
             #[cfg(not(target_arch = "wasm32"))]
-            ExternalChangeMsg::Overwrite => self.on_external_change_overwrite(),
+            ExternalChangeMsg::Overwrite(callback) => self.on_external_change_overwrite(callback),
             #[cfg(not(target_arch = "wasm32"))]
-            ExternalChangeMsg::Cancel => {
-                self.close_active_modal();
-                Task::none()
-            }
+            ExternalChangeMsg::Cancel(callback) => self.cancel_native_save_error(callback, true)
         }
     }
 }

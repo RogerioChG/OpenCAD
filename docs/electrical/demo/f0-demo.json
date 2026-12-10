@@ -1,0 +1,10 @@
+{
+  "name": "F0 — comando de dois relés",
+  "sheet": "01",
+  "ladder": {"width": 200.0, "spacing": 20.0, "rungs": 4, "first_ref": 100},
+  "components": [
+    {"symbol":"HCR1","x":150.0,"y":0.0,"values":{"TAG1":"K100","DESC1":"Relé, comando","MFG":"OCS","CAT":"REL-01","INST":"PLANTA","LOC":"Q1"}},
+    {"symbol":"HCR1","x":150.0,"y":-20.0,"values":{"TAG1":"K101","DESC1":"Relé reserva","MFG":"OCS","CAT":"REL-02","INST":"PLANTA","LOC":"Q2"}},
+    {"symbol":"HCR21","x":60.0,"y":-40.0,"values":{"TAG2":"K100","DESC1":"Contato auxiliar","INST":"PLANTA","LOC":"Q1"}}
+  ]
+}

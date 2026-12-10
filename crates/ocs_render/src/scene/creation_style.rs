@@ -511,6 +511,41 @@ pub fn write_header_dim_vars(doc: &mut Document, style: &DimStyle) {
         linetype(style.dimltex1_handle),
         linetype(style.dimltex2_handle),
     );
+    // Header reads may name ByBlock explicitly while a style represents the
+    // same value by a null handle. Preserve that valid pair, not a dangling
+    // handle, conflicting name, or actual non-ByBlock override.
+    let preserve_byblock = |handle: Handle, name: &str, desired: Handle| {
+        desired.is_null()
+            && (name.is_empty() || name.eq_ignore_ascii_case("ByBlock"))
+            && (handle.is_null() || doc.line_types.iter().any(|line|
+                line.handle == handle && line.name.eq_ignore_ascii_case("ByBlock")))
+    };
+    let preserve_ltype = preserve_byblock(doc.header.dim_linetype_handle,
+        &doc.header.dim_linetype_name, style.dimltex_handle);
+    let preserve_ltex1 = preserve_byblock(doc.header.dim_linetype1_handle,
+        &doc.header.dim_linetype1_name, style.dimltex1_handle);
+    let preserve_ltex2 = preserve_byblock(doc.header.dim_linetype2_handle,
+        &doc.header.dim_linetype2_name, style.dimltex2_handle);
+    // A named header reference (e.g. null/Standard) and its resolved table
+    // handle can denote the same text style. Preserve that representation only
+    // when both pairs resolve consistently to a real record. A dangling handle,
+    // conflicting name or genuinely different style still takes the write path.
+    let resolve_text_style = |handle: Handle, name: &str| {
+        let record = if handle.is_null() {
+            doc.text_styles.iter().find(|record|
+                !name.is_empty() && record.name.eq_ignore_ascii_case(name))
+        } else {
+            doc.text_styles.iter().find(|record| record.handle == handle)
+        };
+        record.filter(|record| !record.handle.is_null()
+            && (name.is_empty() || record.name.eq_ignore_ascii_case(name)))
+            .map(|record| record.handle)
+    };
+    let preserve_text_style = resolve_text_style(
+        doc.header.dim_text_style_handle, &doc.header.dim_text_style_name,
+    ).is_some_and(|handle| {
+        Some(handle) == resolve_text_style(style.dimtxsty_handle, &style.dimtxsty)
+    });
     let h = &mut doc.header;
     h.dim_scale = style.dimscale;
     h.dim_arrow_size = style.dimasz;
@@ -581,14 +616,22 @@ pub fn write_header_dim_vars(doc: &mut Document, style: &DimStyle) {
     h.dim_mzs = style.dimmzs.clone();
     h.dim_line_weight = style.dimlwd;
     h.dim_ext_line_weight = style.dimlwe;
-    h.dim_text_style_handle = style.dimtxsty_handle;
-    h.dim_text_style_name = text_style;
-    h.dim_linetype_handle = style.dimltex_handle;
-    h.dim_linetype1_handle = style.dimltex1_handle;
-    h.dim_linetype2_handle = style.dimltex2_handle;
-    h.dim_linetype_name = ltype;
-    h.dim_linetype1_name = ltex1;
-    h.dim_linetype2_name = ltex2;
+    if !preserve_text_style {
+        h.dim_text_style_handle = style.dimtxsty_handle;
+        h.dim_text_style_name = text_style;
+    }
+    if !preserve_ltype {
+        h.dim_linetype_handle = style.dimltex_handle;
+        h.dim_linetype_name = ltype;
+    }
+    if !preserve_ltex1 {
+        h.dim_linetype1_handle = style.dimltex1_handle;
+        h.dim_linetype1_name = ltex1;
+    }
+    if !preserve_ltex2 {
+        h.dim_linetype2_handle = style.dimltex2_handle;
+        h.dim_linetype2_name = ltex2;
+    }
     h.dim_arrow_block_handle = style.dimblk;
     h.dim_arrow_block1_handle = style.dimblk1;
     h.dim_arrow_block2_handle = style.dimblk2;
@@ -891,6 +934,12 @@ pub fn current_transparency_label(value: document::types::Transparency) -> Strin
         Transparency::Explicit(_) => format!("{:.0}", value.as_percent() * 100.0),
     }
 }
+
+#[cfg(test)]
+mod header_representation_tests;
+
+#[cfg(test)]
+mod header_textstyle_independent_tests;
 
 #[cfg(test)]
 mod transparency_tests {

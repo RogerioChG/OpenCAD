@@ -112,7 +112,15 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen-version.outputs.version }}
 
+      - name: Install isolated SQLite WASM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          cargo install wasm-bindgen-cli --version 0.2.128 --locked --root "$HOME/.cargo/sqlite-wasm-bindgen"
+
       - name: Build web bundle
+        env:
+          CC_wasm32_unknown_unknown: clang
         run: trunk build --locked --release --public-url /app/ --dist dist/app --html-output index.html web-app.html
 
       - name: Stamp the service worker cache version

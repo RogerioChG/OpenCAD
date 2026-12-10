@@ -123,6 +123,7 @@ mod measurement;
 mod model_ops;
 mod civil;
 mod electrical;
+mod mechanical;
 #[cfg(test)]
 mod civil_tests;
 mod civil_packages;
@@ -988,6 +989,8 @@ pub(crate) struct Palettes {
     pub(crate) bricscad_visibility: crate::ui::window::bricscad_visibility::VisibilityPanel,
     /// The Files palette (FILESPALETTE).
     pub(crate) files_palette: crate::ui::window::files_palette::FilesPalette,
+    /// The Electrical tab's pallets (AECOMPONENTVIEW).
+    pub(in crate::app) electrical: crate::app::electrical::panel::Pallets,
     /// The QuickCalc pallet (QUICKCALC / QC).
     pub(crate) quick_calc: crate::ui::window::quick_calc::QuickCalcPalette,
     /// The Assistant pallet (ASSISTANT): chat with an external AI agent about this drawing.
@@ -1094,6 +1097,10 @@ pub(crate) struct SaveWarnings {
     conversion_losses: Vec<String>,
     /// Set by "Save anyway" for the save it releases; that save takes it.
     conversion_loss_allowed: bool,
+    /// Native request that opened the currently associated consent modal.
+    /// It does not grant consent or identify a queued UI callback.
+    #[cfg(not(target_arch = "wasm32"))]
+    native_consent_modal: Option<NativeConsentModal>,
 }
 
 
@@ -2632,23 +2639,32 @@ pub(super) enum PendingClose {
     /// User tried to close the tab with this document id. Ids stay valid
     /// while the dialog is open; a vector index would go stale the moment
     /// another tab closes and Discard would remove the wrong tab.
-    Tab(u64),
+    Tab(u64, u64),
     /// User tried to quit the application.
-    Quit,
+    Quit(u64),
 }
 
-#[derive(Debug, Clone)]
+impl PendingClose {
+    fn next_id() -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        NEXT.fetch_update(std::sync::atomic::Ordering::Relaxed,
+            std::sync::atomic::Ordering::Relaxed, |n| n.checked_add(1)).expect("close identity exhausted")
+    }
+    pub(super) fn for_tab(id: u64) -> Self { Self::Tab(id, Self::next_id()) }
+    pub(super) fn quit() -> Self { Self::Quit(Self::next_id()) }
+    pub(super) fn request_id(&self) -> u64 {
+        match self { Self::Tab(_, id) | Self::Quit(id) => *id }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) struct PendingNativeThumbnailSave {
-    tab_id: u64,
-    path: PathBuf,
-    version: document::DxfVersion,
-    purpose: SavePurpose,
-    continuation: SaveContinuation,
-    set_current_path: bool,
-    check_external_change: bool,
-    /// The user already chose "Save anyway" for this save's conversion loss.
-    allow_conversion_loss: bool,
+pub(super) type PendingNativeThumbnailSave = crate::ui::messages::NativeSaveRequest;
+
+/// Association used only to retire the UI of an obsolete native request.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct NativeConsentModal {
+    request: PendingNativeThumbnailSave,
+    kind: ModalKind,
 }
 
 /// A save waiting on the conversion-loss modal; "Save anyway" replays it.
@@ -2715,6 +2731,7 @@ pub(crate) struct ExtractionPrompt {
 #[derive(Debug, Clone)]
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct PendingSaveFailure {
+    request: PendingNativeThumbnailSave,
     tab_id: u64,
     path: PathBuf,
     version: document::DxfVersion,
@@ -2727,6 +2744,7 @@ pub(super) struct PendingSaveFailure {
 #[derive(Debug, Clone)]
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct PendingExternalChange {
+    request: PendingNativeThumbnailSave,
     tab_id: u64,
     path: PathBuf,
     version: document::DxfVersion,
@@ -2847,6 +2865,7 @@ impl OpenCADStudio {
                 named_selections: Default::default(),
                 bricscad_visibility: Default::default(),
                 files_palette: Default::default(),
+                electrical: Default::default(),
                 quick_calc: Default::default(),
                 assistant: Default::default(),
                 cal_context: calc::CalcContext::default(),
@@ -2885,6 +2904,8 @@ impl OpenCADStudio {
                 aec_drop_count: 0,
                 conversion_losses: Vec::new(),
                 conversion_loss_allowed: false,
+                #[cfg(not(target_arch = "wasm32"))]
+                native_consent_modal: None,
             },
             dialogs: Box::new(DialogStates {
                 drawing_units: None,
@@ -3748,12 +3769,8 @@ impl OpenCADStudio {
                                 def.title
                             );
                         }
-                        ocs_plugin_api::dialog::DialogControl::Row { controls, .. }
-                        | ocs_plugin_api::dialog::DialogControl::Column { controls, .. }
-                        | ocs_plugin_api::dialog::DialogControl::Fields { controls, .. } => {
-                            stack.extend(controls.iter());
-                        }
-                        _ => {}
+                        // Rows, columns, field groups and tab pages.
+                        container => stack.extend(container.child_controls()),
                     }
                 }
             }
@@ -3784,6 +3801,56 @@ impl OpenCADStudio {
             }
         }
         self.active_tab
+    }
+
+    /// The open plugin dialog belongs to a tab that has been closed: no
+    /// command is left to take its answer.
+    pub(crate) fn dialog_owner_closed(&self) -> bool {
+        self.plugins
+            .plugin_dialog_state
+            .as_ref()
+            .and_then(|s| s.tab_id)
+            .is_some_and(|id| !self.tabs.iter().any(|t| t.id == id))
+    }
+
+    /// Close the open plugin dialog, active or parked, without answering it.
+    pub(crate) fn discard_plugin_dialog(&mut self) {
+        if self.active_modal == Some(ModalKind::PluginDialog) {
+            self.close_active_modal();
+        }
+        self.tool_ui
+            .tool_windows
+            .retain(|tool| tool.kind != ModalKind::PluginDialog);
+        if self.tool_ui.tool_focus == Some(ModalKind::PluginDialog) {
+            self.tool_ui.tool_focus = None;
+        }
+        self.plugins.plugin_dialog_state = None;
+    }
+
+    /// Apply `res`, which the command of tab `tab` returned, with that tab
+    /// current while it applies: the result ends, dispatches or cancels the
+    /// command of the tab it came from (a dialog answered while another
+    /// drawing is shown), not the command of the drawing shown. The drawing
+    /// shown stays current afterwards.
+    pub(crate) fn apply_cmd_result_on_tab(
+        &mut self,
+        tab: usize,
+        res: crate::command::CmdResult,
+    ) -> Task<Message> {
+        if tab == self.active_tab || tab >= self.tabs.len() {
+            return self.apply_cmd_result(res);
+        }
+        let shown = self.tabs[self.active_tab].id;
+        let owner = self.tabs[tab].id;
+        self.active_tab = tab;
+        let task = self.apply_cmd_result(res);
+        // Unless the result itself moved to another tab.
+        if self.tabs.get(self.active_tab).map(|t| t.id) == Some(owner) {
+            if let Some(index) = self.tabs.iter().position(|t| t.id == shown) {
+                self.active_tab = index;
+            }
+        }
+        task
     }
 
     /// Apply queued `(panel_or_dialog_id, values)` updates from `take_pending_panel_updates`
@@ -3935,6 +4002,17 @@ impl OpenCADStudio {
     }
 
     pub(crate) fn on_plugin_dialog_submit(&mut self) -> Task<Message> {
+        // No dialog is open (an answer that arrives after its dialog was
+        // dropped with its drawing): there is no command to answer.
+        if self.plugins.plugin_dialog_state.is_none() {
+            return Task::none();
+        }
+        // The drawing that asked was closed: drop the answer rather than
+        // hand it to the command of another drawing.
+        if self.dialog_owner_closed() {
+            self.discard_plugin_dialog();
+            return Task::none();
+        }
         let tab_idx = self.dialog_target_tab_index();
         let owner_plugin_id = self
             .plugins.plugin_dialog_state
@@ -3976,13 +4054,24 @@ impl OpenCADStudio {
         }
 
         if let Some(res) = cmd_result {
-            self.apply_cmd_result(res)
+            self.apply_cmd_result_on_tab(tab_idx, res)
         } else {
             Task::none()
         }
     }
 
     pub(crate) fn on_plugin_dialog_cancel(&mut self) -> Task<Message> {
+        // No dialog is open (an answer that arrives after its dialog was
+        // dropped with its drawing): there is no command to answer.
+        if self.plugins.plugin_dialog_state.is_none() {
+            return Task::none();
+        }
+        // The drawing that asked was closed: drop the answer rather than
+        // hand it to the command of another drawing.
+        if self.dialog_owner_closed() {
+            self.discard_plugin_dialog();
+            return Task::none();
+        }
         let tab_idx = self.dialog_target_tab_index();
         let owner_plugin_id = self
             .plugins.plugin_dialog_state
@@ -4019,7 +4108,7 @@ impl OpenCADStudio {
         }
 
         if let Some(res) = cmd_result {
-            self.apply_cmd_result(res)
+            self.apply_cmd_result_on_tab(tab_idx, res)
         } else {
             Task::none()
         }

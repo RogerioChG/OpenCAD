@@ -14,7 +14,7 @@ use el::geom::{p, Prim, P2};
 use el::settings::Settings;
 
 use super::drawing::Snapshot;
-use super::{queue, Request};
+use super::{DocQueue, Request};
 use crate::app::{Message, OpenCADStudio};
 use crate::command::result::DocumentEdit;
 use crate::command::{CadCommand, CmdResult};
@@ -108,18 +108,19 @@ impl Answers {
 pub(super) trait OneDialog: Send {
     fn name(&self) -> &'static str;
     fn def(&self) -> DialogDef;
-    fn answer(&mut self, a: Answers) -> CmdResult;
+    /// The answers, with the queue of the document the dialog runs on.
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult;
     fn action(&mut self, _e: DialogEvent) -> DialogActionResponse {
         DialogActionResponse::None
     }
 }
 
-/// Runs a [`OneDialog`] as a command.
-pub(super) struct Dialog<D: OneDialog>(D, bool);
+/// Runs a [`OneDialog`] as a command on the document of `q`.
+pub(super) struct Dialog<D: OneDialog>(D, bool, DocQueue);
 
 impl<D: OneDialog> Dialog<D> {
-    fn new(d: D) -> Self {
-        Dialog(d, false)
+    fn new(q: DocQueue, d: D) -> Self {
+        Dialog(d, false, q)
     }
 }
 
@@ -151,7 +152,7 @@ impl<D: OneDialog> crate::command::DialogCommand for Dialog<D> {
     fn on_dialog_response(&mut self, response: DialogResponse) -> CmdResult {
         self.1 = true;
         match response {
-            DialogResponse::Submitted(values) => self.0.answer(Answers::new(values)),
+            DialogResponse::Submitted(values) => self.0.answer(&self.2, Answers::new(values)),
             DialogResponse::Cancelled => CmdResult::Cancel,
         }
     }
@@ -284,7 +285,7 @@ impl OneDialog for Properties {
             520.0,
         )
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
         let mut s = self.0.clone();
         let mut errors = Vec::new();
         let mut set = |k: &str, v: String| {
@@ -320,18 +321,22 @@ impl OneDialog for Properties {
         if !errors.is_empty() {
             return CmdResult::CancelWithMessage(errors.join("; "));
         }
-        queue(Request::Settings(s))
+        q.push(Request::Settings(s))
     }
 }
 
 fn start_properties(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    #[cfg(feature="electrical-project")]
+    if let Some(task)=app.project_drawing_properties(i){return Some(task);}
     let s = app.electrical_snapshot(i).schematic.settings;
-    start_with(app, i, Box::new(Dialog::new(Properties(s))))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(Dialog::new(q, Properties(s))))
 }
 
 // ── AELADDER ─────────────────────────────────────────────────────────────
 
 struct LadderCmd {
+    q: DocQueue,
     ladder: el::ladder::Ladder,
     text_h: f64,
     picking: bool,
@@ -380,7 +385,7 @@ impl CadCommand for LadderCmd {
         if !self.picking {
             return CmdResult::NeedPoint;
         }
-        queue(Request::InsertLadder(self.at(dv3(pt))))
+        self.q.push(Request::InsertLadder(self.at(dv3(pt))))
     }
     fn on_enter(&mut self) -> CmdResult {
         CmdResult::Cancel
@@ -436,12 +441,14 @@ fn start_ladder(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Mess
         draw_rungs: s.draw_rungs,
         phases: 1,
     };
-    start_with(app, i, Box::new(LadderCmd { ladder, text_h: s.text_height, picking: false }))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(LadderCmd { q, ladder, text_h: s.text_height, picking: false }))
 }
 
 // ── AECOMPONENT: the icon menu, then the drop point ──────────────────────
 
 pub(super) struct ComponentPick {
+    q: DocQueue,
     category: usize,
     vertical: bool,
     chosen: Option<&'static el::symbols::Symbol>,
@@ -451,8 +458,9 @@ pub(super) struct ComponentPick {
 }
 
 impl ComponentPick {
-    fn new(snap: &Snapshot, category: Option<el::symbols::Category>) -> ComponentPick {
+    fn new(q: DocQueue, snap: &Snapshot, category: Option<el::symbols::Category>) -> ComponentPick {
         ComponentPick {
+            q,
             category: category.and_then(|c| el::symbols::Category::ALL.iter().position(|x| *x == c)).unwrap_or(0),
             vertical: false,
             chosen: None,
@@ -566,7 +574,7 @@ impl CadCommand for ComponentPick {
             return CmdResult::NeedPoint;
         }
         let (o, at) = self.place(dv3(pt));
-        queue(Request::ComponentDialog { symbol: o.block, at })
+        self.q.push(Request::ComponentDialog { symbol: o.block, at })
     }
     fn on_enter(&mut self) -> CmdResult {
         CmdResult::Cancel
@@ -626,7 +634,8 @@ impl crate::command::DialogCommand for ComponentPick {
 
 fn start_component_in(app: &mut OpenCADStudio, i: usize, category: Option<el::symbols::Category>) -> Option<Task<Message>> {
     let snap = app.electrical_snapshot(i);
-    start_with(app, i, Box::new(ComponentPick::new(&snap, category)))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(ComponentPick::new(q, &snap, category)))
 }
 
 // ── Insert / Edit Component dialog ───────────────────────────────────────
@@ -646,7 +655,7 @@ pub(super) struct ComponentDialog {
 }
 
 impl ComponentDialog {
-    pub(super) fn insert(snap: &Snapshot, block: &str, at: P2) -> Dialog<ComponentDialog> {
+    pub(super) fn insert(q: DocQueue, snap: &Snapshot, block: &str, at: P2) -> Dialog<ComponentDialog> {
         let s = &snap.schematic;
         let (sym, vertical) = el::symbols::find(block).expect("library symbol");
         let o = sym.oriented(vertical);
@@ -678,7 +687,7 @@ impl ComponentDialog {
         values.insert("TERM02".into(), n2.into());
         values.insert("LOC".into(), s.settings.location.clone());
         values.insert("INST".into(), s.settings.installation.clone());
-        Dialog::new(ComponentDialog {
+        Dialog::new(q, ComponentDialog {
             symbol: o.block,
             at,
             edit: None,
@@ -691,7 +700,7 @@ impl ComponentDialog {
         })
     }
 
-    pub(super) fn edit(snap: &Snapshot, key: u64) -> Option<Dialog<ComponentDialog>> {
+    pub(super) fn edit(q: DocQueue, snap: &Snapshot, key: u64) -> Option<Dialog<ComponentDialog>> {
         let s = &snap.schematic;
         let c = s.components.iter().find(|c| c.key == key)?;
         let mut values = HashMap::new();
@@ -702,7 +711,7 @@ impl ComponentDialog {
         for (k, n) in c.pin_numbers.iter().enumerate().take(2) {
             values.insert(format!("TERM0{}", k + 1), n.clone());
         }
-        Some(Dialog::new(ComponentDialog {
+        Some(Dialog::new(q, ComponentDialog {
             symbol: c.symbol.clone(),
             at: c.at,
             edit: Some(key),
@@ -778,7 +787,7 @@ impl OneDialog for ComponentDialog {
         }
         DialogActionResponse::None
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
         let tag_attr = match self.role {
             el::symbols::Role::Parent => "TAG1",
             el::symbols::Role::Child => "TAG2",
@@ -799,10 +808,10 @@ impl OneDialog for ComponentDialog {
             }
         }
         match self.edit {
-            Some(key) => queue(Request::EditComponent { key, values }),
+            Some(key) => q.push(Request::EditComponent { key, values }),
             None => {
                 values.push(("FAMILY".into(), self.family.clone()));
-                queue(Request::InsertComponent { symbol: self.symbol.clone(), at: self.at, values })
+                q.push(Request::InsertComponent { symbol: self.symbol.clone(), at: self.at, values })
             }
         }
     }
@@ -822,6 +831,7 @@ enum PickFor {
 }
 
 struct PickCmd {
+    q: DocQueue,
     what: PickFor,
     picked: Vec<u64>,
 }
@@ -867,11 +877,11 @@ impl CadCommand for PickCmd {
         }
         let key = handle.value();
         match self.what {
-            PickFor::Edit => queue(Request::EditDialog(key)),
-            PickFor::Toggle => queue(Request::ToggleNoNc(key)),
-            PickFor::FixTag => queue(Request::FixTag(key)),
-            PickFor::EditWireNo => queue(Request::EditWireNumberDialog(key)),
-            PickFor::FixWireNo => queue(Request::FixWireNumber(key)),
+            PickFor::Edit => self.q.push(Request::EditDialog(key)),
+            PickFor::Toggle => self.q.push(Request::ToggleNoNc(key)),
+            PickFor::FixTag => self.q.push(Request::FixTag(key)),
+            PickFor::EditWireNo => self.q.push(Request::EditWireNumberDialog(key)),
+            PickFor::FixWireNo => self.q.push(Request::FixWireNumber(key)),
             PickFor::Erase | PickFor::EraseWireNo => {
                 if !self.picked.contains(&key) {
                     self.picked.push(key);
@@ -886,14 +896,14 @@ impl CadCommand for PickCmd {
         }
         let keys = std::mem::take(&mut self.picked);
         match self.what {
-            PickFor::Erase => queue(Request::EraseComponents(keys)),
-            _ => queue(Request::EraseWireNumbers(Some(keys))),
+            PickFor::Erase => self.q.push(Request::EraseComponents(keys)),
+            _ => self.q.push(Request::EraseWireNumbers(Some(keys))),
         }
     }
     fn on_text_input(&mut self, t: &str) -> Option<CmdResult> {
         let all = |t: &str| t.eq_ignore_ascii_case("A") || t.eq_ignore_ascii_case(&crate::tr!("electrical-cmd", "all-keyword"));
         if self.what == PickFor::EraseWireNo && all(t.trim()) {
-            return Some(queue(Request::EraseWireNumbers(None)));
+            return Some(self.q.push(Request::EraseWireNumbers(None)));
         }
         None
     }
@@ -918,12 +928,13 @@ fn pick(app: &mut OpenCADStudio, i: usize, what: PickFor) -> Option<Task<Message
             return Some(Task::none());
         }
     }
-    start_with(app, i, Box::new(PickCmd { what, picked: Vec::new() }))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(PickCmd { q, what, picked: Vec::new() }))
 }
 
 // ── AERUNG ───────────────────────────────────────────────────────────────
 
-struct RungCmd(Vec<el::ladder::Ladder>);
+struct RungCmd(DocQueue, Vec<el::ladder::Ladder>);
 
 impl CadCommand for RungCmd {
     fn name(&self) -> &'static str {
@@ -933,14 +944,14 @@ impl CadCommand for RungCmd {
         crate::t!("Pick the rung position inside a ladder:").into()
     }
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
-        queue(Request::AddRung(dv3(pt)))
+        self.0.push(Request::AddRung(dv3(pt)))
     }
     fn on_enter(&mut self) -> CmdResult {
         CmdResult::Cancel
     }
     fn on_preview_wires(&mut self, pt: DVec3) -> Vec<WireModel> {
         let q = dv3(pt);
-        self.0
+        self.1
             .iter()
             .find_map(|l| l.rung_at(q).map(|r| (l, r)))
             .map(|(l, r)| {
@@ -954,6 +965,7 @@ impl CadCommand for RungCmd {
 // ── AEWIRE ───────────────────────────────────────────────────────────────
 
 struct WireCmd {
+    q: DocQueue,
     last: Option<P2>,
     targets: Vec<P2>,
     /// Wire segments a point lands on.
@@ -985,7 +997,8 @@ impl WireCmd {
         [(a, corner), (corner, b)].into_iter().filter(|(x, y)| !x.approx(*y, el::model::TOL)).collect()
     }
     fn finish(&mut self) -> CmdResult {
-        if self.drawn { queue(Request::DotTees) } else { CmdResult::Cancel }
+        // The dots join the wires' undo step.
+        if self.drawn { self.q.push_following(Request::DotTees) } else { CmdResult::Cancel }
     }
 }
 
@@ -1004,7 +1017,9 @@ impl CadCommand for WireCmd {
             .map(|(x, y)| {
                 let mut l = document::entities::Line::from_points(document::types::Vector3::new(x.x, x.y, 0.0), document::types::Vector3::new(y.x, y.y, 0.0));
                 l.common.layer = self.layer.clone();
-                document::EntityType::Line(l)
+                let mut e = document::EntityType::Line(l);
+                super::drawing::stamp_id(&mut e, "WIRE");
+                e
             })
             .collect();
         if lines.is_empty() {
@@ -1050,7 +1065,8 @@ fn start_wire(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Messag
     targets.extend(s.wires.iter().flat_map(|w| [w.a, w.b]));
     let segments = s.wires.iter().map(|w| (w.a, w.b)).collect();
     let layer = s.settings.wire_layers.first().cloned().unwrap_or_else(|| "WIRES".into());
-    start_with(app, i, Box::new(WireCmd { last: None, targets, segments, drawn: false, layer }))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(WireCmd { q, last: None, targets, segments, drawn: false, layer }))
 }
 
 // ── AEWIRENO ─────────────────────────────────────────────────────────────
@@ -1081,8 +1097,8 @@ impl OneDialog for WireNumbers {
             380.0,
         )
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
-        queue(Request::WireNumbers { all: a.index("scope") == Some(1), fixed: a.flag("fixed").unwrap_or(false) })
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
+        q.push(Request::WireNumbers { all: a.index("scope") == Some(1), fixed: a.flag("fixed").unwrap_or(false) })
     }
 }
 
@@ -1093,8 +1109,8 @@ pub(super) struct WireNumberDialog {
 }
 
 impl WireNumberDialog {
-    pub(super) fn new(key: u64, text: &str, fixed: bool) -> Dialog<WireNumberDialog> {
-        Dialog::new(WireNumberDialog { key, text: text.into(), fixed })
+    pub(super) fn new(q: DocQueue, key: u64, text: &str, fixed: bool) -> Dialog<WireNumberDialog> {
+        Dialog::new(q, WireNumberDialog { key, text: text.into(), fixed })
     }
 }
 
@@ -1109,8 +1125,8 @@ impl OneDialog for WireNumberDialog {
             320.0,
         )
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
-        queue(Request::EditWireNumber { key: self.key, text: a.text("text").unwrap_or_else(|| self.text.clone()), fixed: a.flag("fixed").unwrap_or(self.fixed) })
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
+        q.push(Request::EditWireNumber { key: self.key, text: a.text("text").unwrap_or_else(|| self.text.clone()), fixed: a.flag("fixed").unwrap_or(self.fixed) })
     }
 }
 
@@ -1148,9 +1164,9 @@ impl OneDialog for ReportOptions {
         d.submit_label = crate::tr!("electrical-cmd", "display");
         d
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
         let kind = self.0.unwrap_or_else(|| el::reports::ReportKind::ALL[a.index("kind").unwrap_or(0).min(4)]);
-        queue(Request::Report { kind, csv: a.text("csv") })
+        q.push(Request::Report { kind, csv: a.text("csv") })
     }
 }
 
@@ -1163,7 +1179,7 @@ pub(super) struct ReportView {
 }
 
 impl ReportView {
-    pub(super) fn report(r: &el::reports::Report) -> Dialog<ReportView> {
+    pub(super) fn report(q: DocQueue, r: &el::reports::Report) -> Dialog<ReportView> {
         // The Component report's TYPE column holds the role, a word to translate.
         let role = r.header.iter().position(|h| h == "TYPE");
         let rows: Vec<Vec<String>> = r
@@ -1191,10 +1207,10 @@ impl ReportView {
                 allow_delete: false,
             }),
         ];
-        Dialog::new(ReportView { title: report_title(r.kind), rows, keys: Vec::new(), chosen: None })
+        Dialog::new(q, ReportView { title: report_title(r.kind), rows, keys: Vec::new(), chosen: None })
     }
 
-    pub(super) fn audit(issues: &[el::audit::Issue]) -> Dialog<ReportView> {
+    pub(super) fn audit(q: DocQueue, issues: &[el::audit::Issue]) -> Dialog<ReportView> {
         let label = |i: &el::audit::Issue| {
             let sev = match i.severity {
                 el::audit::Severity::Error => crate::tr!("electrical-cmd", "error"),
@@ -1218,7 +1234,7 @@ impl ReportView {
                 height: Some(320.0),
             }));
         }
-        Dialog::new(ReportView { title: crate::t!("Electrical Audit").into(), rows, keys: issues.iter().map(|i| i.key).collect(), chosen: None })
+        Dialog::new(q, ReportView { title: crate::t!("Electrical Audit").into(), rows, keys: issues.iter().map(|i| i.key).collect(), chosen: None })
     }
 }
 
@@ -1249,12 +1265,12 @@ impl OneDialog for ReportView {
         }
         DialogActionResponse::None
     }
-    fn answer(&mut self, a: Answers) -> CmdResult {
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
         if let Some(i) = a.index("issues") {
             self.chosen = self.keys.get(i).copied().flatten().or(self.chosen);
         }
         match self.chosen {
-            Some(k) => queue(Request::ZoomTo(k)),
+            Some(k) => q.push(Request::ZoomTo(k)),
             None => CmdResult::Done,
         }
     }
@@ -1461,7 +1477,12 @@ macro_rules! now {
 }
 
 now!(start_retag, "AERETAG", Request::Retag);
-now!(start_xref, "AEXREF", Request::Xref);
+fn start_xref(app:&mut OpenCADStudio,_t:&str,i:usize)->Option<Task<Message>> {
+    #[cfg(feature="electrical-project")]
+    if let Some(task)=app.project_references(){return Some(task);}
+    app.electrical(i,Request::Xref);Some(Task::none())
+}
+inventory::submit!(crate::app::commands::AppCommandStart {names:&["AEXREF"],start:start_xref});
 now!(start_dots, "AEDOTTEE", Request::DotTees);
 now!(start_audit, "AEAUDIT", Request::Audit);
 
@@ -1471,19 +1492,23 @@ fn start_rung(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Messag
         app.command_line.push_error(&crate::t!("No ladder in this drawing. Insert one with AELADDER first."));
         return Some(Task::none());
     }
-    start_with(app, i, Box::new(RungCmd(ladders)))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(RungCmd(q, ladders)))
 }
 
 fn start_wireno(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
-    start_with(app, i, Box::new(Dialog::new(WireNumbers)))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(Dialog::new(q, WireNumbers)))
 }
 
 fn start_report(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
-    start_with(app, i, Box::new(Dialog::new(ReportOptions(None))))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(Dialog::new(q, ReportOptions(None))))
 }
 
 fn start_missing_cat(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
-    start_with(app, i, Box::new(Dialog::new(ReportOptions(Some(el::reports::ReportKind::MissingCatalog)))))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(Dialog::new(q, ReportOptions(Some(el::reports::ReportKind::MissingCatalog)))))
 }
 
 inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEPROPERTIES"], start: start_properties });

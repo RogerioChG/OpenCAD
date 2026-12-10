@@ -576,7 +576,8 @@ fn scan_formatted_text(text: &str, owner: &str, push: &mut impl FnMut(Dependency
     }
 }
 
-fn built_in_resource(dependency: &Dependency) -> bool {
+/// Whether a dependency is supplied by the application rather than a file.
+pub fn built_in_resource(dependency: &Dependency) -> bool {
     match dependency.kind {
         DependencyKind::Font | DependencyKind::BigFont | DependencyKind::Shape => {
             crate::text::lff::is_builtin(&dependency.reference)
@@ -669,7 +670,8 @@ fn package_reference(owner_folder: &str, target: &str, bare_name: bool) -> Strin
     parts.join("/")
 }
 
-fn rewrite_reference(doc: &mut Document, dependency: &Dependency, packaged: &str) {
+/// Rewrite one discovered dependency on an owned document clone.
+pub fn rewrite_reference(doc: &mut Document, dependency: &Dependency, packaged: &str) {
     match dependency.kind {
         DependencyKind::Xref => {
             for record in doc.block_records.iter_mut() {

@@ -300,7 +300,9 @@ impl OpenCADStudio {
                 }
                 return Task::none();
             }
-            self.prepare_native_save(i);
+            if let Err(error) = self.prepare_native_save(i) {
+                return self.native_save_preflight_failed(i, &path, error.to_string(), crate::app::SaveContinuation::None);
+            }
             self.queue_native_save(
                 i,
                 path,
@@ -355,7 +357,11 @@ impl OpenCADStudio {
                     Task::done(Message::Tab(TabMsg::Close(self.tabs[i].id)))
                 };
             }
-            self.prepare_native_save(i);
+            if let Err(error) = self.prepare_native_save(i) {
+                let continuation = if quit { crate::app::SaveContinuation::Quit }
+                    else { crate::app::SaveContinuation::CloseTab };
+                return self.native_save_preflight_failed(i, &path, error.to_string(), continuation);
+            }
             self.queue_native_save(
                 i,
                 path,

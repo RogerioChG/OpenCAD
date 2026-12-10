@@ -13,6 +13,7 @@ pub mod graph;
 #[cfg(test)]
 pub mod graph_tests;
 mod source_read;
+pub mod project_sources;
 
 pub struct ReferenceMergeCheckpoint(Vec<(Handle, Option<HashMap<Handle, Handle>>)>);
 pub fn capture_reference_merges(handles: &HashSet<Handle>) -> ReferenceMergeCheckpoint {
@@ -802,6 +803,10 @@ fn parsed_cache() -> &'static Mutex<HashMap<String, document::ReadOutcome>> {
 /// fundamental browser limit (native distinguishes them by folder).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // mirrors image_model::register_source
 pub fn register_source(name: &str, bytes: Arc<Vec<u8>>) {
+    if project_sources::is_project_path(name) || project_sources::is_project_display_path(name) {
+        log::warn!("Qualified project XREFs require replace_project_sources");
+        return;
+    }
     {
         let mut cache = source_cache()
             .lock()
@@ -833,6 +838,10 @@ pub fn register_source(name: &str, bytes: Arc<Vec<u8>>) {
 /// re-reads the registered bytes instead of replaying a stale document.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn register_parsed(name: &str, outcome: document::ReadOutcome) {
+    if project_sources::is_project_path(name) || project_sources::is_project_display_path(name) {
+        log::warn!("Qualified project parses require a generation-checked snapshot");
+        return;
+    }
     parsed_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -843,6 +852,9 @@ pub fn register_parsed(name: &str, outcome: document::ReadOutcome) {
 /// the web stand-in for `resolve_path`, which has no filesystem to consult.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // unit-tested on native
 pub fn find_registered_source(raw: &str) -> Option<String> {
+    if project_sources::is_project_path(raw) || project_sources::is_project_display_path(raw) {
+        return project_sources::resolve_registered(raw, "").ok().flatten();
+    }
     source_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -855,6 +867,9 @@ pub fn find_registered_source(raw: &str) -> Option<String> {
 /// Bytes registered under exactly `key`.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn registered_bytes(key: &str) -> Option<Arc<Vec<u8>>> {
+    if project_sources::is_project_path(key) || project_sources::is_project_display_path(key) {
+        return project_sources::registered_bytes(key).ok();
+    }
     source_cache()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -882,7 +897,10 @@ fn read_registered_outcome(
     key: &str,
     progress: Option<Arc<dyn Fn(u16) + Send + Sync>>,
 ) -> Result<document::ReadOutcome, String> {
-    if let Some(mut outcome) = take_parsed(key) {
+    let prepared = if project_sources::is_project_path(key) || project_sources::is_project_display_path(key) {
+        project_sources::take_parsed(key)?
+    } else { take_parsed(key) };
+    if let Some(mut outcome) = prepared {
         finalize_xref_outcome(&mut outcome);
         return Ok(outcome);
     }
@@ -1133,7 +1151,11 @@ fn resolve_xrefs_with_ifc_batch(
                 .and_then(|s| s.external_source(br_handle))
                 .map(|source| source.source.format());
             let ifc_read = ifc_views.get(&br_handle).map(|view| match view {
-                Ok(view) => ifc_sources.read(&raw_path, base_dir, view),
+                Ok(view) => {
+                    if cfg!(target_arch = "wasm32") && (project_sources::is_project_path(&base_dir.to_string_lossy()) || project_sources::is_project_display_path(&base_dir.to_string_lossy())) {
+                        failed_xref_read("Project XREF sources currently support DWG/DXF only".into())
+                    } else { ifc_sources.read(&raw_path, base_dir, view) }
+                },
                 Err(error) => ifc_slice::failed_read(&raw_path, base_dir, error),
             });
             let mut read = if let Some(read) = ifc_read {
@@ -1295,12 +1317,24 @@ pub fn read_xref_file(
     read_xref_file_for_format(raw_path, base_dir, progress, None)
 }
 
+fn failed_xref_read(message: String) -> XrefRead {
+    XrefRead {
+        resolved: None, outcome: Some(Err(message)), source_sha256: None,
+        content: None, context: None, resource_id: None, nested_rows: Vec::new(),
+        graph_diagnostics: Vec::new(), guard: None, circular_root: false,
+    }
+}
+
 fn read_xref_file_for_format(
     raw_path: &str,
     base_dir: &Path,
     progress: Option<Arc<dyn Fn(u16) + Send + Sync>>,
     format: Option<document::ifccad::IfccadExternalSourceFormat>,
 ) -> XrefRead {
+    #[cfg(target_arch = "wasm32")]
+    if let Err(error) = project_sources::resolve_registered(raw_path, &base_dir.to_string_lossy()) {
+        return failed_xref_read(error);
+    }
     // Native unknown schemes are retained, but must never reach filename fallback.
     if let Err(error) = document::external_source_location_from_cad_path(raw_path)
         .and_then(|location| document::external_source_location_to_cad_path(&location))
@@ -1475,6 +1509,27 @@ pub fn merge_xref_reads_in_session(
         }
         if let Err(error) = graph::prepare_read(doc, br_handle, &raw_path, &mut read, session) {
             read.outcome = Some(Err(error));
+        }
+        // Graph identity/base remains qualified until expansion completes.
+        // Only presentation paths/diagnostics change, never authored locators.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(key) = read.resolved.as_ref().filter(|path|
+            project_sources::is_project_path(&path.to_string_lossy())).map(|path| path.to_string_lossy().into_owned()) {
+            for row in &mut read.nested_rows {
+                if let Some(path) = row.found_at.as_mut().filter(|path| project_sources::is_project_path(path)) {
+                    if let Ok(display) = project_sources::display_virtual(path) { *path = display; }
+                }
+                if let Some(message) = &mut row.diagnostic {
+                    if let Ok(display) = project_sources::display_message(&key, message) { *message = display; }
+                }
+            }
+            for message in &mut read.graph_diagnostics {
+                if let Ok(display) = project_sources::display_message(&key, message) { *message = display; }
+            }
+            if let Some(Err(message)) = &mut read.outcome {
+                if let Ok(display) = project_sources::display_message(&key, message) { *message = display; }
+            }
+            if let Ok(display) = project_sources::display_virtual(&key) { read.resolved = Some(PathBuf::from(display)); }
         }
         let source_content = read.source_content();
         let XrefRead {
@@ -1759,8 +1814,13 @@ pub fn layer_overrides(doc: &Document, name: &str, raw_path: &str, base_dir: &Pa
 /// to the name-keyed bytes registry instead (trailing-name match); the
 /// returned path is the registry key.
 #[cfg(target_arch = "wasm32")]
-pub fn resolve_path(raw: &str, _base_dir: &Path) -> Option<PathBuf> {
-    find_registered_source(raw).map(PathBuf::from)
+pub fn resolve_path(raw: &str, base_dir: &Path) -> Option<PathBuf> {
+    // A qualified failure is terminal; never borrow a same-named legacy file.
+    match project_sources::resolve_registered(raw, &base_dir.to_string_lossy()) {
+        Ok(Some(key)) => Some(PathBuf::from(key)),
+        Err(_) => None,
+        Ok(None) => find_registered_source(raw).map(PathBuf::from),
+    }
 }
 
 /// Try to build an absolute path from a raw xref path string.
@@ -6354,6 +6414,46 @@ fn relative_point_cloud_path(doc: &mut Document, handle: Handle, host: &Path) {
 #[cfg(test)]
 mod web_registry_tests {
     use super::*;
+
+    #[test]
+    fn project_and_legacy_registries_do_not_borrow_or_replace_each_others_sources() {
+        let _guard = registry_guard();
+        use project_sources::{ProjectSource, ProjectSourceLimits};
+        register_source("legacy-isolation-plan.dwg", Arc::new(vec![11]));
+        let set = project_sources::replace_project_sources("legacy_isolation_probe", "opfs/legacy-isolation-probe",
+            vec![ProjectSource { path: "refs/legacy-isolation-plan.dwg".into(), bytes: Arc::new(vec![22]) }],
+            ProjectSourceLimits::default()).unwrap();
+        let key = set.key("refs/legacy-isolation-plan.dwg").unwrap().virtual_path();
+        let missing = set.key("absent/legacy-isolation-plan.dwg").unwrap().virtual_path();
+        assert_eq!(registered_bytes(&key).unwrap().as_slice(), &[22]);
+        assert_eq!(find_registered_source("legacy-isolation-plan.dwg").as_deref(), Some("legacy-isolation-plan.dwg"));
+        assert!(find_registered_source(&missing).is_none(), "qualified missing source never borrows a basename");
+        register_source(&key, Arc::new(vec![33]));
+        assert_eq!(registered_bytes(&key).unwrap().as_slice(), &[22]);
+        assert_eq!(find_registered_source("opfs/legacy-isolation-probe/refs/legacy-isolation-plan.dwg"), Some(key.clone()));
+        project_sources::clear_project_sources("legacy_isolation_probe").unwrap();
+        assert!(find_registered_source(&key).is_none());
+        assert!(find_registered_source("opfs/legacy-isolation-probe/refs/legacy-isolation-plan.dwg").is_none());
+        assert_eq!(registered_bytes("legacy-isolation-plan.dwg").unwrap().as_slice(), &[11]);
+    }
+
+    /// Native characterization of the legacy registry, NOT a browser test.
+    /// The new project API must not rewrite this existing pick/drop contract.
+    #[test]
+    fn legacy_twenty_sources_keep_six_and_same_basename_replaces_directories() {
+        let _guard = registry_guard();
+        for n in 0..20 {
+            register_source(&format!("legacy-project-probe-{n}.dwg"), Arc::new(vec![n]));
+        }
+        let found = (0..20).filter(|n| find_registered_source(&format!("legacy-project-probe-{n}.dwg")).is_some()).count();
+        assert_eq!(found, 6, "historical cap remains six, independent of project source sets");
+        register_source("first/legacy-homonym.dwg", Arc::new(vec![1]));
+        register_source(r"second\LEGACY-HOMONYM.DWG", Arc::new(vec![2]));
+        let winner = find_registered_source("first/legacy-homonym.dwg").unwrap();
+        assert_eq!(registered_bytes(&winner).unwrap().as_slice(), &[2]);
+        assert!(registered_bytes("first/legacy-homonym.dwg").is_none());
+    }
+
 
     /// The registries are process-global and the default harness runs tests
     /// in parallel; the eviction test's inserts can evict a sibling test's

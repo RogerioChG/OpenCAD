@@ -5,6 +5,61 @@ use crate::ui::messages::FileOpenMsg;
 use crate::ui::messages::SpaceMsg;
 use crate::ui::messages::ScriptMsg;
 
+/// A native read whose bytes, fingerprint and descriptor were observed
+/// together. The descriptor anchors identity while decoding runs.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::app) struct ObservedNativeDrawing {
+    path: std::path::PathBuf,
+    bytes: Vec<u8>,
+    fingerprint: crate::io::edit_lock::FileFingerprint,
+    reader: std::fs::File,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ObservedNativeDrawing {
+    pub(in crate::app) fn take_bytes(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.bytes)
+    }
+
+    fn validate(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::{Seek, SeekFrom};
+        let changed = || std::io::Error::new(std::io::ErrorKind::InvalidData,
+            "Drawing changed on disk while it was opening.");
+        if self.path.as_path() != path || !crate::io::edit_lock::path_matches_file(path, &self.reader)? {
+            return Err(changed());
+        }
+        let position = self.reader.stream_position()?;
+        let current = crate::io::edit_lock::FileFingerprint::capture_from(&mut self.reader);
+        self.reader.seek(SeekFrom::Start(position))?;
+        if current? != self.fingerprint
+            || !crate::io::edit_lock::path_matches_file(path, &self.reader)? {
+            return Err(changed());
+        }
+        Ok(())
+    }
+
+    /// None is a sidecar-only platform lease, not proof of content. In both
+    /// branches the independently observed read must still match its path.
+    fn validate_lease_candidate(
+        &mut self,
+        path: &std::path::Path,
+        candidate: Option<&mut std::fs::File>,
+    ) -> Result<(), crate::io::edit_lock::EditLeaseError> {
+        use crate::io::edit_lock::{EditLeaseError, FileFingerprint, path_matches_file};
+        let error = |error: std::io::Error| EditLeaseError::Unavailable(error.to_string());
+        self.validate(path).map_err(error)?;
+        if let Some(candidate) = candidate {
+            if !path_matches_file(path, candidate).map_err(error)?
+                || FileFingerprint::capture_from(candidate).map_err(error)? != self.fingerprint {
+                return Err(EditLeaseError::Unavailable(
+                    "Drawing lock candidate differs from the observed read.".to_string(),
+                ));
+            }
+        }
+        self.validate(path).map_err(error)
+    }
+}
+
 impl OpenCADStudio {
     pub(in crate::app) fn on_open_file(&mut self) -> Task<Message> {
         // Native: pick a path, then load on a worker thread. Web: the
@@ -112,33 +167,126 @@ impl OpenCADStudio {
     /// Read through this session's lease when it covers `path`.
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::app) fn read_drawing(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        self.read_observed_drawing(path).map(|read| read.bytes)
+    }
+
+    /// Observe through a descriptor that still names the path, retaining the
+    /// exact fingerprint of the bytes returned for later adoption.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn read_observed_drawing(
+        &self,
+        path: &std::path::Path,
+    ) -> std::io::Result<ObservedNativeDrawing> {
         use std::io::{Read, Seek, SeekFrom};
 
         let lease = self
             .tab_showing(path)
             .and_then(|i| self.tabs[i].edit_lease.as_ref());
         let leased = match lease {
-            Some(lease) => lease.reader()?,
+            Some(lease) => match lease.reader()? {
+                Some(reader) if crate::io::edit_lock::path_matches_file(path, &reader)? => Some(reader),
+                _ => None,
+            },
             None => None,
         };
-        let Some(mut reader) = leased else {
+        let read_current = |mut reader: std::fs::File| -> std::io::Result<ObservedNativeDrawing> {
+            let changed = || std::io::Error::new(std::io::ErrorKind::InvalidData,
+                "Drawing changed on disk while it was being read.");
+            if !crate::io::edit_lock::path_matches_file(path, &reader)? { return Err(changed()); }
+            let before = crate::io::edit_lock::FileFingerprint::capture_from(&mut reader)?;
+            reader.seek(SeekFrom::Start(0))?;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes)?;
+            let after = crate::io::edit_lock::FileFingerprint::capture_from(&mut reader)?;
+            if before != after || !crate::io::edit_lock::path_matches_file(path, &reader)? {
+                return Err(changed());
+            }
+            Ok(ObservedNativeDrawing { path: path.to_path_buf(), bytes,
+                fingerprint: after, reader })
+        };
+        let Some(reader) = leased else {
             let mut options = std::fs::OpenOptions::new();
             options.read(true);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::fs::OpenOptionsExt;
-                // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
                 options.share_mode(0x1 | 0x2 | 0x4);
             }
-            let mut file = options.open(path)?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            return Ok(bytes);
+            return read_current(options.open(path)?);
         };
-        reader.seek(SeekFrom::Start(0))?;
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        Ok(bytes)
+        read_current(reader)
+    }
+
+    /// Commit only native authority for the already decoded observed image.
+    /// The synchronous legacy caller must immediately install that image;
+    /// there is no yield/fallible work between this success and installation.
+    /// Failure leaves the previous document/base/lease authority intact. New
+    /// origins with an existing editor may be read with explicit edit conflict;
+    /// content identity errors and unavailable lease errors remain failures.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::app) fn adopt_observed_native_read_guard(
+        &mut self,
+        i: usize,
+        tab_id: u64,
+        generation: u64,
+        previous_path: &Option<std::path::PathBuf>,
+        path: &std::path::Path,
+        read: &mut ObservedNativeDrawing,
+    ) -> Result<(), String> {
+        let identity_matches = self.active_tab == i && self.tabs.get(i).is_some_and(|tab|
+            tab.id == tab_id && tab.document_generation == generation
+                && &tab.current_path == previous_path);
+        if !identity_matches {
+            return Err("Drawing changed before its observed read could be adopted.".to_string());
+        }
+        read.validate(path).map_err(|error| error.to_string())?;
+        let reuse = self.tabs[i].edit_lease.as_ref()
+            .map(|lease| lease.owns_lock_for_path(path))
+            .transpose().map_err(|error| error.to_string())?.unwrap_or(false);
+        if reuse {
+            // checked validates the candidate before retiring the original FD;
+            // every returned error preserves the original sidecar/descriptor.
+            self.tabs[i].edit_lease.as_mut().expect("checked lease owner")
+                .refresh_drawing_lock_checked(path, |candidate|
+                    read.validate_lease_candidate(path, candidate))
+                .map_err(|error| error.to_string())?;
+        } else {
+            // Keep the previous origin's lease owned until the new origin has
+            // independently acquired and validated its own exclusion.
+            let mut candidate = match crate::io::edit_lock::EditLease::acquire(path) {
+                Ok(candidate) => candidate,
+                Err(crate::io::edit_lock::EditLeaseError::Locked(error)) => {
+                    // Reading under another editor is supported, as in GUI open.
+                    // Revalidate the SAME observed descriptor/bytes immediately
+                    // before replacing the previous authority; no exclusion is
+                    // invented for this new origin and Save remains blocked.
+                    read.validate(path).map_err(|error| error.to_string())?;
+                    self.tabs[i].edit_lease = None;
+                    self.tabs[i].disk_fingerprint = Some(read.fingerprint.clone());
+                    self.tabs[i].edit_lock_conflict = true;
+                    self.command_line.push_error_once(
+                        crate::tf!("Opened read-only against other editors: {error}").as_ref(),
+                    );
+                    return Ok(());
+                }
+                Err(error) => return Err(error.to_string()),
+            };
+            candidate.refresh_drawing_lock_checked(path, |file|
+                read.validate_lease_candidate(path, file))
+                .map_err(|error| error.to_string())?;
+            self.tabs[i].edit_lease = Some(candidate);
+        }
+        // This is the fingerprint paired to bytes actually decoded, never a
+        // later path capture used to bless another file revision.
+        self.tabs[i].disk_fingerprint = Some(read.fingerprint.clone());
+        self.tabs[i].edit_lock_conflict = false;
+        if let Some(warning) = self.tabs[i].edit_lease.as_ref()
+            .and_then(|lease| lease.platform_warning()).map(str::to_owned) {
+            self.command_line.push_info(
+                crate::tf!("Edit lease active; {warning}. External-change checks remain active.").as_ref(),
+            );
+        }
+        Ok(())
     }
 
     /// Start the next drawing a second launch handed us, if any.
@@ -433,10 +581,25 @@ impl OpenCADStudio {
             .current_path
             .as_deref()
             .is_none_or(|current| !native_paths_match(current, &path));
+        #[cfg(feature="electrical-project")]
+        if self.palettes.electrical.project.busy
+            && (self.project_tracks_path(&path)
+                || (!path_changed && self.tabs[i].current_path.as_deref()
+                    .is_some_and(|current| self.project_tracks_path(current))))
+        {
+            return Err(crate::io::SaveFailure::other(
+                crate::t!("Project operation in progress").into_owned(),
+            ));
+        }
         if !path_changed && self.tabs[i].edit_lock_conflict {
             return Err(crate::io::SaveFailure::file_in_use(
                 "drawing edit lock is held by another editor",
             ));
+        }
+
+        if path_changed {
+            crate::io::edit_lock::validate_native_replace_entry(&path)
+                .map_err(|error| crate::io::SaveFailure::other(error.to_string()))?;
         }
 
         let mut destination_lease = if path_changed {
@@ -456,6 +619,7 @@ impl OpenCADStudio {
             None
         };
 
+        self.prepare_native_save(i)?;
         let expected_fingerprint = if path_changed {
             None
         } else {
@@ -469,8 +633,8 @@ impl OpenCADStudio {
         let (expected_fingerprint, verify_reader) =
             Self::native_save_verification(&path, lease, expected_fingerprint)?;
 
-        self.prepare_native_save(i);
         let mut snapshot = self.tabs[i].document_for_save();
+        let saved_content = self.capture_content_version(i, &path);
         // A Save As renames the drawing, but the save event above evaluated
         // the name-reporting fields against the path it was opened from. Stamp
         // the destination into the snapshot and re-evaluate there, so the
@@ -500,12 +664,20 @@ impl OpenCADStudio {
         if saved.is_err() && !path_changed {
             // The save took the drawing handle for its replace; lock again.
             if let Some(lease) = self.tabs[i].edit_lease.as_mut() {
-                if !lease.holds_drawing() {
-                    let _ = lease.refresh_drawing_lock(&path);
+                if !lease.holds_drawing() && lease.validate_io_destination(&path).is_ok() {
+                    let _ = lease.refresh_drawing_lock_checked(&path, |_| Ok(()));
                 }
             }
         }
         saved?;
+
+        if let Some(lease) = destination_lease.as_ref() {
+            lease.validate_io_destination(&path).map_err(|error| {
+                crate::io::SaveFailure::other(format!(
+                    "could not adopt edit lease for {}: {error}", path.display()
+                ))
+            })?;
+        }
 
         if set_current_path {
             self.tabs[i].current_path = Some(path.clone());
@@ -515,7 +687,9 @@ impl OpenCADStudio {
             }
         }
         self.refresh_native_edit_guard_after_save(i, &path, path_changed, destination_lease);
-        self.tabs[i].dirty = false;
+        if !self.confirm_persisted_content(saved_content, &path) {
+            self.tabs[i].dirty = true;
+        }
         self.tabs[i].scene.note_tables_saved();
         if set_current_path {
             self.tabs[i].recovery_save_as_required = false;
@@ -530,8 +704,16 @@ impl OpenCADStudio {
         i: usize,
         path: &std::path::Path,
     ) -> Result<(), String> {
+        let current = self.tabs[i].current_path.as_deref()
+            .ok_or_else(|| "Drawing has no adopted native origin.".to_string())?;
+        if !native_paths_match(current, path) {
+            return Err("Retry destination is not the drawing's adopted origin.".to_string());
+        }
         if let Some(lease) = self.tabs[i].edit_lease.as_mut() {
-            match lease.refresh_drawing_lock(path) {
+            // Mismatch/resolution errors are not platform-warning success.
+            // Keep the previous resource intact rather than retargeting it.
+            lease.validate_io_destination(path).map_err(|error| error.to_string())?;
+            match lease.refresh_drawing_lock_checked(path, |_| Ok(())) {
                 Ok(()) => {
                     let warning = lease.platform_warning().map(str::to_owned);
                     self.tabs[i].edit_lock_conflict = false;
@@ -546,17 +728,14 @@ impl OpenCADStudio {
                     return Err(error);
                 }
                 Err(crate::io::edit_lock::EditLeaseError::Unavailable(error)) => {
-                    self.tabs[i].edit_lock_conflict = false;
-                    self.command_line.push_info(
-                        crate::tf!("{error}. External-change checks remain active.").as_ref(),
-                    );
-                    return Ok(());
+                    return Err(error);
                 }
             }
         }
 
         match crate::io::edit_lock::EditLease::acquire(path) {
             Ok(lease) => {
+                lease.validate_io_destination(path).map_err(|error| error.to_string())?;
                 let warning = lease.platform_warning().map(str::to_owned);
                 self.tabs[i].edit_lease = Some(lease);
                 self.tabs[i].edit_lock_conflict = false;
@@ -569,11 +748,7 @@ impl OpenCADStudio {
             }
             Err(crate::io::edit_lock::EditLeaseError::Locked(error)) => Err(error),
             Err(crate::io::edit_lock::EditLeaseError::Unavailable(error)) => {
-                self.tabs[i].edit_lock_conflict = false;
-                self.command_line.push_info(
-                    crate::tf!("{error}. External-change checks remain active.").as_ref(),
-                );
-                Ok(())
+                Err(error)
             }
         }
     }
@@ -922,6 +1097,8 @@ impl OpenCADStudio {
         );
 
         // Caches were built on the background thread inside open_path().
+        #[cfg(feature="electrical-project")]
+        let project_source_hash=caches.source_sha256.clone();
         let pending_sheet_job = self.install_derived_caches(i, caches);
         self.tabs[i]
             .scene
@@ -1036,6 +1213,10 @@ impl OpenCADStudio {
         // boundary announces `DocumentOpened` to native plugins exactly once
         // for this load (API v9).
         self.tabs[i].note_document_loaded(ifccad_session);
+        self.remember_header_osmode(i);
+        self.adopt_loaded_content(i, &path);
+        #[cfg(feature="electrical-project")]
+        self.project_adopt_opened_base(i,&path,project_source_hash);
         // Create Cropped Surface waiting for this drawing.
         self.crop_into_opened(i);
         // The tab list just changed (and the active tab with it): remember

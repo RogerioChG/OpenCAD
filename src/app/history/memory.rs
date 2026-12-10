@@ -110,28 +110,101 @@ impl EntityBudget {
 /// The second list holds the command run of each entry, index for index
 /// (0: made outside a command run). UNDO and REDO take back the entries of
 /// one finished run as one step.
+/// The third list holds the atom of each entry (0: none): neighbouring
+/// entries of one atom are never taken apart — not by a step inside an open
+/// run, not by a command's own Undo option. The post-commit hook makes an
+/// edit and what its observers derived from it one atom.
 #[derive(Default, Clone)]
-pub(in crate::app) struct HistoryStack(Vec<HistorySnapshot>, Vec<u64>);
+pub(in crate::app) struct HistoryStack(Vec<HistorySnapshot>, Vec<u64>, Vec<u64>);
 
 impl HistoryStack {
     fn push(&mut self, snapshot: HistorySnapshot, run: u64) {
-        self.0.push(snapshot);
-        self.1.push(run);
+        self.push_in_atom(snapshot, run, 0);
     }
 
-    fn pop(&mut self) -> Option<(HistorySnapshot, u64)> {
+    fn push_in_atom(&mut self, snapshot: HistorySnapshot, run: u64, atom: u64) {
+        self.0.push(snapshot);
+        self.1.push(run);
+        self.2.push(atom);
+    }
+
+    fn pop(&mut self) -> Option<(HistorySnapshot, u64, u64)> {
         let snapshot = self.0.pop()?;
-        Some((snapshot, self.1.pop().unwrap_or(0)))
+        Some((snapshot, self.1.pop().unwrap_or(0), self.2.pop().unwrap_or(0)))
     }
 
     fn take(&mut self) -> Vec<HistorySnapshot> {
         self.1.clear();
+        self.2.clear();
         std::mem::take(&mut self.0)
     }
 
     fn drain_oldest(&mut self, count: usize) -> std::vec::Drain<'_, HistorySnapshot> {
         self.1.drain(..count);
+        self.2.drain(..count.min(self.2.len()));
         self.0.drain(..count)
+    }
+
+    fn atom(&self, index: usize) -> u64 {
+        self.2.get(index).copied().unwrap_or(0)
+    }
+
+    /// The first entry of the step that ends (exclusive) at `top`: the top
+    /// entry, the rest of its run when that run has finished, and every
+    /// neighbour that shares an atom with what the step takes.
+    fn step_start(&self, top: usize, open_run: Option<u64>) -> usize {
+        let mut start = top - 1;
+        loop {
+            let from = start;
+            let run = self.1[start];
+            if run != 0 && Some(run) != open_run {
+                while start > 0 && self.1[start - 1] == run {
+                    start -= 1;
+                }
+            }
+            start = self.atom_start(start);
+            if start == from {
+                return start;
+            }
+        }
+    }
+
+    /// The first entry of the atom that holds entry `index`.
+    fn atom_start(&self, mut index: usize) -> usize {
+        let atom = self.atom(index);
+        if atom != 0 {
+            while index > 0 && self.atom(index - 1) == atom {
+                index -= 1;
+            }
+        }
+        index
+    }
+
+    /// The `count` oldest entries, grown so no atom is taken apart: what
+    /// trimming the history drops.
+    fn atom_end(&self, mut count: usize) -> usize {
+        let len = self.0.len();
+        if count == 0 || count >= len {
+            return count;
+        }
+        let atom = self.atom(count - 1);
+        if atom != 0 {
+            while count < len && self.atom(count) == atom {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// The `count` top entries, grown so no atom is taken apart: what a
+    /// command's own Undo option (one entry) actually takes back.
+    pub(in crate::app) fn entries_with_atoms(&self, count: usize) -> usize {
+        let len = self.0.len();
+        let count = count.min(len);
+        if count == 0 {
+            return 0;
+        }
+        len - self.atom_start(len - count)
     }
 
     /// The entries that `steps` user steps take from the top of this stack.
@@ -141,17 +214,17 @@ impl HistoryStack {
     pub(in crate::app) fn entries_in_steps(&self, steps: usize, open_run: Option<u64>) -> usize {
         let mut top = self.0.len();
         for _ in 0..steps {
-            let Some(&run) = top.checked_sub(1).and_then(|index| self.1.get(index)) else {
+            if top == 0 {
                 break;
-            };
-            top -= 1;
-            if run != 0 && Some(run) != open_run {
-                while top > 0 && self.1[top - 1] == run {
-                    top -= 1;
-                }
             }
+            top = self.step_start(top, open_run);
         }
         self.0.len() - top
+    }
+
+    /// The command run of the newest entry, if it was made in one.
+    pub(in crate::app) fn top_run(&self) -> Option<u64> {
+        self.1.last().copied().filter(|run| *run != 0)
     }
 
     /// One label for each user step, the top step first: the label of the
@@ -167,15 +240,7 @@ impl HistoryStack {
     }
 
     fn entries_in_top_step(&self, top: usize, open_run: Option<u64>) -> usize {
-        let run = self.1[top - 1];
-        if run == 0 || Some(run) == open_run {
-            return 1;
-        }
-        self.1[..top]
-            .iter()
-            .rev()
-            .take_while(|&&r| r == run)
-            .count()
+        top - self.step_start(top, open_run)
     }
 }
 
@@ -253,6 +318,29 @@ impl HistoryBudget {
     }
 }
 
+/// Use the real census to verify asymmetric byte-budget fixtures in host tests.
+#[cfg(test)]
+pub(super) fn test_snapshot_bytes<'a>(snapshots: impl IntoIterator<Item = &'a HistorySnapshot>) -> usize {
+    let mut budget = HistoryBudget::default();
+    for snapshot in snapshots {
+        budget.retain(snapshot);
+    }
+    budget.total()
+}
+
+/// Cross-check retained images and reference counts after host operations.
+#[cfg(test)]
+pub(super) fn test_assert_census(history: &HistoryState) {
+    let budget = history.budget.as_ref().expect("a census");
+    let mut reference = HistoryBudget::default();
+    for snapshot in history.undo_stack.iter().chain(&history.redo_stack) {
+        reference.retain(snapshot);
+    }
+    assert_eq!(budget.bytes, reference.bytes, "retained bytes");
+    assert_eq!(budget.entities.entities.0, reference.entities.entities.0, "entity refcounts");
+    assert_eq!(budget.entities.records.0, reference.entities.records.0, "record refcounts");
+}
+
 /// Re-account just the edited entry, including live after-images and structure
 /// coalescing. The guard restores accounting on early returns as well.
 pub(in crate::app) struct HistoryEdit<'a> {
@@ -291,6 +379,8 @@ pub(in crate::app) struct HistoryReplay {
     pub(in crate::app) snapshot: HistorySnapshot,
     overhead: usize,
     run: u64,
+    atom: u64,
+    content: super::checkpoint::Transition,
 }
 
 impl HistoryState {
@@ -300,7 +390,14 @@ impl HistoryState {
     }
 
     /// [`Self::push_undo`] as an entry of `run`, or of no run.
+    #[cfg(test)]
     pub(in crate::app) fn push_undo_in_run(&mut self, snapshot: HistorySnapshot, run: Option<u64>) {
+        let persistent = matches!(&snapshot, HistorySnapshot::Delta(_));
+        self.push_undo_in_run_content(snapshot,run,persistent);
+    }
+
+    pub(in crate::app) fn push_undo_in_run_content(&mut self, snapshot: HistorySnapshot, run: Option<u64>, persistent: bool) {
+        self.checkpoint.record(&snapshot, self.undo_stack.len(),persistent);
         if let Some(budget) = &mut self.budget {
             budget.retain(&snapshot);
         }
@@ -309,6 +406,7 @@ impl HistoryState {
 
     #[cfg(test)]
     pub(in crate::app) fn push_redo(&mut self, snapshot: HistorySnapshot) {
+        self.checkpoint.redo.resize(self.redo_stack.len() + 1, Default::default());
         if let Some(budget) = &mut self.budget {
             budget.retain(&snapshot);
         }
@@ -316,7 +414,26 @@ impl HistoryState {
     }
 
     pub(in crate::app) fn pop_undo(&mut self) -> Option<HistorySnapshot> {
-        let (snapshot, _) = self.undo_stack.pop()?;
+        let old_len = self.undo_stack.len();
+        let (snapshot, _, _) = self.undo_stack.pop()?;
+        self.checkpoint.pop_undo(old_len);
+        if let Some(budget) = &mut self.budget {
+            budget.release(&snapshot);
+            budget.compact();
+        }
+        Some(snapshot)
+    }
+
+    /// Withdraw an unconfirmed source without disturbing later entries.
+    /// A finalized atom may only be removed as a whole by the replay paths.
+    pub(in crate::app) fn remove_unconfirmed_undo(&mut self, index: usize) -> Option<HistorySnapshot> {
+        if index >= self.undo_stack.len() || self.undo_stack.atom(index) != 0 {
+            return None;
+        }
+        self.checkpoint.remove_undo(index, self.undo_stack.len());
+        let snapshot = self.undo_stack.0.remove(index);
+        if index < self.undo_stack.1.len() { self.undo_stack.1.remove(index); }
+        if index < self.undo_stack.2.len() { self.undo_stack.2.remove(index); }
         if let Some(budget) = &mut self.budget {
             budget.release(&snapshot);
             budget.compact();
@@ -325,6 +442,7 @@ impl HistoryState {
     }
 
     pub(in crate::app) fn take_redo(&mut self) -> Vec<HistorySnapshot> {
+        self.checkpoint.redo.clear();
         let snapshots = self.redo_stack.take();
         if let Some(budget) = &mut self.budget {
             for snapshot in &snapshots {
@@ -336,7 +454,13 @@ impl HistoryState {
     }
 
     pub(in crate::app) fn last_undo_mut(&mut self) -> Option<HistoryEdit<'_>> {
-        let snapshot = self.undo_stack.0.last_mut()?;
+        let index = self.undo_stack.len().checked_sub(1)?;
+        self.undo_entry_mut(index)
+    }
+
+    /// Edit an explicitly identified source even when a derived entry is above it.
+    pub(in crate::app) fn undo_entry_mut(&mut self, index: usize) -> Option<HistoryEdit<'_>> {
+        let snapshot = self.undo_stack.0.get_mut(index)?;
         if let Some(budget) = &mut self.budget {
             budget.release(snapshot);
         }
@@ -347,7 +471,8 @@ impl HistoryState {
     }
 
     pub(in crate::app) fn take_replay(&mut self, undo: bool) -> Option<HistoryReplay> {
-        let (snapshot, run) = if undo {
+        let old_len = if undo { self.undo_stack.len() } else { self.redo_stack.len() };
+        let (snapshot, run, atom) = if undo {
             &mut self.undo_stack
         } else {
             &mut self.redo_stack
@@ -362,10 +487,14 @@ impl HistoryState {
             snapshot,
             overhead,
             run,
+            atom,
+            content: self.checkpoint.take_replay(undo, old_len),
         })
     }
 
     pub(in crate::app) fn finish_replay(&mut self, replay: HistoryReplay, undo: bool) {
+        let old_len = if undo { self.redo_stack.len() } else { self.undo_stack.len() };
+        self.checkpoint.finish_replay(undo, replay.content, old_len);
         if let Some(budget) = &mut self.budget {
             budget.bytes = budget
                 .bytes
@@ -377,7 +506,7 @@ impl HistoryState {
         } else {
             &mut self.undo_stack
         }
-        .push(replay.snapshot, replay.run);
+        .push_in_atom(replay.snapshot, replay.run, replay.atom);
     }
 
     /// Entries made from now on belong to a new command run, until
@@ -428,6 +557,29 @@ impl HistoryState {
             }
         }
     }
+
+    /// The `count` newest undo entries become one atom: UNDO, REDO and a
+    /// command's own Undo option take them back and bring them back
+    /// together, also while their command still runs. The post-commit hook
+    /// joins an edit and what its observers derived from it this way. An
+    /// atom the oldest of them already belongs to grows to take them in.
+    pub(in crate::app) fn fuse_newest_into_atom(&mut self, count: usize) {
+        let len = self.undo_stack.0.len();
+        let count = count.min(len);
+        if count < 2 {
+            return;
+        }
+        let first = len - count;
+        let mut atom = self.undo_stack.atom(first);
+        if atom == 0 {
+            self.runs_started += 1;
+            atom = self.runs_started;
+        }
+        self.undo_stack.2.resize(len, 0);
+        for entry_atom in &mut self.undo_stack.2[first..] {
+            *entry_atom = atom;
+        }
+    }
 }
 
 /// Retain the reference census between edits. Ordinary checks are constant
@@ -475,7 +627,57 @@ pub(super) fn trim(
             undo += 1;
         }
     }
+    // An atom (an edit and what the post-commit observers derived from it)
+    // goes as a whole: never leave half of one to undo or redo. The newest
+    // undo atom may exceed the entry count, but never the byte ceiling.
+    for (stack, count, newest_stays) in [
+        (&history.undo_stack, &mut undo, true),
+        (&history.redo_stack, &mut redo, false),
+    ] {
+        let len = stack.len();
+        let mut end = stack.atom_end(*count);
+        if newest_stays && end == len && *count < len {
+            let keep_from = stack.atom_start(len - 1).min(*count);
+            // The tentative prefix already released these snapshots. Check
+            // the real shared-payload census with the newest atom restored,
+            // then undo the trial before the normal accounting below. Only
+            // an atom that fits the byte ceiling gets the count exception.
+            let fits_bytes = if let Some(budget) = &mut history.budget {
+                for snapshot in &stack[keep_from..*count] {
+                    budget.retain(snapshot);
+                }
+                let fits = budget.total() <= max_bytes;
+                for snapshot in &stack[keep_from..*count] {
+                    budget.release(snapshot);
+                }
+                fits
+            } else {
+                true
+            };
+            if fits_bytes {
+                end = keep_from;
+            }
+        }
+        if let Some(budget) = &mut history.budget {
+            if end > *count {
+                for snapshot in &stack[*count..end] {
+                    budget.release(snapshot);
+                }
+                budget.compact();
+            } else {
+                // Kept after all: count them again.
+                for snapshot in &stack[end..*count] {
+                    budget.retain(snapshot);
+                }
+            }
+        }
+        *count = end;
+    }
     let mut discarded = Vec::with_capacity(undo + redo);
+    history.checkpoint.undo.resize(history.undo_stack.len(), Default::default());
+    history.checkpoint.redo.resize(history.redo_stack.len(), Default::default());
+    history.checkpoint.undo.drain(..undo);
+    history.checkpoint.redo.drain(..redo);
     discarded.extend(history.undo_stack.drain_oldest(undo));
     discarded.extend(history.redo_stack.drain_oldest(redo));
     discarded
@@ -845,6 +1047,151 @@ mod tests {
         history.push_undo(line_entry());
         assert_eq!(history.undo_stack.entries_in_steps(1, None), 1);
         assert_eq!(history.undo_stack.step_labels(None).len(), 2);
+    }
+
+    /// [copy 1, derived 1, copy 2, derived 2] as two atoms.
+    fn two_atoms() -> HistoryState {
+        let mut history = HistoryState::default();
+        for _ in 0..2 {
+            history.push_undo(line_entry());
+            history.push_undo(line_entry());
+            history.fuse_newest_into_atom(2);
+        }
+        history
+    }
+
+    /// The cached census equals a fresh one. Compared on retained bytes and
+    /// identities, not on `total()`: that adds the hash tables' allocation
+    /// high-water, which is kept until a rebuild on purpose
+    /// (`incremental_metadata_keeps_allocation_high_water_until_rebuilt`).
+    fn census_matches(history: &HistoryState) {
+        test_assert_census(history);
+    }
+
+    #[test]
+    fn editing_an_older_source_below_the_top_reaccounts_its_images() {
+        let mut history = HistoryState::default();
+        history.push_undo(line_entry());
+        history.push_undo(line_entry());
+        assert!(trim(&mut history, usize::MAX, 64 * 1024 * 1024).is_empty());
+        let old_bytes = history.budget.as_ref().unwrap().bytes;
+        {
+            let mut source = history.undo_entry_mut(0).unwrap();
+            let HistorySnapshot::Delta(delta) = &mut *source else { unreachable!(); };
+            let mut line = Line::default();
+            line.common.graphic_data = Some(vec![0; 100_000]);
+            delta.entities[0].2 = Some(Arc::new(EntityType::Line(line)));
+        }
+        assert_eq!(history.undo_stack.len(), 2);
+        assert!(history.budget.as_ref().unwrap().bytes > old_bytes + 90_000);
+        census_matches(&history);
+    }
+
+    #[test]
+    fn removing_an_unconfirmed_source_preserves_later_runs_atoms_and_census() {
+        let mut history = HistoryState::default();
+        history.push_undo(line_entry());
+        history.push_undo(line_entry());
+        history.fuse_newest_into_atom(2);
+        let atom = history.undo_stack.atom(0);
+        history.begin_command_run();
+        let run = history.command_run;
+        history.push_undo(line_entry());
+        history.push_undo(line_entry());
+        assert!(trim(&mut history, usize::MAX, 64 * 1024 * 1024).is_empty());
+        assert!(history.remove_unconfirmed_undo(0).is_none(), "never cut a finalized atom");
+        assert_eq!(history.undo_stack.len(), 4);
+        assert!(history.remove_unconfirmed_undo(2).is_some());
+        assert_eq!(history.undo_stack.len(), 3);
+        assert_eq!(history.undo_stack.atom(0), atom);
+        assert_eq!(history.undo_stack.atom(1), atom);
+        assert_eq!(history.undo_stack.top_run(), run);
+        assert_eq!(history.undo_stack.entries_in_steps(1, run), 1);
+        assert_eq!(history.undo_stack.entries_in_steps(2, run), 3);
+        census_matches(&history);
+    }
+
+    #[test]
+    fn an_atom_is_one_step_also_inside_its_open_run() {
+        let mut history = HistoryState::default();
+        history.begin_command_run();
+        let open = history.command_run;
+        for _ in 0..2 {
+            history.push_undo(line_entry());
+            history.push_undo(line_entry());
+            history.fuse_newest_into_atom(2);
+        }
+        assert_eq!(history.undo_stack.entries_in_steps(1, open), 2, "Ctrl+Z inside the run");
+        assert_eq!(history.undo_stack.entries_with_atoms(1), 2, "a command's own Undo");
+        assert_eq!(history.undo_stack.entries_in_steps(1, None), 4, "the finished run");
+        // Replayed to the redo stack, the atom stays whole.
+        for _ in 0..2 {
+            let replay = history.take_replay(true).unwrap();
+            history.finish_replay(replay, true);
+        }
+        assert_eq!(history.redo_stack.entries_in_steps(1, open), 2);
+    }
+
+    #[test]
+    fn trimming_by_count_drops_whole_atoms() {
+        let mut history = two_atoms();
+        let dropped = trim(&mut history, 3, usize::MAX);
+        assert_eq!(dropped.len(), 2, "copy 1 and derived 1 go together");
+        assert_eq!(history.undo_stack.len(), 2);
+        assert_eq!(history.undo_stack.entries_with_atoms(1), 2, "copy 2 and derived 2 stay whole");
+
+        // The redo stack too.
+        let mut history = two_atoms();
+        for _ in 0..4 {
+            let replay = history.take_replay(true).unwrap();
+            history.finish_replay(replay, true);
+        }
+        let dropped = trim(&mut history, 3, usize::MAX);
+        assert_eq!(dropped.len(), 2);
+        assert_eq!(history.redo_stack.entries_in_steps(1, None), 2);
+    }
+
+    #[test]
+    fn the_newest_atom_stays_whole_past_the_limit() {
+        let mut history = two_atoms();
+        let _ = trim(&mut history, usize::MAX, usize::MAX - 1);
+        let dropped = trim(&mut history, 1, usize::MAX - 1);
+        assert_eq!(dropped.len(), 2, "the older atom goes");
+        assert_eq!(history.undo_stack.len(), 2, "the newest atom stays, both entries");
+        assert_eq!(history.undo_stack.entries_with_atoms(1), 2);
+        census_matches(&history);
+        // A byte limit under the newest step drops all of it, as it already
+        // did for a plain entry — but never half of the atom.
+        let dropped = trim(&mut history, 1, 1);
+        assert_eq!(dropped.len(), 2, "the whole newest atom goes");
+        assert!(history.undo_stack.is_empty());
+        census_matches(&history);
+    }
+
+    #[test]
+    fn trimming_by_bytes_drops_whole_atoms_and_keeps_the_census() {
+        let mut history = two_atoms();
+        let _ = trim(&mut history, usize::MAX, usize::MAX - 1);
+        census_matches(&history);
+        let total = history.budget.as_ref().unwrap().total();
+        // One byte under the total: the oldest entry must go, and its atom
+        // with it.
+        let dropped = trim(&mut history, usize::MAX, total - 1);
+        assert_eq!(dropped.len(), 2);
+        assert_eq!(history.undo_stack.len(), 2);
+        assert_eq!(history.undo_stack.entries_with_atoms(1), 2);
+        census_matches(&history);
+    }
+
+    #[test]
+    fn the_newest_atom_can_exceed_count_only_when_it_fits_the_byte_ceiling() {
+        let mut history = two_atoms();
+        drop(trim(&mut history, usize::MAX, usize::MAX - 1));
+        let total = history.budget.as_ref().unwrap().total();
+        let dropped = trim(&mut history, 1, total - 1);
+        assert_eq!(dropped.len(), 2, "old atom goes under combined count and byte pressure");
+        assert_eq!(history.undo_stack.len(), 2, "newest atom still fits bytes and stays whole");
+        census_matches(&history);
     }
 
     #[test]

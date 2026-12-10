@@ -14,7 +14,8 @@ Everything written by hand lives in docs/wiki/:
 Everything else is read from the code, so the reference follows the
 registry on every release: the registered command names (`CommandRegistration`),
 the system variables (`SYSTEM_VARIABLES`), the default aliases (assets/ocad.pgp),
-the default keyboard shortcuts (src/app/shortcuts.rs) and the ribbon icons.
+the default keyboard shortcuts (`fn default_bindings`, in
+crates/ocs_prefs/src/shortcuts.rs) and the ribbon icons.
 
 Front matter is a few `key: value` lines between `---` lines:
 
@@ -60,14 +61,125 @@ def rust_sources():
                     yield os.path.join(base, name)
 
 
+class SourceLayoutError(SystemExit):
+    """The code no longer has the shape this builder reads. Raised (and so
+    printed and exited with) instead of building a wiki that silently misses
+    commands or shortcuts; fix the reader below to follow the new layout."""
+
+    def __init__(self, message):
+        super().__init__(f"tools/wiki/build.py: {message}")
+
+
+_SOURCES = None
+
+
+def sources():
+    """{path: text} of every Rust source file, read once."""
+    global _SOURCES
+    if _SOURCES is None:
+        _SOURCES = {path: read(path) for path in rust_sources()}
+    return _SOURCES
+
+
+def where(path, text, pos):
+    return f"{os.path.relpath(path, ROOT)}:{text.count(chr(10), 0, pos) + 1}"
+
+
+def strip_line_comments(text):
+    return re.sub(r"//[^\n]*", "", text)
+
+
+def upper_names(list_body):
+    """The command names quoted in the body of a `&[...]` list."""
+    return re.findall(r'"([A-Z0-9_-]+)"', strip_line_comments(list_body))
+
+
+# `const NAME: &[&str] = &[...];`, also `static`, `&'static [&'static str]`
+# and the array form `[&str; N] = [...]`.
+STR_LIST_CONST = re.compile(
+    r"\b(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*&?\s*(?:'static\s+)?"
+    r"\[\s*&\s*(?:'static\s+)?str\s*(?:;[^\]]*)?\]\s*=\s*&?\s*\[(.*?)\]\s*;",
+    re.S,
+)
+
+
+def str_list_consts(text):
+    """{NAME: [definition bodies]} of the `&str` list constants in a file."""
+    out = {}
+    for m in STR_LIST_CONST.finditer(text):
+        out.setdefault(m.group(1), []).append(m.group(2))
+    return out
+
+
+def resolve_names_const(name, path, text, all_sources, at):
+    """The names in the `&str` list constant `name` used by a registration in
+    `path`: the file's own constant first, else the one constant of that name
+    anywhere in the sources (an imported one)."""
+    found = [(path, body) for body in str_list_consts(text).get(name, [])]
+    if not found:
+        found = [
+            (other, body)
+            for other, other_text in all_sources.items()
+            if name in other_text
+            for body in str_list_consts(other_text).get(name, [])
+        ]
+    lists = {tuple(upper_names(body)) for _, body in found}
+    if not found:
+        raise SourceLayoutError(
+            f"{at}: the command registration names the constant `{name}`, but no "
+            f"`const {name}: &[&str] = &[...]` was found in that file or elsewhere in the sources."
+        )
+    if len(lists) > 1:
+        places = ", ".join(sorted({os.path.relpath(p, ROOT) for p, _ in found}))
+        raise SourceLayoutError(
+            f"{at}: the command registration names the constant `{name}`, which is "
+            f"defined more than once with different contents ({places}); cannot tell which one is registered."
+        )
+    names = list(lists.pop())
+    if not names:
+        raise SourceLayoutError(f"{at}: the constant `{name}` registered as command names holds no names.")
+    return names
+
+
+def registered_names(all_sources):
+    """Every name registered with `CommandRegistration { names: ... }`, where
+    `names` is a literal list (`&["LINE", "L"]`) or a `&str` list constant
+    (`COMMANDS`, `crate::x::NAMES`) defined in the same file or imported."""
+    names = set()
+    count = 0
+    for path, text in all_sources.items():
+        for m in re.finditer(r"\bCommandRegistration\s*\{", text):
+            if re.search(r"\bstruct\s*$", text[: m.start()]):
+                continue  # the struct's own definition
+            at = where(path, text, m.start())
+            rest = text[m.end() :]
+            literal = re.match(r"\s*names\s*:\s*&\s*\[(.*?)\]", rest, re.S)
+            constant = re.match(r"\s*names\s*:\s*&?\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*([A-Z][A-Z0-9_]*)\s*[,}]", rest)
+            if literal:
+                found = upper_names(literal.group(1))
+            elif constant:
+                found = resolve_names_const(constant.group(1), path, text, all_sources, at)
+            else:
+                snippet = " ".join(rest[:80].split())
+                raise SourceLayoutError(
+                    f"{at}: cannot read the names of this command registration ({snippet!r}); "
+                    "expected `names: &[\"...\"]` or `names: SOME_CONST`."
+                )
+            if not found:
+                raise SourceLayoutError(f"{at}: this command registration lists no names.")
+            names.update(found)
+            count += 1
+    if not count:
+        raise SourceLayoutError("no `CommandRegistration { names: ... }` found in the sources.")
+    return names
+
+
 def registry():
     """Registered command names and the system variables among them."""
-    names = set()
+    all_sources = sources()
+    names = registered_names(all_sources)
     icons = {}
-    for path in rust_sources():
-        text = read(path)
-        for m in re.finditer(r"CommandRegistration\s*\{\s*names:\s*&\[([^\]]*)\]", text):
-            names.update(re.findall(r'"([A-Z0-9_-]+)"', m.group(1)))
+    for text in all_sources.values():
         for m in re.finditer(r'id:\s*"([A-Z0-9_-]+)"[^}]{0,400}?assets/icons/([\w/.-]+\.svg)', text, re.S):
             icons.setdefault(m.group(1), m.group(2))
     reg = read(os.path.join(CRATES, "ocs_commands", "src", "modules", "registry.rs"))
@@ -94,15 +206,87 @@ def aliases():
     return out
 
 
+def function_body(text, start):
+    """The text between the braces of the function defined at `start`,
+    skipping braces inside string literals (`format!("{ACCEL}+S")`)."""
+    i = text.index("{", start)
+    depth = 0
+    in_string = False
+    j = i
+    while j < len(text):
+        c = text[j]
+        if in_string:
+            if c == "\\":
+                j += 1
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return text[i + 1 : j]
+        j += 1
+    raise SourceLayoutError("unbalanced braces after `fn default_bindings`.")
+
+
+BINDING = re.compile(r'\(\s*(?:"([^"]+)"\.to_string\(\)|format!\("([^"]+)"\))\s*,\s*"([A-Z0-9_]+)"\s*\)')
+PAIR = re.compile(r'\(\s*"([^"]+)"\s*,\s*"([A-Z0-9_]+)"\s*\)')
+# `const NAME: &[(&str, &str)] = &[...];`, with the `#[cfg(...)]` before it.
+PAIR_LIST_CONST = re.compile(
+    r"((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?const\s+([A-Z][A-Z0-9_]*)\s*:\s*&\s*(?:'static\s+)?"
+    r"\[\s*\(\s*&\s*(?:'static\s+)?str\s*,\s*&\s*(?:'static\s+)?str\s*\)\s*\]\s*=\s*&\s*\[(.*?)\]\s*;",
+    re.S,
+)
+
+
+def default_bindings(all_sources):
+    """[(key, command)] of the default key bindings, as on Windows and Linux:
+    the list in `fn default_bindings` (ocs_prefs::shortcuts today) plus the
+    `&[(&str, &str)]` constants it chains in, taking the variant that is not
+    macOS-only where a constant is defined per platform."""
+    defs = [
+        (path, text, m.start())
+        for path, text in all_sources.items()
+        for m in re.finditer(r"\bfn\s+default_bindings\s*\(", text)
+    ]
+    if len(defs) != 1:
+        found = ", ".join(where(p, t, pos) for p, t, pos in defs) or "none"
+        raise SourceLayoutError(
+            f"expected exactly one `fn default_bindings` (the default key bindings) in the sources, found {found}."
+        )
+    path, text, start = defs[0]
+    at = where(path, text, start)
+    body = strip_line_comments(function_body(text, start))
+    out = []
+    for plain, formatted, cmd in BINDING.findall(body):
+        out.append(((plain or formatted).replace("{ACCEL}", "CTRL"), cmd))
+    unread = len(re.findall(r'"[A-Z0-9_]+"\s*\)', body)) - len(out)
+    if not out or unread:
+        raise SourceLayoutError(
+            f"{at}: read {len(out)} key bindings but {unread} entries of `default_bindings` have "
+            'another shape; expected `("KEY".to_string(), "COMMAND")` or `(format!("{ACCEL}+KEY"), "COMMAND")`.'
+        )
+    consts = {}
+    for m in PAIR_LIST_CONST.finditer(text):
+        attrs, name, list_body = m.groups()
+        macos_only = re.search(r'#\[cfg\(\s*target_os\s*=\s*"macos"\s*\)\]', attrs)
+        if not macos_only:
+            consts.setdefault(name, []).append(list_body)
+    for name in sorted(set(re.findall(r"\b([A-Z][A-Z0-9_]+)\b", body)) & set(consts)):
+        variants = {tuple(PAIR.findall(strip_line_comments(b))) for b in consts[name]}
+        if len(variants) != 1:
+            raise SourceLayoutError(f"{at}: `{name}` has several non-macOS definitions; cannot tell which one ships.")
+        out.extend(variants.pop())
+    return out
+
+
 def shortcuts():
     """command -> [keys] from the default key bindings."""
-    text = read(os.path.join(SRC, "app", "shortcuts.rs"))
-    body = text[text.index("fn default_bindings") :]
-    body = body[: body.index(".into_iter()")]
-    pattern = r'\(\s*(?:"([^"]+)"\.to_string\(\)|format!\("([^"]+)"\))\s*,\s*"([A-Z0-9_]+)"\s*\)'
     out = {}
-    for plain, formatted, cmd in re.findall(pattern, body):
-        key = (plain or formatted).replace("{ACCEL}", "CTRL")
+    for key, cmd in default_bindings(sources()):
         key = "+".join(part if len(part) <= 3 and part[0] == "F" else part.title() for part in key.split("+"))
         out.setdefault(cmd, []).append(key)
     return out

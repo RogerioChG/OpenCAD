@@ -244,7 +244,7 @@ impl OpenCADStudio {
 
     pub(super) fn on_unsaved_dialog_discard(&mut self) -> Task<Message> {
         match self.pending.pending_close.take() {
-            Some(crate::app::PendingClose::Tab(tab_id)) => {
+            Some(crate::app::PendingClose::Tab(tab_id, _)) => {
                 let close_win = self.close_unsaved_dialog_window();
                 // Resolve the id now: the tab may have closed while
                 // the dialog was open (batched close, automation),
@@ -255,13 +255,13 @@ impl OpenCADStudio {
                 self.close_tab_at(idx, None, true);
                 return Task::batch([close_win, self.continue_tab_close_queue()]);
             }
-            Some(crate::app::PendingClose::Quit) => {
+            Some(crate::app::PendingClose::Quit(_)) => {
                 if let Some(idx) = self.tabs.iter().position(|t| t.dirty) {
                     self.tabs[idx].dirty = false;
                 }
                 if self.tabs.iter().any(|t| t.dirty) {
                     // More dirty tabs remain — keep window open.
-                    self.pending.pending_close = Some(crate::app::PendingClose::Quit);
+                    self.pending.pending_close = Some(crate::app::PendingClose::quit());
                 } else {
                     let close_win = self.close_unsaved_dialog_window();
                     return Task::batch(vec![close_win, self.exit_app()]);
@@ -279,7 +279,7 @@ impl OpenCADStudio {
                 return Task::none();
             };
             let (idx, continuation) = match pending {
-                crate::app::PendingClose::Tab(tab_id) => {
+                crate::app::PendingClose::Tab(tab_id, _) => {
                     // The pending target is an id; resolve it against the
                     // current tab list so a tab closed in the meantime can
                     // neither panic the save path nor save the wrong file.
@@ -292,7 +292,7 @@ impl OpenCADStudio {
                     };
                     (idx, crate::app::SaveContinuation::CloseTab)
                 }
-                crate::app::PendingClose::Quit => {
+                crate::app::PendingClose::Quit(_) => {
                     let Some(idx) = self.tabs.iter().position(|tab| tab.dirty) else {
                         self.pending.pending_close = None;
                         return Task::batch([self.close_unsaved_dialog_window(), self.exit_app()]);
@@ -311,7 +311,9 @@ impl OpenCADStudio {
             if !self.tabs[idx].recovery_save_as_required {
                 if let Some(path) = self.tabs[idx].current_path.clone() {
                     let version = self.tabs[idx].scene.session.document.version;
-                    self.prepare_native_save(idx);
+                    if let Err(error) = self.prepare_native_save(idx) {
+                        return self.native_save_preflight_failed(idx, &path, error.to_string(), continuation);
+                    }
                     let close = self.close_unsaved_dialog_window();
                     let save = self.queue_native_save(
                         idx,
@@ -351,23 +353,23 @@ impl OpenCADStudio {
                 crate::io::fs_access::end_web_save(busy_tab);
             }
             match self.pending.pending_close.take() {
-                Some(crate::app::PendingClose::Tab(tab_id)) => {
+                Some(crate::app::PendingClose::Tab(tab_id, _)) => {
                     let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) else {
                         return Task::batch([
                             self.close_unsaved_dialog_window(),
                             self.continue_tab_close_queue(),
                         ]);
                     };
-                    self.pending.pending_close = Some(crate::app::PendingClose::Tab(tab_id));
+                    self.pending.pending_close = Some(crate::app::PendingClose::for_tab(tab_id));
                     self.save_dialog.save_dialog_for_unsaved = true;
                     let close = self.close_unsaved_dialog_window();
                     let save = self.save_with_default_format(idx);
                     Task::batch([close, save])
                 }
-                Some(crate::app::PendingClose::Quit) => {
+                Some(crate::app::PendingClose::Quit(_)) => {
                     if let Some(idx) = self.tabs.iter().position(|tab| tab.dirty) {
                         self.active_tab = idx;
-                        self.pending.pending_close = Some(crate::app::PendingClose::Quit);
+                        self.pending.pending_close = Some(crate::app::PendingClose::quit());
                         self.save_dialog.save_dialog_for_unsaved = true;
                         let close = self.close_unsaved_dialog_window();
                         let save = self.save_with_default_format(idx);
@@ -1765,7 +1767,23 @@ mod tests {
         let tab_id = app.tabs[i].id;
         let job_id = 4242u64;
         app.file_jobs.active_save_jobs.insert(tab_id, job_id);
+        // `queue_native_save` registers the writer's captured content version
+        // beside every non-autosave job; completion refuses an outcome without
+        // it as belonging to a replaced document. Register it the same way.
+        let capture = app.capture_content_version(i, &new_dir.join("host.dwg"));
+        app.tabs[i].saved_content.native_saves.insert(job_id, capture);
         let outcome = crate::app::SaveOutcome {
+            request: crate::ui::messages::NativeSaveRequest {
+                request_id: 4242, callback_id: 0, close_request_id: None, tab_id,
+                document_generation: app.tabs[i].document_generation,
+                source_path: app.tabs[i].current_path.clone(),
+                path: new_dir.join("host.dwg"),
+                version: app.tabs[i].scene.session.document.version,
+                purpose: crate::app::SavePurpose::SaveAs,
+                continuation: crate::app::SaveContinuation::None,
+                set_current_path: true, check_external_change: true,
+                allow_conversion_loss: false,
+            },
             job_id,
             tab_id,
             epoch: app.tabs[i].scene.epochs.geometry_epoch,

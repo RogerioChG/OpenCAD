@@ -39,7 +39,7 @@ fn ask_alpha(app: &mut OpenCADStudio, tab: usize, purpose: SavePurpose) -> Task<
     let task = save(app, tab, "ifccad", purpose);
     if app.active_modal == Some(crate::app::ModalKind::ConversionLoss) {
         // OCS's initial scene can contain separately diagnosed converter losses.
-        app.update(Message::SaveWarning(SaveWarningMsg::ConversionLossProceed))
+        app.update(app.conversion_loss_proceed_message())
     } else {
         task
     }
@@ -88,7 +88,7 @@ fn ifccad_consent_belongs_to_the_saved_tab_and_includes_conversion_losses() {
     assert_eq!(app.active_modal, Some(ModalKind::IfccadAlphaWarning));
     app.push_test_document();
     app.active_tab = 1;
-    let task = app.update(Message::SaveWarning(SaveWarningMsg::IfccadAlphaProceed));
+    let task = app.update(app.ifccad_alpha_proceed_message());
     use iced::futures::StreamExt;
     if let Some(mut stream) = iced_runtime::task::into_stream(task) {
         while let Some(action) = iced::futures::executor::block_on(stream.next()) {
@@ -192,11 +192,19 @@ fn ifccad_alpha_buttons_are_visible_and_emit_separate_actions() {
                 let messages: Vec<_> = ui.into_messages().collect();
                 assert!(messages
                     .iter()
-                    .any(|m| matches!(m, Message::SaveWarning(SaveWarningMsg::IfccadAlphaProceed))));
+                    .any(|m| is_ifccad_alpha_proceed(m)));
                 assert!(messages.iter().any(|m| matches!(m, Message::CloseModal)));
             }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+fn is_ifccad_alpha_proceed(message: impl std::borrow::Borrow<Message>) -> bool {
+    let message = message.borrow();
+    #[cfg(not(target_arch = "wasm32"))]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::IfccadAlphaProceed(_))) }
+    #[cfg(target_arch = "wasm32")]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::IfccadAlphaProceed)) }
 }

@@ -789,6 +789,9 @@ impl OpenCADStudio {
                 self.command_line
                     .history_panel(&self.command_line_ui.history_content, width, chrome)
             }
+            crate::ui::dock::PanelId::Electrical(kind) => {
+                self.electrical_panel_view(kind, tab, width, chrome)
+            }
             crate::ui::dock::PanelId::Plugin(num) => {
                 // A plugin body sizes to its content; the pallet's width
                 // makes it fill and reflow with the group (#3649).

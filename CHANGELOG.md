@@ -8,7 +8,7 @@
 
 | Release | Date | Highlights | Details |
 | :--- | :--- | :--- | :--- |
-| **[Unreleased](changelogs/unreleased.md)** | *2026-12-06 to Present* | — | [changelogs/unreleased.md](changelogs/unreleased.md) |
+| **[Unreleased](changelogs/unreleased.md)** | *2026-12-06 to Present* | **Electrical** tab (`AE*` schematic commands, 31 symbols, reports, audit) & F0 foundations; opt-in Electrical project F1 (in development, no integrated acceptance) | [changelogs/unreleased.md](changelogs/unreleased.md) |
 | **[v2026.49](changelogs/v2026.49.md)** | *2026-12-06* | Android app & phone layout, bundled OpenCAD LISP & IDE, Traverse Editor/Adjustment & DEM/point-cloud/volume surfaces, pallet tear-out windows, Selection Sets palette & User commands, `ARCTEXT`/`TCIRCLE`, whole-command undo, MultiPlot PDF & Word/OLE table import, glow highlight & shared GPU arena, MCP streamable HTTP & takeoff/clearance ops, Plugin API v34–v46, seven new crates, security & CI hardening | [changelogs/v2026.49.md](changelogs/v2026.49.md) |
 | **[v2026.48](changelogs/v2026.48.md)** | *2026-11-29* | **Mesh** tab, completed **Surface** tab & glTF import, `IFC2PLAN` & nested/IFCCAD/DXF XREFs, Geometry Cleanup, Civil 3D `Create Points`, deferred `TAN`/`PER`, `TT`/`TK`/point filters/`NAMEDSEL`/`CUTBASE`, BricsCAD visibility states, `.dsd` `PUBLISH` & in-memory `Plot Preview`, integrated title bar & `INTERFACESETTINGS`, dual-backend headless capture & MCP vision, Plugin API v29–v33 & off-UI-thread runs, 10-PR security hardening & `ocs_base`/`ocs_model`/`ocs_io` crates, `parry` BVH & polygon/large-drawing speedups | [changelogs/v2026.48.md](changelogs/v2026.48.md) |
 | **[v2026.47](changelogs/v2026.47.md)** | *2026-11-22* | Solidcore B-rep & Surface tab, `SOLIDEDIT`/`STEPOUT`/`EXPORTDWF`, solid LODs & shaded 3D plots, Text Editor/`FIND`/`EATTEDIT` overhauls, `ADCENTER` & `INSERTOBJ`, Civil 3D authoring, Plugin API v24–v27 & `PanelScene` S01, worker-offloaded file reads & panic guard, `--low-memory` & `mimalloc` on Linux/macOS | [changelogs/v2026.47.md](changelogs/v2026.47.md) |
@@ -26,7 +26,11 @@
 
 ## [Unreleased] - 2026-12-06
 
-> **Summary:** Nothing yet. See the [full Unreleased notes](changelogs/unreleased.md).
+**Projeto Elétrico F1 — opt-in, em desenvolvimento:** integração atrás da feature `electrical-project`, com 33 comandos registrados de projeto/folhas, índices, atualização, funções planejadas, intercâmbio e navegação. Referência e ajuda individual documentam as rotas e seus limites; disponibilidade no registry, código ou documentação não representa aceite integrado F1 nem sinal verde para AppImage. A compilação padrão conserva o escopo elétrico de um desenho.
+
+Scoped F0 corrections have passed host/UI regression tests and independent review: queues/dialog ownership, history pruning and observer fusion, the Components pallet, UI Tabs, desktop storage and adjacent ladder COPY identity. App/worker WebAssembly compilation passed. Broader F0 acceptance, manual GUI/browser validation and the future live/project integrations retain their documented gates.
+
+> **Summary:** Added the native **Electrical** ribbon tab (branch `feature/electrical`) for control schematics in the manner of AutoCAD Electrical: 30 `AE*` ribbon commands for drawing properties, an Electrical Components pallet, ladders, the icon menu over a library of 31 base symbols, component editing and tags, wires, wire numbers and signal arrows, schematic reports with CSV output and an electrical audit, on one drawing at a time; and started its F0 foundations (per-document request queues, stable GUIDs with the internal `AEASSIGNIDS`, a post-commit hook, `DialogControl::Tabs`, native Electrical pallets, incremental connectivity and the `ocs_electrical_db` storage crate), which are still in progress. See the [full Unreleased notes](changelogs/unreleased.md).
 
 ## [v2026.49] - 2026-12-06
 

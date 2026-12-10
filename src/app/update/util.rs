@@ -27,6 +27,17 @@ pub(in crate::app) fn sync_annotation_scale_header(scene: &mut Scene) {
             .map(|(name, _, _)| name)
             .unwrap_or_else(|| format_annotation_scale_name(anno))
     };
+    // An unchanged loaded scale is already the drawing's persisted
+    // representation. Do not populate the UI fallback scale catalog merely
+    // because Save was pressed: that allocates objects and changes HANDSEED.
+    // Real selection/annotative creation producers ensure their own scale
+    // object; a changed runtime value still materializes below.
+    if scene.session.document.source_path.is_some()
+        && scene.session.document.header.current_annotation_scale == name
+        && scene.session.document.header.annotation_scale_value == value
+    {
+        return;
+    }
     let hdr = &mut scene.session.document.header;
     hdr.current_annotation_scale = name.clone();
     hdr.annotation_scale_value = value;

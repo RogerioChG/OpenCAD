@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "OpenCADStudio"
-version = "2026.49.0"
+version = "2026.49.3"
 dependencies = [
  "aes",
  "allsorts-azul",
@@ -56,9 +56,11 @@ dependencies = [
  "ocs_commands",
  "ocs_constraints",
  "ocs_electrical",
+ "ocs_electrical_project",
  "ocs_geom",
  "ocs_io",
  "ocs_mcp",
+ "ocs_mechanical",
  "ocs_model",
  "ocs_plugin_api",
  "ocs_prefs",
@@ -135,7 +137,6 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 [[package]]
 name = "acadrust"
 version = "0.6.9"
-source = "git+https://github.com/hakanaktt/acadrust.git?rev=0ae3e9a9abe616487665b7fa60facb9a36aac916#0ae3e9a9abe616487665b7fa60facb9a36aac916"
 dependencies = [
  "anyhow",
  "bitflags 2.13.2",
@@ -1855,6 +1856,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fallible-iterator"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
+
+[[package]]
+name = "fallible-streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
 name = "fancy-regex"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2587,6 +2600,15 @@ dependencies = [
  "allocator-api2",
  "equivalent",
  "foldhash 0.2.0",
+]
+
+[[package]]
+name = "hashlink"
+version = "0.12.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae"
+dependencies = [
+ "hashbrown 0.17.2",
 ]
 
 [[package]]
@@ -3828,6 +3850,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "libsqlite3-sys"
+version = "0.40.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
+dependencies = [
+ "cc",
+ "pkg-config",
+ "vcpkg",
+]
+
+[[package]]
 name = "lilt"
 version = "0.8.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4935,6 +4968,32 @@ name = "ocs_electrical"
 version = "0.1.0"
 
 [[package]]
+name = "ocs_electrical_db"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ocs_electrical_project"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "js-sys",
+ "ocs_electrical_db",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "zip",
+]
+
+[[package]]
 name = "ocs_expr"
 version = "0.1.0"
 
@@ -5038,6 +5097,14 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ocs_mechanical"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -5195,10 +5262,12 @@ dependencies = [
  "ocs_constraints",
  "ocs_expr",
  "ocs_geom",
+ "ocs_mechanical",
  "ocs_model",
  "opencaddocument",
  "rustc-hash 2.1.3",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -6529,6 +6598,20 @@ dependencies = [
  "rustc_version",
  "syn 3.0.10",
  "unicode-ident",
+]
+
+[[package]]
+name = "rusqlite"
+version = "0.43.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+dependencies = [
+ "bitflags 2.13.2",
+ "fallible-iterator",
+ "fallible-streaming-iterator",
+ "hashlink",
+ "libsqlite3-sys",
+ "smallvec",
 ]
 
 [[package]]
@@ -8043,6 +8126,12 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "vcpkg"
+version = "0.2.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vello_common"

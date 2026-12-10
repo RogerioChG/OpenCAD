@@ -1292,6 +1292,8 @@ fn generate_version_info(out_dir: &Path) {
         .find(|p| p.name.as_str() == "acadrust")
         .expect("codec package (acadrust) in Cargo.lock");
 
+    let (acadrust_source, acadrust_source_origin) = acadrust_source(document, &lock_path);
+
     let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
     let rustc_version = Command::new(rustc)
         .arg("--version")
@@ -1311,13 +1313,86 @@ fn generate_version_info(out_dir: &Path) {
         "ocs_plugin_api_version": env!("CARGO_PKG_VERSION"),
         "api_version": manifest::API_VERSION,
         "acadrust_version": document.version.to_string(),
-        "acadrust_source": document.source.as_ref().map(|s| s.to_string()),
+        "acadrust_source": acadrust_source,
+        "acadrust_source_origin": acadrust_source_origin,
         "rustc_version": rustc_version,
         "api_version_min_supported": manifest::API_VERSION_MIN_SUPPORTED,
         "build_timestamp": build_timestamp,
         "wire_schema": wire_schema(out_dir),
     });
     fs::write(out_dir.join("version_info.json"), info.to_string()).unwrap();
+}
+
+/// The codec's Cargo source, and the file it was read from.
+///
+/// A git dependency names it in Cargo.lock. A `[patch]` of `acadrust` to a
+/// local copy (`vendor/acadrust`) leaves no source there; that copy's
+/// provenance manifest names the upstream URL and commit it was taken from,
+/// which is the source plugins built against the upstream crate declare. The
+/// copy may only change fn bodies of that commit:
+/// `tests/vendored_acadrust.rs` checks every local change is listed and keeps
+/// the upstream's item surface. Without a manifest the source stays unknown
+/// and API v4..v13 plugins stay incompatible.
+fn acadrust_source(document: &cargo_lock::Package, lock_path: &Path) -> (Option<String>, String) {
+    if let Some(source) = &document.source {
+        return (Some(source.to_string()), "Cargo.lock".to_string());
+    }
+    let root = lock_path.parent().expect("Cargo.lock has a parent directory");
+    let workspace_manifest = root.join("Cargo.toml");
+    println!("cargo:rerun-if-changed={}", workspace_manifest.display());
+    let Some(vendor) = patched_acadrust_dir(&workspace_manifest) else {
+        println!("cargo:warning=acadrust has no source in Cargo.lock and no [patch] path; codec source unknown");
+        return (None, "unknown".to_string());
+    };
+    let provenance = vendor.join("OCS_UPSTREAM_SHA256.json");
+    println!("cargo:rerun-if-changed={}", provenance.display());
+    let Ok(text) = fs::read_to_string(&provenance) else {
+        println!("cargo:warning=acadrust is patched to {} without OCS_UPSTREAM_SHA256.json; codec source unknown", vendor.display());
+        return (None, "unknown".to_string());
+    };
+    let manifest: serde_json::Value = serde_json::from_str(&text)
+        .unwrap_or_else(|e| panic!("{}: {e}", provenance.display()));
+    let field = |key: &str| {
+        manifest[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("{}: missing {key}", provenance.display()))
+    };
+    let (url, rev) = (field("source_url"), field("source_rev"));
+    assert_eq!(field("package"), document.name.as_str(), "{}: package", provenance.display());
+    assert_eq!(field("version"), document.version.to_string(), "{}: version", provenance.display());
+    assert!(
+        url.starts_with("https://") && rev.len() == 40 && rev.chars().all(|c| c.is_ascii_hexdigit()),
+        "{}: source_url/source_rev must be an https URL and a full commit",
+        provenance.display()
+    );
+    let origin = provenance
+        .strip_prefix(root)
+        .unwrap_or(&provenance)
+        .to_string_lossy()
+        .replace('\\', "/");
+    (Some(format!("git+{url}?rev={rev}#{rev}")), origin)
+}
+
+/// The directory a `[patch.*]` section of the workspace manifest points
+/// `acadrust` at (`acadrust = { path = "..." }`).
+fn patched_acadrust_dir(workspace_manifest: &Path) -> Option<PathBuf> {
+    let text = fs::read_to_string(workspace_manifest).ok()?;
+    let mut in_patch = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_patch = line.starts_with("[patch.");
+            continue;
+        }
+        let Some(rest) = line.strip_prefix("acadrust").map(str::trim_start) else {
+            continue;
+        };
+        if !in_patch || !rest.starts_with('=') {
+            continue;
+        }
+        let path = rest.split_once("path")?.1.split('"').nth(1)?;
+        return Some(workspace_manifest.parent()?.join(path));
+    }
+    None
 }
 
 /// `version_info::wire_schema` of the registry `generate_type_registry` wrote,

@@ -1111,7 +1111,7 @@ fn quit_prompts_for_block_edits_before_unsaved_drawing_changes() {
     let _ = app.update(Message::BlockEdit(BlockEditMsg::ChangesSave));
     assert!(app.tabs[app.active_tab].active_block_edit.is_none());
     assert_eq!(app.active_modal, Some(ModalKind::Unsaved));
-    assert!(matches!(app.pending.pending_close, Some(super::super::PendingClose::Quit)));
+    assert!(matches!(app.pending.pending_close, Some(super::super::PendingClose::Quit(_))));
 }
 
 #[test]

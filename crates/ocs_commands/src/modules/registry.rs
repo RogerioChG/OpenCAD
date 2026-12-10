@@ -22,6 +22,7 @@ pub fn all_modules() -> Vec<Box<dyn CadModule>> {
         Box::new(super::mesh::MeshModule),
         Box::new(super::civil::CivilModule),
         Box::new(super::electrical::ElectricalModule),
+        Box::new(super::mechanical::MechanicalModule),
         Box::new(super::insert::InsertModule),
         Box::new(super::annotate::AnnotateModule),
         Box::new(super::view::ViewModule),

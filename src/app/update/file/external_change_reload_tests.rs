@@ -51,7 +51,20 @@ fn reloading_forgets_the_places_the_replaced_drawing_remembered() {
     let temp =
         TempFile(std::env::temp_dir().join(format!("open_cad_studio_reload_{reloaded_id}.dxf")));
     std::fs::write(&temp.0, b"").expect("the file the reload reads back");
+    let request = crate::ui::messages::NativeSaveRequest {
+        request_id: 1, callback_id: 2, close_request_id: None, tab_id: reloaded_id,
+        document_generation: app.tabs[i].document_generation,
+        source_path: app.tabs[i].current_path.clone(), path: temp.0.clone(),
+        version: document::DxfVersion::AC1027, purpose: SavePurpose::Manual,
+        continuation: SaveContinuation::None, set_current_path: true,
+        check_external_change: true, allow_conversion_loss: false,
+    };
+    app.save_warnings.native_consent_modal = Some(crate::app::NativeConsentModal {
+        request: request.clone(), kind: crate::app::ModalKind::ExternalChange,
+    });
+    app.active_modal = Some(crate::app::ModalKind::ExternalChange);
     app.pending.pending_external_change = Some(PendingExternalChange {
+        request,
         tab_id: reloaded_id,
         path: temp.0.clone(),
         version: document::DxfVersion::AC1027,
@@ -60,7 +73,7 @@ fn reloading_forgets_the_places_the_replaced_drawing_remembered() {
         set_current_path: true,
     });
 
-    let _ = app.update(Message::ExternalChange(ExternalChangeMsg::Reload));
+    let _ = app.update(Message::ExternalChange(ExternalChangeMsg::Reload(app.native_save_callback_id(crate::app::ModalKind::ExternalChange))));
 
     assert_ne!(
         app.tabs[i].id, reloaded_id,

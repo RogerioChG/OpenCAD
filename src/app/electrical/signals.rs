@@ -1,12 +1,12 @@
 //! AESOURCE, AEDESTINATION, AEUPDATESIGREF and AEMULTIBUS carried out on
 //! the drawing.
 //!
-//! These commands run beside the rest of the Electrical tab with their own
-//! queue: an interactive step queues a [`SigRequest`] and dispatches the
-//! hidden `_AESIGAPPLY`, which has the whole application at hand.
+//! These commands run beside the rest of the Electrical tab: an interactive
+//! step queues a [`SigRequest`] on its document's [`DocQueue`] and
+//! dispatches the hidden `_AESIGAPPLY`, which has the whole application at
+//! hand.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::HashMap;
 
 use document::entities::Line;
 use document::types::Vector3;
@@ -18,7 +18,7 @@ use ocs_plugin_api::dialog::{DialogActionResponse, DialogControl, DialogDef, Dia
 use el::geom::{p, Prim, P2};
 use el::signals::{Arrow, SignalKind};
 
-use super::drawing;
+use super::{drawing, DocQueue};
 use crate::app::{Message, OpenCADStudio};
 use crate::command::result::DocumentEdit;
 use crate::command::{CadCommand, CmdResult};
@@ -34,21 +34,9 @@ pub(super) enum SigRequest {
     Update,
 }
 
-static QUEUE: Mutex<VecDeque<SigRequest>> = Mutex::new(VecDeque::new());
-
-/// Queue `r` and return the result that runs it.
-pub(super) fn queue(r: SigRequest) -> CmdResult {
-    if let Ok(mut q) = QUEUE.lock() {
-        q.push_back(r);
-    }
-    CmdResult::Dispatch("_AESIGAPPLY".into())
-}
-
-fn start_apply(app: &mut OpenCADStudio, _text: &str, i: usize) -> Option<Task<Message>> {
-    let all: Vec<SigRequest> = QUEUE.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default();
-    for r in all {
-        app.signal(i, r);
-    }
+fn start_apply(app: &mut OpenCADStudio, _text: &str, _i: usize) -> Option<Task<Message>> {
+    // Each request runs on the document that queued it.
+    super::apply_queued(app);
     Some(Task::none())
 }
 
@@ -132,6 +120,7 @@ fn num_of(v: Option<&DialogValue>) -> Option<f64> {
 // ── AESOURCE / AEDESTINATION: the wire end ───────────────────────────────
 
 struct SignalPick {
+    q: DocQueue,
     kind: SignalKind,
     wires: Vec<el::model::Wire>,
     scale: f64,
@@ -151,11 +140,14 @@ impl CadCommand for SignalPick {
         }
     }
     fn prompt(&self) -> String {
-        format!("Select the wire end for the {} arrow:", self.kind.title().to_lowercase())
+        match self.kind {
+            SignalKind::Source => crate::t!("Select the wire end for the source arrow:").into_owned(),
+            SignalKind::Destination => crate::t!("Select the wire end for the destination arrow:").into_owned(),
+        }
     }
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
         match self.end(dv3(pt)) {
-            Some((at, side)) => queue(SigRequest::Dialog { kind: self.kind, at, side }),
+            Some((at, side)) => self.q.push_signal(SigRequest::Dialog { kind: self.kind, at, side }),
             None => CmdResult::NeedPoint,
         }
     }
@@ -173,11 +165,12 @@ impl CadCommand for SignalPick {
 fn start_signal(app: &mut OpenCADStudio, i: usize, kind: SignalKind) -> Option<Task<Message>> {
     let snap = app.electrical_snapshot(i);
     if snap.schematic.wires.iter().all(|w| w.rail) {
-        app.command_line.push_error("No wire to put a signal arrow on. Draw one with AEWIRE first.");
+        app.command_line.push_error(&crate::t!("No wire to put a signal arrow on. Draw one with AEWIRE first."));
         return Some(Task::none());
     }
     let scale = snap.schematic.settings.symbol_scale;
-    start_with(app, i, Box::new(SignalPick { kind, wires: snap.schematic.wires, scale }))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(SignalPick { q, kind, wires: snap.schematic.wires, scale }))
 }
 
 fn start_source(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
@@ -191,6 +184,7 @@ fn start_destination(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task
 // ── The signal code dialog ───────────────────────────────────────────────
 
 pub(super) struct SignalDialog {
+    q: DocQueue,
     kind: SignalKind,
     at: P2,
     side: u8,
@@ -203,7 +197,7 @@ pub(super) struct SignalDialog {
 }
 
 impl SignalDialog {
-    fn new(arrows: &[Arrow], kind: SignalKind, at: P2, side: u8) -> SignalDialog {
+    fn new(q: DocQueue, arrows: &[Arrow], kind: SignalKind, at: P2, side: u8) -> SignalDialog {
         let (codes, code) = match kind {
             SignalKind::Source => (Vec::new(), el::signals::next_code(arrows)),
             SignalKind::Destination => {
@@ -219,7 +213,7 @@ impl SignalDialog {
             }
         };
         let desc = arrows.iter().find(|a| a.kind == SignalKind::Source && a.code.eq_ignore_ascii_case(&code)).map(|a| a.desc.clone()).unwrap_or_default();
-        SignalDialog { kind, at, side, code, desc, codes, chosen: 0, answered: false }
+        SignalDialog { q, kind, at, side, code, desc, codes, chosen: 0, answered: false }
     }
 
     fn def(&self) -> DialogDef {
@@ -227,21 +221,21 @@ impl SignalDialog {
         let mut rows = Vec::new();
         if self.kind == SignalKind::Destination {
             if self.codes.is_empty() {
-                rows.push(DialogRow::single(DialogControl::InfoText { text: "No source arrow in this drawing yet: type the code the source will use.".into(), align_h: None }));
+                rows.push(DialogRow::single(DialogControl::InfoText { text: crate::t!("No source arrow in this drawing yet: type the code the source will use.").into(), align_h: None }));
             } else {
                 rows.push(DialogRow::single(DialogControl::Choice {
                     id: "codes".into(),
-                    label: "Source codes (unmatched first)".into(),
+                    label: crate::t!("Source codes (unmatched first)").into(),
                     options: self.codes.clone(),
                     default_index: self.chosen,
                 }));
             }
         }
-        rows.push(DialogRow::single(text("code", "Code", &self.code)));
-        rows.push(DialogRow::single(text("desc", "Description", &self.desc)));
+        rows.push(DialogRow::single(text("code", &crate::t!("Code"), &self.code)));
+        rows.push(DialogRow::single(text("desc", &crate::t!("Description"), &self.desc)));
         let title = match self.kind {
-            SignalKind::Source => "Signal - Source Code",
-            SignalKind::Destination => "Signal - Destination Code",
+            SignalKind::Source => crate::t!("Signal - Source Code"),
+            SignalKind::Destination => crate::t!("Signal - Destination Code"),
         };
         let mut d = DialogDef::new(title);
         d.rows = rows;
@@ -288,7 +282,7 @@ impl crate::command::DialogCommand for SignalDialog {
             }
         }
         let desc = text_of(values.get("desc")).unwrap_or_default();
-        queue(SigRequest::Insert { kind: self.kind, at: self.at, side: self.side, code, desc })
+        self.q.push_signal(SigRequest::Insert { kind: self.kind, at: self.at, side: self.side, code, desc })
     }
     fn on_dialog_action(&mut self, e: DialogEvent) -> DialogActionResponse {
         if e.control_id == "codes" {
@@ -308,6 +302,7 @@ impl crate::command::DialogCommand for SignalDialog {
 // ── AEMULTIBUS ───────────────────────────────────────────────────────────
 
 struct BusCmd {
+    q: DocQueue,
     wires: usize,
     spacing: f64,
     layer: String,
@@ -332,15 +327,16 @@ impl BusCmd {
         Some(el::signals::bus_run(&el::signals::bus_starts(s, q, self.wires, self.spacing), q))
     }
     fn finish(&mut self) -> CmdResult {
-        if self.drawn { super::queue(super::Request::DotTees) } else { CmdResult::Cancel }
+        // The dots join the bus's undo step.
+        if self.drawn { self.q.push_following(super::Request::DotTees) } else { CmdResult::Cancel }
     }
     fn def(&self) -> DialogDef {
         let num = |id: &str, label: &str, v: f64, min: f64| DialogControl::Number { id: id.into(), label: label.into(), default: v, min: Some(min), max: None, step: None };
-        let mut d = DialogDef::new("Multiple Wire Bus");
+        let mut d = DialogDef::new(crate::t!("Multiple Wire Bus"));
         d.rows = vec![
-            DialogRow::single(num("wires", "Number of wires", self.wires as f64, 1.0)),
-            DialogRow::single(num("spacing", "Spacing", self.spacing, 0.01)),
-            DialogRow::single(DialogControl::InfoText { text: "After OK, pick the start of the first wire, then each corner; Enter ends the bus.".into(), align_h: None }),
+            DialogRow::single(num("wires", &crate::t!("Number of wires"), self.wires as f64, 1.0)),
+            DialogRow::single(num("spacing", &crate::t!("Spacing"), self.spacing, 0.01)),
+            DialogRow::single(DialogControl::InfoText { text: crate::t!("After OK, pick the start of the first wire, then each corner; Enter ends the bus.").into(), align_h: None }),
         ];
         d.width = Some(360.0);
         d
@@ -354,8 +350,8 @@ impl CadCommand for BusCmd {
     fn prompt(&self) -> String {
         match (self.picking, self.start) {
             (false, _) => String::new(),
-            (true, None) => "Start of the bus (first wire):".into(),
-            (true, Some(_)) => "To point (Enter to finish):".into(),
+            (true, None) => crate::t!("Start of the bus (first wire):").into(),
+            (true, Some(_)) => crate::t!("To point (Enter to finish):").into(),
         }
     }
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
@@ -378,7 +374,9 @@ impl CadCommand for BusCmd {
             .map(|(a, b)| {
                 let mut l = Line::from_points(v3(a), v3(b));
                 l.common.layer = self.layer.clone();
-                EntityType::Line(l)
+                let mut e = EntityType::Line(l);
+                super::drawing::stamp_id(&mut e, "WIRE");
+                e
             })
             .collect();
         CmdResult::Edit(DocumentEdit::CommitEntities(lines))
@@ -438,10 +436,13 @@ fn start_multibus(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Me
     let layer = s.wire_layers.first().cloned().unwrap_or_else(|| "WIRES".into());
     // Three-phase buses run at half the rung spacing by default.
     let spacing = if s.rung_spacing > 0.0 { s.rung_spacing / 2.0 } else { 10.0 };
-    start_with(app, i, Box::new(BusCmd { wires: 3, spacing, layer, picking: false, start: None, ends: Vec::new(), drawn: false }))
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(BusCmd { q, wires: 3, spacing, layer, picking: false, start: None, ends: Vec::new(), drawn: false }))
 }
 
 fn start_update(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    #[cfg(feature="electrical-project")]
+    if let Some(task)=app.project_references(){return Some(task);}
     app.signal(i, SigRequest::Update);
     Some(Task::none())
 }
@@ -461,50 +462,55 @@ impl OpenCADStudio {
         snap
     }
 
+    /// Carry out one signal request: one undo step.
     pub(super) fn signal(&mut self, i: usize, r: SigRequest) {
+        self.el_request(i, |app| app.signal_one(i, r));
+    }
+
+    fn signal_one(&mut self, i: usize, r: SigRequest) {
         match r {
             SigRequest::Dialog { kind, at, side } => {
                 let arrows = read_arrows(&self.tabs[i].scene.session.document);
-                self.set_active_command(i, Box::new(SignalDialog::new(&arrows, kind, at, side)));
+                self.set_active_command(i, Box::new(SignalDialog::new(self.el_queue(i), &arrows, kind, at, side)));
             }
             SigRequest::Insert { kind, at, side, code, desc } => self.signal_insert(i, kind, at, side, code.trim(), &desc),
             SigRequest::Update => {
                 if read_arrows(&self.tabs[i].scene.session.document).is_empty() {
-                    self.el_say("No signal arrows in this drawing.");
+                    self.el_say(crate::t!("No signal arrows in this drawing."));
                     return;
                 }
                 let changes = self.signal_changes(i);
                 if changes.is_empty() {
-                    self.el_say("Signal references are up to date.");
+                    self.el_say(crate::t!("Signal references are up to date."));
                     return;
                 }
-                self.push_undo_snapshot(i, "AEUPDATESIGREF");
+                self.el_undo(i, "AEUPDATESIGREF");
                 let n = changes.len();
                 for e in changes {
                     self.el_update(i, e);
                 }
-                self.el_say(format!("Signal references updated on {n} arrow(s)."));
+                self.el_say(crate::t!("Signal references updated on %{count} arrow(s).", count = n));
             }
         }
     }
 
     fn signal_insert(&mut self, i: usize, kind: SignalKind, at: P2, side: u8, code: &str, desc: &str) {
         if code.is_empty() {
-            self.el_error("A signal arrow needs a code.");
+            self.el_error(crate::t!("A signal arrow needs a code."));
             return;
         }
         if code.chars().count() > el::signals::MAX_CODE {
-            self.el_error(format!("A signal code has at most {} characters.", el::signals::MAX_CODE));
+            self.el_error(crate::t!("A signal code has at most %{max} characters.", max = el::signals::MAX_CODE));
             return;
         }
         let arrows = read_arrows(&self.tabs[i].scene.session.document);
         if kind == SignalKind::Source && el::signals::source_exists(&arrows, code) {
-            self.el_error(format!("Signal {code} already has a source arrow."));
+            self.el_error(crate::t!("Signal %{code} already has a source arrow.", code = code));
             return;
         }
         let scale = self.electrical_snapshot(i).schematic.settings.symbol_scale;
         let o = el::signals::arrow(kind, side);
-        self.push_undo_snapshot(i, if kind == SignalKind::Source { "AESOURCE" } else { "AEDESTINATION" });
+        self.el_undo(i, if kind == SignalKind::Source { "AESOURCE" } else { "AEDESTINATION" });
         self.electrical_prepare(i);
         drawing::ensure_symbol_block(&mut self.tabs[i].scene, &o);
         let values: HashMap<String, String> = [("SIGCODE".to_string(), code.to_string()), ("DESC1".to_string(), desc.to_string())].into_iter().collect();
@@ -517,8 +523,12 @@ impl OpenCADStudio {
             SignalKind::Source => arrows.iter().any(|a| a.kind == SignalKind::Destination && a.code.trim().eq_ignore_ascii_case(code)),
             SignalKind::Destination => el::signals::source_exists(&arrows, code),
         };
-        let note = if partner { "" } else { " (no matching arrow yet)" };
-        self.el_say(format!("{} arrow {code} inserted{note}.", kind.title()));
+        self.el_say(match (kind, partner) {
+            (SignalKind::Source, true) => crate::t!("Source arrow %{code} inserted.", code = code),
+            (SignalKind::Source, false) => crate::t!("Source arrow %{code} inserted (no matching arrow yet).", code = code),
+            (SignalKind::Destination, true) => crate::t!("Destination arrow %{code} inserted.", code = code),
+            (SignalKind::Destination, false) => crate::t!("Destination arrow %{code} inserted (no matching arrow yet).", code = code),
+        });
         self.tabs[i].scene.select_entities(&handles);
     }
 
@@ -596,7 +606,7 @@ mod tests {
         wire(&mut app, i, p(100.0, -40.0), lamp);
         assert_eq!(app.signal_snapshot(i).schematic.networks().len(), 2 + 2, "rails and two loose networks");
 
-        let _ = queue(SigRequest::Insert { kind: SignalKind::Source, at: p(80.0, 0.0), side: 4, code: "SIG1".into(), desc: "TO LAMP".into() });
+        let _ = app.el_queue(i).push_signal(SigRequest::Insert { kind: SignalKind::Source, at: p(80.0, 0.0), side: 4, code: "SIG1".into(), desc: "TO LAMP".into() });
         let _ = app.dispatch_command("_AESIGAPPLY");
         // A second source of the same code is refused.
         app.signal(i, SigRequest::Insert { kind: SignalKind::Source, at: p(100.0, -40.0), side: 1, code: "sig1".into(), desc: String::new() });
@@ -605,7 +615,7 @@ mod tests {
         assert_eq!(app.electrical_snapshot(i).schematic.components.len(), 2, "an arrow is not a component");
 
         // The destination dialog offers the unmatched source.
-        let d = SignalDialog::new(&arrows, SignalKind::Destination, p(100.0, -40.0), 1);
+        let d = SignalDialog::new(app.el_queue(i), &arrows, SignalKind::Destination, p(100.0, -40.0), 1);
         assert_eq!(d.code, "SIG1");
         assert_eq!(d.desc, "TO LAMP");
         let before = app.tabs[i].history.undo_stack.step_labels(None).len();

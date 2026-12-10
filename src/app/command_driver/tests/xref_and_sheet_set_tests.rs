@@ -458,19 +458,19 @@ mod xref_and_sheet_set_tests {
         let _ = app.automation_op(r#"{"op":"new"}"#);
         let _ = app.automation_op(r#"{"op":"run","cmd":"LINE 0,0 10,0"}"#);
         let _ = app.automation_op(&format!(r#"{{"op":"save","path":"{source_fwd}"}}"#));
+        let source_tab = app.active_tab;
 
         let (host, record) = host_with_xref(&mut app, &source);
         assert_eq!(referenced_entity_count(&app, host, record), 1);
 
-        // A second tab opens the source, gains a line and saves — the
-        // host must reload the reference from disk.
-        app.tabs
-            .push(crate::app::tab_document::DocumentTab::new_drawing(9));
-        let source_tab = app.tabs.len() - 1;
+        // The source's own tab (the editor holding its edit lock) gains a
+        // line and saves — the host must reload the reference from disk. A
+        // second copy opened in another tab is read-only against that lock
+        // (as AutoCAD opens an already-open drawing) and cannot save.
         app.active_tab = source_tab;
-        let _ = app.automation_op(&format!(r#"{{"op":"open","path":"{source_fwd}"}}"#));
         let _ = app.automation_op(r#"{"op":"run","cmd":"LINE 0,0 20,0"}"#);
-        let _ = app.automation_op(r#"{"op":"save"}"#);
+        let saved = app.automation_op(r#"{"op":"save"}"#);
+        assert_eq!(saved["ok"], true, "{saved}");
 
         assert_eq!(
             referenced_entity_count(&app, host, record),

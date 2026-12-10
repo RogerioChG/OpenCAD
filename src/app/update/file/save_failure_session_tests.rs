@@ -77,6 +77,27 @@ fn save(app: &mut OpenCADStudio, path: &Path, purpose: SavePurpose) -> SaveOutco
     ))
 }
 
+/// A failed preflight has no writer/job/Finished. Preserve the same failure,
+/// dirty/path/recovery/close oracles for both legitimate failure stages.
+fn failed_request(app: &mut OpenCADStudio, path: PathBuf, purpose: SavePurpose, dialog: bool) {
+    let task = if dialog { app.on_save_dialog_path_picked(Some(path)) } else {
+        let i = app.active_tab;
+        app.queue_native_save(i, path, app.tabs[i].scene.session.document.version,
+            purpose, SaveContinuation::None, purpose != SavePurpose::Manual, false)
+    };
+    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+        while let Some(action) = iced::futures::executor::block_on(stream.next()) {
+            if let iced_runtime::Action::Output(Message::Save(SaveMsg::Finished(outcome))) = action {
+                assert!(outcome.result.is_err());
+                let _ = app.on_save_finished(outcome);
+                return;
+            }
+        }
+    }
+    assert!(app.command_line.last_error.as_deref().is_some_and(|e| e.starts_with("Save failed")));
+    assert!(app.file_jobs.active_save_jobs.is_empty(), "preflight cannot register a writer");
+}
+
 fn autosave(app: &mut OpenCADStudio) -> SaveOutcome {
     finished(app.on_autosave())
 }
@@ -93,9 +114,7 @@ fn a_failed_save_as_keeps_the_path_the_edited_mark_and_the_recovery_copy() {
     let before = std::fs::read(&drawing).unwrap();
 
     let missing = scratch.0.join("no-such-folder").join("plan.dxf");
-    let failed = save(&mut app, &missing, SavePurpose::SaveAs);
-    assert!(failed.result.is_err());
-    let _ = app.on_save_finished(failed);
+    failed_request(&mut app, missing, SavePurpose::SaveAs, false);
 
     let error = app.command_line.last_error.as_deref().unwrap_or_default();
     assert!(error.starts_with("Save failed"), "{error}");
@@ -227,16 +246,15 @@ fn a_failed_save_from_the_close_prompt_keeps_the_drawing_open_and_asks_again() {
 
     let _ = app.update(Message::UnsavedDialog(UnsavedDialogMsg::Save));
     assert_ne!(app.active_modal, Some(ModalKind::Unsaved));
-    let failed = save_dialog_answer(&mut app, &scratch.0.join("no-such-folder"));
-    assert!(failed.result.is_err());
-    let _ = app.on_save_finished(failed);
+    let path = scratch.0.join("no-such-folder").join(&app.save_dialog.save_dialog_filename);
+    failed_request(&mut app, path, SavePurpose::SaveAs, true);
 
     let error = app.command_line.last_error.as_deref().unwrap_or_default();
     assert!(error.starts_with("Save failed"), "{error}");
     assert!(has_tab(&app, id), "the drawing stays open");
     assert!(app.tabs[i].dirty, "the drawing is still edited");
     assert_eq!(app.tabs[i].current_path, None);
-    assert!(matches!(app.pending.pending_close, Some(PendingClose::Tab(tab)) if tab == id));
+    assert!(matches!(app.pending.pending_close, Some(PendingClose::Tab(tab, _)) if tab == id));
     assert_eq!(
         app.active_modal,
         Some(ModalKind::Unsaved),
@@ -263,15 +281,14 @@ fn a_failed_save_at_quit_keeps_the_app_open_and_asks_again() {
     assert_eq!(app.active_modal, Some(ModalKind::Unsaved));
 
     let _ = app.update(Message::UnsavedDialog(UnsavedDialogMsg::Save));
-    let failed = save_dialog_answer(&mut app, &scratch.0.join("no-such-folder"));
-    assert!(failed.result.is_err());
-    let _ = app.on_save_finished(failed);
+    let path = scratch.0.join("no-such-folder").join(&app.save_dialog.save_dialog_filename);
+    failed_request(&mut app, path, SavePurpose::SaveAs, true);
 
     let error = app.command_line.last_error.as_deref().unwrap_or_default();
     assert!(error.starts_with("Save failed"), "{error}");
     assert!(!app.lifecycle.exit_requested, "the app does not quit");
     assert!(app.tabs[i].dirty, "the drawing is still edited");
-    assert!(matches!(app.pending.pending_close, Some(PendingClose::Quit)));
+    assert!(matches!(app.pending.pending_close, Some(PendingClose::Quit(_))));
     assert_eq!(
         app.active_modal,
         Some(ModalKind::Unsaved),
@@ -310,7 +327,7 @@ fn a_drawing_in_use_at_close_stays_open_until_its_save_succeeds() {
 
     // Cancel: the drawing stays open and edited, and its file does not
     // change.
-    let _ = app.update(Message::Save(SaveMsg::FileInUseCancel));
+    let _ = app.update(Message::Save(SaveMsg::FileInUseCancel(app.native_save_callback_id(crate::app::ModalKind::FileInUse))));
     assert_eq!(app.active_modal, None);
     assert!(has_tab(&app, id));
     assert!(app.tabs[i].dirty);
@@ -324,7 +341,7 @@ fn a_drawing_in_use_at_close_stays_open_until_its_save_succeeds() {
     assert!(has_tab(&app, id));
     drop(other_editor);
     let saved = when_the_lock_is_free(|| {
-        let retry = app.update(Message::Save(SaveMsg::FileInUseRetry));
+        let retry = app.update(Message::Save(SaveMsg::FileInUseRetry(app.native_save_callback_id(crate::app::ModalKind::FileInUse))));
         (app.active_modal != Some(ModalKind::FileInUse)).then(|| finished(retry))
     });
     assert!(saved.result.is_ok(), "{:?}", saved.result);
@@ -353,7 +370,7 @@ fn a_drawing_changed_outside_at_quit_is_kept_until_the_user_overwrites_it() {
     assert!(error.starts_with("Save stopped"), "{error}");
 
     // Cancel: the app stays open, and the other program's file stays.
-    let _ = app.update(Message::ExternalChange(ExternalChangeMsg::Cancel));
+    let _ = app.update(Message::ExternalChange(ExternalChangeMsg::Cancel(app.native_save_callback_id(crate::app::ModalKind::ExternalChange))));
     assert_eq!(app.active_modal, None);
     assert!(!app.lifecycle.exit_requested, "the app does not quit");
     assert!(app.tabs[i].dirty);
@@ -366,7 +383,7 @@ fn a_drawing_changed_outside_at_quit_is_kept_until_the_user_overwrites_it() {
     let _ = app.on_save_finished(failed);
     assert_eq!(app.active_modal, Some(ModalKind::ExternalChange));
     assert!(!app.lifecycle.exit_requested);
-    let saved = finished(app.update(Message::ExternalChange(ExternalChangeMsg::Overwrite)));
+    let saved = finished(app.update(Message::ExternalChange(ExternalChangeMsg::Overwrite(app.native_save_callback_id(crate::app::ModalKind::ExternalChange)))));
     assert!(saved.result.is_ok(), "{:?}", saved.result);
     let _ = app.on_save_finished(saved);
     assert!(app.lifecycle.exit_requested);

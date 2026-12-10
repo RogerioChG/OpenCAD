@@ -1073,8 +1073,19 @@ impl OpenCADStudio {
     pub(crate) fn pump_plugin_requests(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let _ = self.update(super::Message::Platform(PlatformMsg::DrainPluginRequests));
+            let task = self.update(super::Message::Platform(PlatformMsg::DrainPluginRequests));
+            if let Err(error)=self.drive_project_maintenance(task){self.command_line.push_error(&error);}
         }
+    }
+
+    /// Legacy automation used to discard update tasks. An active project
+    /// queues asynchronous index invalidation at this boundary, so complete
+    /// it before answering; preserve the existing F0 path without a project.
+    #[cfg(not(target_arch="wasm32"))]
+    fn drive_project_maintenance(&mut self,task:iced::Task<super::Message>)->Result<(),String>{
+        #[cfg(feature="electrical-project")]
+        if self.palettes.electrical.project.session.is_some(){return self.drive_headless_task(task);}
+        let _=task;Ok(())
     }
 
     /// Handle one JSON request line and return the JSON response.
@@ -1210,12 +1221,15 @@ impl OpenCADStudio {
                 self.tabs[i].scene.reset_to_new_drawing();
                 self.tabs[i].scene.models.material_base_dir = None;
                 self.tabs[i].current_path = None;
+                self.tabs[i].dirty = false;
+                self.tabs[i].recovery_save_as_required = false;
                 // The headless session starts on the welcome (Start) tab, which
                 // blocks drawing commands; turn it into a real drawing.
                 self.tabs[i].is_start = false;
                 // A fresh document became resident (API v9): the post-op
                 // boundary announces `DocumentOpened`.
                 self.tabs[i].note_document_loaded(None);
+                self.adopt_fresh_untitled_content(i);
                 self.entity_summary()
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1230,13 +1244,28 @@ impl OpenCADStudio {
                     return err("open: missing \"path\"");
                 };
                 let path_buf = PathBuf::from(path);
-                let bytes = match self.read_drawing(&path_buf) {
-                    Ok(b) => b,
+                let i = self.active_tab;
+                let tab_id = self.tabs[i].id;
+                let generation = self.tabs[i].document_generation;
+                let previous_path = self.tabs[i].current_path.clone();
+                let mut observed = match self.read_observed_drawing(&path_buf) {
+                    Ok(read) => read,
                     Err(e) => return err(format!("open: {e}")),
                 };
+                let bytes = observed.take_bytes();
+                #[cfg(feature="electrical-project")]
+                let project_source_hash=self.project_tracks_path(&path_buf).then(||ocs_electrical_project::hash(&bytes));
                 match crate::io::load_bytes_finalized(&path_buf, bytes) {
                     Ok(doc) => {
-                        let i = self.active_tab;
+                        let repaired = doc.notifications.iter().any(|item|
+                            item.notification_type == document::notification::NotificationType::Error);
+                        if let Err(error) = self.adopt_observed_native_read_guard(
+                            i, tab_id, generation, &previous_path, &path_buf, &mut observed,
+                        ) {
+                            return err(format!("open: {error}"));
+                        }
+                        // No yield or fallible operation follows authority
+                        // validation before installing these exact decoded bytes.
                         self.tabs[i].scene.clear();
                         self.tabs[i].scene.session.document = doc;
                         self.tabs[i].xref_unloaded =
@@ -1256,7 +1285,11 @@ impl OpenCADStudio {
                             &mut self.tabs[i].scene.session.document,
                         );
                         self.tabs[i].adopt_active_ucs_from_header();
-                        self.tabs[i].current_path = Some(path_buf);
+                        self.tabs[i].current_path = Some(path_buf.clone());
+                        self.tabs[i].dirty = repaired;
+                        self.tabs[i].recovery_save_as_required = repaired || path_buf.extension()
+                            .and_then(|ext|ext.to_str()).is_some_and(|ext|
+                                ext.eq_ignore_ascii_case("bak") || ext.eq_ignore_ascii_case("sv$"));
                         self.tabs[i].is_start = false;
                         // As the GUI open does: save stamps ORTHOMODE / OSMODE
                         // back from the app state.
@@ -1265,6 +1298,14 @@ impl OpenCADStudio {
                         // The opened document settled (API v9): the post-op
                         // boundary announces `DocumentOpened` once for this load.
                         self.tabs[i].note_document_loaded(None);
+                        self.remember_header_osmode(i);
+                        self.adopt_loaded_content(i, &path_buf);
+                        #[cfg(feature="electrical-project")]
+                        if let Some(hash)=project_source_hash{
+                            // The observed read already installed the lease and
+                            // fingerprint of these exact bytes before adoption.
+                            self.project_adopt_opened_base(i,&path_buf,Some(hash));
+                        }
                         // DXEVAL: an open through automation compares the
                         // extraction tables as an open from the GUI does.
                         let _ = self.evaluate_extraction_tables(
@@ -1272,7 +1313,10 @@ impl OpenCADStudio {
                             crate::app::commands::extraction_eval::EVENT_OPEN,
                             None,
                         );
-                        self.entity_summary()
+                        let mut reply = self.entity_summary();
+                        reply["read_only_against_editors"] = json!(self.tabs[i].edit_lock_conflict);
+                        reply["edit_lock_conflict"] = json!(self.tabs[i].edit_lock_conflict);
+                        reply
                     }
                     Err(e) => err(format!("open: {e}")),
                 }
@@ -1425,14 +1469,22 @@ impl OpenCADStudio {
                     "annotation_scale_value": h.annotation_scale_value,
                 })
             }
+            #[cfg(not(target_arch="wasm32"))]
             "undo" => {
-                let _ = self.update(super::Message::History(HistoryMsg::Undo));
+                let task = self.update(super::Message::History(HistoryMsg::Undo));
+                if let Err(error)=self.drive_project_maintenance(task){return err(error);}
                 self.entity_summary()
             }
+            #[cfg(not(target_arch="wasm32"))]
             "redo" => {
-                let _ = self.update(super::Message::History(HistoryMsg::Redo));
+                let task = self.update(super::Message::History(HistoryMsg::Redo));
+                if let Err(error)=self.drive_project_maintenance(task){return err(error);}
                 self.entity_summary()
             }
+            // The browser's control_action already returns the update Task
+            // to the runtime. This synchronous legacy adapter cannot drive it.
+            #[cfg(target_arch="wasm32")]
+            "undo"|"redo"=>err("Use the asynchronous control protocol for history operations"),
             "select" => {
                 let i = self.active_tab;
                 // By explicit handles (hex, as returned by `query`). An entity
@@ -1850,20 +1902,21 @@ impl OpenCADStudio {
         let Some((plugin_id, command_id)) =
             crate::plugin::bindings::canonical_plugin_command(plugin_id, command_id)
         else {
-            let reason = format!("Unknown command: {cmd} (no loaded plugin declares it)");
-            self.command_line.push_error(crate::tf!("{reason}").as_ref());
+            self.command_line
+                .push_error(crate::tf!("Unknown command: {cmd} (no loaded plugin declares it)").as_ref());
             return Task::none();
         };
         let command = match self.plugin_command_resolved(&plugin_id, &command_id) {
             Ok(command) => command,
             Err(reason) => {
-                let reason = format!("Unknown command: {cmd} ({reason})");
-                self.command_line.push_error(crate::tf!("{reason}").as_ref());
+                // The reason is the automation API's own text, shown as it is.
+                self.command_line
+                    .push_error(crate::tf!("Unknown command: {cmd} ({reason})").as_ref());
                 return Task::none();
             }
         };
         if let Err(reason) = self.plugin_command_applies_verdict(&plugin_id, &command) {
-            self.command_line.push_error(crate::tf!("{reason}").as_ref());
+            self.command_line.push_error(&reason);
             return Task::none();
         }
         match command.kind {
@@ -1894,7 +1947,7 @@ impl OpenCADStudio {
                         None => from_items(),
                     };
                     if let Some(error) = error {
-                        self.command_line.push_error(crate::tf!("{error}").as_ref());
+                        self.command_line.push_error(&error);
                     }
                 }
                 Task::none()
@@ -2992,7 +3045,9 @@ impl OpenCADStudio {
             }));
         }
 
-        self.prepare_native_save(i);
+        self.prepare_native_save(i).map_err(|error| json!({
+            "ok":false,"status":"failed","code":"save_preparation_failed","error":error.to_string()
+        }))?;
         // The same snapshot a normal save writes: display-only overrides and
         // resolved xref content stay out of the file.
         let snapshot = self.tabs[i].document_for_save();

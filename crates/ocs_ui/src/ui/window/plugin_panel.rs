@@ -209,6 +209,16 @@ impl PluginPanelState {
                         init_control(sub, tv, bv, cv, mcv, clrv, fv, tbv, cs);
                     }
                 }
+                DialogControl::Tabs {
+                    id,
+                    tabs,
+                    default_index,
+                } => {
+                    cv.insert(id.clone(), *default_index);
+                    for sub in tabs.iter().flat_map(|tab| tab.controls.iter()) {
+                        init_control(sub, tv, bv, cv, mcv, clrv, fv, tbv, cs);
+                    }
+                }
                 DialogControl::InfoText { .. } | DialogControl::StyledText { .. } => {}
                 DialogControl::Svg { .. } | DialogControl::ImageButton { .. } => {}
                 // A host-paged table is display state the host serves; it
@@ -601,6 +611,47 @@ impl PluginPanelState {
                                 state, controls, values, raw_text, ids, expected, field_ids,
                                 errors, budget,
                             );
+                            budget.depth -= 1;
+                        }
+                    }
+                    // The strip's active page is a choice; the pages'
+                    // controls snapshot flat, as a row's do (API v54).
+                    DialogControl::Tabs {
+                        id,
+                        tabs,
+                        default_index,
+                    } => {
+                        declare_control(id, Some(SnapshotValueKind::Choice), ids, expected, errors);
+                        let index = crate::ui::window::plugin_dialog::active_tab_index(
+                            &state.choice_values,
+                            id,
+                            tabs,
+                            *default_index,
+                        );
+                        match tabs.get(index) {
+                            Some(tab) => {
+                                values.insert(
+                                    id.clone(),
+                                    DialogValue::Choice {
+                                        index,
+                                        text: tab.title.clone(),
+                                    },
+                                );
+                            }
+                            None => errors.push(format!("tabs '{id}' declare no page")),
+                        }
+                        if budget.depth >= MAX_SNAPSHOT_FIELDS_DEPTH {
+                            errors.push(
+                                "controls exceed the snapshot depth budget; skipped".to_string(),
+                            );
+                        } else {
+                            budget.depth += 1;
+                            for tab in tabs {
+                                snapshot_controls(
+                                    state, &tab.controls, values, raw_text, ids, expected,
+                                    field_ids, errors, budget,
+                                );
+                            }
                             budget.depth -= 1;
                         }
                     }
@@ -1567,6 +1618,34 @@ impl PluginPanelState {
                 *tree,
                 self.host_tables.get(id),
             ),
+            DialogControl::Tabs {
+                id,
+                tabs,
+                default_index,
+            } => {
+                let active = crate::ui::window::plugin_dialog::active_tab_index(
+                    &self.choice_values,
+                    id,
+                    tabs,
+                    *default_index,
+                );
+                let mut page = column![].spacing(km::TOOL_GAP).width(Fill);
+                if let Some(tab) = tabs.get(active) {
+                    for c in &tab.controls {
+                        if c.id().is_some_and(|cid| self.hidden_controls.contains(cid)) {
+                            continue;
+                        }
+                        page = page.push(self.view_control_inner(c, is_disabled));
+                    }
+                }
+                crate::ui::window::plugin_dialog::tabs_view(
+                    Some(panel_id.as_str()),
+                    id,
+                    tabs,
+                    active,
+                    page.into(),
+                )
+            }
         }
     }
 }
@@ -1913,6 +1992,9 @@ fn declares_control_id(controls: &[DialogControl], id: &str) -> bool {
                 DialogControl::Row { controls, .. }
                 | DialogControl::Column { controls, .. }
                 | DialogControl::Fields { controls, .. } => declares_control_id(controls, id),
+                DialogControl::Tabs { tabs, .. } => {
+                    tabs.iter().any(|t| declares_control_id(&t.controls, id))
+                }
                 _ => false,
             }
     })
@@ -2310,6 +2392,89 @@ mod tests {
             updated.svg_handles.get("chart"),
             state.svg_handles.get("chart")
         );
+    }
+
+    /// API v54: a panel's tab strip snapshots its page as a choice and the
+    /// pages' controls flat; ids are checked across pages (a duplicate on
+    /// another page is reported), and the palette renderer draws it.
+    #[test]
+    fn snapshot_and_palette_view_cover_tab_pages() {
+        use ocs_plugin_api::dialog::DialogTab;
+        let text = |id: &str| DialogControl::Text {
+            id: id.to_string(),
+            label: id.to_string(),
+            default: format!("{id}-value"),
+        };
+        let mut state = panel_state(vec![DialogControl::Tabs {
+            id: "pages".to_string(),
+            tabs: vec![
+                DialogTab::new("One", vec![text("a")]),
+                DialogTab::new("Two", vec![DialogControl::row(vec![text("b")])]),
+            ],
+            default_index: 1,
+        }]);
+        let snapshot = state.snapshot(0);
+        assert!(snapshot.errors.is_empty(), "{:?}", snapshot.errors);
+        assert_eq!(
+            snapshot.values.get("pages"),
+            Some(&DialogValue::Choice {
+                index: 1,
+                text: "Two".to_string()
+            })
+        );
+        assert_eq!(
+            snapshot.values.get("a"),
+            Some(&DialogValue::Text("a-value".to_string()))
+        );
+        assert_eq!(
+            snapshot.values.get("b"),
+            Some(&DialogValue::Text("b-value".to_string()))
+        );
+        let _ = state.view(1, 320.0, crate::ui::dock::Chrome::default());
+        assert!(declares_control_id(&state.def.controls, "b"));
+        // The same id on two pages is a duplicate.
+        let dup = panel_state(vec![DialogControl::tabs(
+            "pages",
+            vec![
+                DialogTab::new("One", vec![text("a")]),
+                DialogTab::new("Two", vec![text("a")]),
+            ],
+        )]);
+        let snapshot = dup.snapshot(0);
+        assert!(
+            snapshot.errors.iter().any(|e| e.contains("'a'")),
+            "{:?}",
+            snapshot.errors
+        );
+    }
+
+    #[test]
+    fn hidden_tab_tables_keep_edits_and_invalid_drafts_are_reported() {
+        use ocs_plugin_api::dialog::DialogTab;
+        let panel = panel_state(vec![DialogControl::tabs("pages", vec![
+            DialogTab::new("Visible", vec![]),
+            DialogTab::new("Hidden", vec![DialogControl::column(vec![
+                DialogControl::Table {
+                    id: "parts".into(), label: None,
+                    headers: vec!["Tag".into(), "Description".into(), "Catalog".into()],
+                    rows: vec![], allow_add: true, allow_delete: true,
+                },
+                DialogControl::Number { id: "count".into(), label: "Count".into(), default: 2.0, min: None, max: None, step: None },
+            ])]),
+        ])]);
+        let id = panel.def.id.clone();
+        let mut panels = std::collections::BTreeMap::from([(id.clone(), panel)]);
+        let add = edit_panels(&mut panels, PluginPanelMsg::TableAddRow(id.clone(), "parts".into())).unwrap().unwrap();
+        assert_eq!(add.value, Some(DialogValue::Table(vec![vec![String::new(); 3]])));
+        let _ = edit_panels(&mut panels, PluginPanelMsg::TableCellChange(id.clone(), "parts".into(), 0, 2, "C42".into()));
+        let _ = edit_panels(&mut panels, PluginPanelMsg::TextChange(id.clone(), "count".into(), "invalid".into()));
+        let snapshot = panels[&id].snapshot(41);
+        assert_eq!(snapshot.values.get("parts"), Some(&DialogValue::Table(vec![vec![String::new(), String::new(), "C42".into()]])));
+        assert!(!snapshot.values.contains_key("count"));
+        assert_eq!(snapshot.raw_text.get("count").map(String::as_str), Some("invalid"));
+        assert!(snapshot.errors.iter().any(|e| e.contains("count")), "{:?}", snapshot.errors);
+        let removed = edit_panels(&mut panels, PluginPanelMsg::TableRemoveRow(id.clone(), "parts".into(), 0)).unwrap().unwrap();
+        assert_eq!(removed.value, Some(DialogValue::Table(vec![])));
     }
 
     #[test]
@@ -2776,6 +2941,9 @@ fn table_columns(controls: &[DialogControl], target: &str) -> Option<usize> {
         DialogControl::Fields { controls, .. }
         | DialogControl::Row { controls, .. }
         | DialogControl::Column { controls, .. } => table_columns(controls, target),
+        DialogControl::Tabs { tabs, .. } => {
+            tabs.iter().find_map(|t| table_columns(&t.controls, target))
+        }
         _ => None,
     })
 }

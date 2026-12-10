@@ -131,9 +131,10 @@ fn retag_toggle_and_fix() {
 #[test]
 fn queued_requests_run_through_aeapply() {
     let (mut app, i) = app();
-    let _ = queue(Request::InsertLadder(ladder()));
+    let _ = app.el_queue(i).push(Request::InsertLadder(ladder()));
     let _ = app.dispatch_command("_AEAPPLY");
     assert_eq!(app.electrical_snapshot(i).schematic.ladders.len(), 1);
+    assert_eq!(app.tabs[i].electrical.queue.len(), 0);
 }
 
 /// Writes a demonstration drawing to `$AE_DEMO` (run on demand).
@@ -176,5 +177,282 @@ fn no_wire_number_is_left_on_a_component() {
     // Each number lies on a wire.
     for n in &snap.wire_numbers {
         assert!(snap.schematic.wire_near(n.at, 0.05).is_some(), "{} is off every wire", n.text);
+    }
+}
+
+// ── One queue per document, one undo step per command ────────────────────
+
+/// Two drawings open at once: what a command queues runs on the drawing it
+/// was started in, whichever tab is current when `_AEAPPLY` runs, and each
+/// drawing's requests stay its own.
+#[test]
+fn each_document_runs_what_it_queued() {
+    let (mut app, a) = app();
+    app.push_test_document();
+    let b = app.tabs.len() - 1;
+    assert_ne!(a, b);
+    let open = el::ladder::Ladder { draw_rungs: false, ..ladder() };
+    app.electrical(a, Request::InsertLadder(open.clone()));
+    app.electrical(b, Request::InsertLadder(el::ladder::Ladder { origin: p(0.0, -200.0), ..open }));
+    let rungs = |app: &OpenCADStudio, j: usize| -> Vec<f64> {
+        app.electrical_snapshot(j).schematic.wires.iter().filter(|w| !w.rail && (w.a.y - w.b.y).abs() < 1e-9).map(|w| w.a.y).collect()
+    };
+    assert!(rungs(&app, a).is_empty() && rungs(&app, b).is_empty());
+
+    // AERUNG runs in A ...
+    app.active_tab = a;
+    let _ = app.dispatch_command("AERUNG");
+    assert_eq!(app.tabs[a].active_cmd.as_ref().map(|c| c.name()), Some("AERUNG"));
+    // ... and its pick lands while B is current, B having queued a rung of
+    // its own.
+    app.active_tab = b;
+    let r = app.tabs[a].active_cmd.as_mut().unwrap().on_point(glam::DVec3::new(50.0, -20.0, 0.0));
+    assert!(matches!(&r, crate::command::CmdResult::Dispatch(c) if c == "_AEAPPLY"));
+    let _ = app.el_queue(b).push(Request::AddRung(p(50.0, -240.0)));
+    assert_eq!((app.tabs[a].electrical.queue.len(), app.tabs[b].electrical.queue.len()), (1, 1));
+
+    let _ = app.dispatch_command("_AEAPPLY");
+    assert_eq!(rungs(&app, a), vec![-20.0], "A's rung is drawn in A");
+    assert_eq!(rungs(&app, b), vec![-240.0], "B's rung is drawn in B only");
+    assert_eq!((app.tabs[a].electrical.queue.len(), app.tabs[b].electrical.queue.len()), (0, 0));
+    // Running the dispatch again does nothing twice.
+    let _ = app.dispatch_command("_AESIGAPPLY");
+    assert_eq!((rungs(&app, a).len(), rungs(&app, b).len()), (1, 1));
+}
+
+fn attr(app: &OpenCADStudio, i: usize, key: u64, tag: &str) -> String {
+    match app.tabs[i].scene.session.document.get_entity(h(key)) {
+        Some(EntityType::Insert(ins)) => ins.attributes.iter().find(|a| a.tag == tag).map(|a| a.value.clone()).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn steps(app: &OpenCADStudio, i: usize) -> usize {
+    app.tabs[i].history.undo_stack.step_labels(None).len()
+}
+
+/// AEWIRENO numbers the wires and then refreshes the signal arrows' wire
+/// numbers: one undo step, which UNDO and REDO take back and bring back
+/// whole.
+#[test]
+fn wire_numbers_and_signal_arrows_undo_and_redo_as_one_step() {
+    use signals::{read_arrows, SigRequest};
+    use el::signals::SignalKind;
+    let (mut app, i) = app();
+    app.electrical(i, Request::InsertLadder(el::ladder::Ladder { draw_rungs: false, ..ladder() }));
+    app.electrical(i, Request::InsertComponent { symbol: "HCR1".into(), at: p(20.0, 0.0), values: values("TAG1", "K100") });
+    app.electrical(i, Request::InsertComponent { symbol: "HLT1".into(), at: p(150.0, -40.0), values: values("TAG1", "H102") });
+    let snap = app.electrical_snapshot(i);
+    let coil = snap.schematic.components.iter().find(|c| c.tag == "K100").unwrap().pins[1];
+    let lamp = snap.schematic.components.iter().find(|c| c.tag == "H102").unwrap().pins[0];
+    for (a, b) in [(coil, p(80.0, 0.0)), (p(100.0, -40.0), lamp)] {
+        let mut l = Line::from_points(v3(a), v3(b));
+        l.common.layer = "WIRES".into();
+        app.el_add(i, vec![EntityType::Line(l)]);
+    }
+    app.signal(i, SigRequest::Insert { kind: SignalKind::Source, at: p(80.0, 0.0), side: 4, code: "SIG1".into(), desc: String::new() });
+    app.signal(i, SigRequest::Insert { kind: SignalKind::Destination, at: p(100.0, -40.0), side: 1, code: "SIG1".into(), desc: String::new() });
+    let arrows: Vec<u64> = read_arrows(&app.tabs[i].scene.session.document).iter().map(|a| a.key).collect();
+    assert_eq!(arrows.len(), 2);
+    let arrow_numbers = |app: &OpenCADStudio| -> Vec<String> { arrows.iter().map(|k| attr(app, i, *k, "WIRENO")).collect() };
+    let numbers = |app: &OpenCADStudio| -> Vec<String> {
+        let mut v: Vec<String> = app.electrical_snapshot(i).wire_numbers.iter().map(|n| n.text.clone()).collect();
+        v.sort();
+        v
+    };
+    assert!(numbers(&app).is_empty());
+    assert!(arrow_numbers(&app).iter().all(String::is_empty));
+    // Close the setup's open step before counting.
+    app.finish_all_pending_history();
+    let before = steps(&app, i);
+
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    app.finish_all_pending_history();
+    let placed = numbers(&app);
+    let on_arrows = arrow_numbers(&app);
+    assert!(!placed.is_empty());
+    assert!(on_arrows.iter().all(|n| !n.is_empty()), "the arrows carry the number: {on_arrows:?}");
+    assert_eq!(steps(&app, i), before + 1, "one undo step: {:?}", app.tabs[i].history.undo_stack.step_labels(None));
+
+    app.active_tab = i;
+    app.undo_steps(1);
+    assert!(numbers(&app).is_empty(), "UNDO takes the wire numbers back");
+    assert!(arrow_numbers(&app).iter().all(String::is_empty), "and the arrows' numbers with them");
+    assert_eq!(read_arrows(&app.tabs[i].scene.session.document).len(), 2, "the arrows themselves stay");
+    assert_eq!(steps(&app, i), before);
+
+    app.redo_steps(1);
+    assert_eq!(numbers(&app), placed, "REDO brings the numbers back");
+    assert_eq!(arrow_numbers(&app), on_arrows, "and the arrows' numbers");
+    assert_eq!(steps(&app, i), before + 1);
+}
+
+/// AEWIRE commits its wires as it goes and dots the tees when it ends: the
+/// wires and their dots are one undo step.
+#[test]
+fn aewire_and_its_dots_undo_and_redo_as_one_step() {
+    let (mut app, i) = app();
+    app.electrical(i, Request::InsertLadder(ladder()));
+    let wires = |app: &OpenCADStudio| app.electrical_snapshot(i).schematic.wires.len();
+    let dots = |app: &OpenCADStudio| app.electrical_snapshot(i).dots.len();
+    // AEDOTTEE dots every tee of the drawing, the ladder's own too: each
+    // drawn rung meets both rails, 4 rungs x 2 ends.
+    app.electrical(i, Request::DotTees);
+    let dots0 = dots(&app);
+    assert_eq!(dots0, 8);
+    // Run again, it adds nothing.
+    app.electrical(i, Request::DotTees);
+    assert_eq!(dots(&app), dots0);
+    app.finish_all_pending_history();
+    let (wires0, before) = (wires(&app), steps(&app, i));
+
+    // A wire from rung 100 down to rung 101: a tee at each end.
+    let _ = app.dispatch_command("AEWIRE");
+    for (x, y) in [(50.0, 0.0), (50.0, -20.0)] {
+        let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_point(glam::DVec3::new(x, y, 0.0));
+        let _ = app.apply_cmd_result(r);
+    }
+    let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_enter();
+    let _ = app.apply_cmd_result(r);
+    app.finish_all_pending_history();
+    let (wires1, dots1) = (wires(&app), dots(&app));
+    assert!(wires1 > wires0);
+    assert_eq!(dots1, dots0 + 2, "the two new tees, and only those, get a dot");
+    assert_eq!(steps(&app, i), before + 1, "one undo step: {:?}", app.tabs[i].history.undo_stack.step_labels(None));
+
+    app.undo_steps(1);
+    assert_eq!((wires(&app), dots(&app)), (wires0, dots0), "UNDO takes back the wire and its dots");
+    app.redo_steps(1);
+    assert_eq!((wires(&app), dots(&app)), (wires1, dots1), "REDO brings both back");
+}
+
+// ── A dialog answered while another drawing is shown ─────────────────────
+
+/// Drawing A with AEPROPERTIES's dialog open, drawing B shown with AEWIRE
+/// running in it.
+fn dialog_in_a_while_b_wires() -> (OpenCADStudio, usize, usize) {
+    let (mut app, a) = app();
+    app.push_test_document();
+    let b = app.tabs.len() - 1;
+    app.active_tab = b;
+    let _ = app.dispatch_command("AEWIRE");
+    assert_eq!(app.tabs[b].active_cmd.as_ref().map(|c| c.name()), Some("AEWIRE"));
+    app.active_tab = a;
+    let _ = app.dispatch_command("AEPROPERTIES");
+    assert_eq!(app.tabs[a].active_cmd.as_ref().map(|c| c.name()), Some("AEPROPERTIES"));
+    let owner = app.plugins.plugin_dialog_state.as_ref().and_then(|s| s.tab_id);
+    assert_eq!(owner, Some(app.tabs[a].id), "the dialog belongs to A");
+    // The dialog stays up as B is brought forward.
+    app.active_tab = b;
+    (app, a, b)
+}
+
+fn command(app: &OpenCADStudio, j: usize) -> Option<&'static str> {
+    app.tabs[j].active_cmd.as_ref().map(|c| c.name())
+}
+
+#[test]
+fn a_dialog_submitted_from_another_tab_answers_its_own_drawing() {
+    let (mut app, a, b) = dialog_in_a_while_b_wires();
+    let _ = app.on_plugin_dialog_submit();
+    assert_eq!(app.active_tab, b, "B stays shown");
+    assert_eq!(command(&app, b), Some("AEWIRE"), "B's command keeps running");
+    assert_eq!(command(&app, a), None, "A's answered command ended");
+    assert!(app.electrical_snapshot(a).settings_insert.is_some(), "A's properties were saved in A");
+    assert!(app.electrical_snapshot(b).settings_insert.is_none(), "and not in B");
+}
+
+#[test]
+fn a_dialog_cancelled_from_another_tab_cancels_only_its_own_command() {
+    let (mut app, a, b) = dialog_in_a_while_b_wires();
+    let _ = app.on_plugin_dialog_cancel();
+    assert_eq!(app.active_tab, b);
+    assert_eq!(command(&app, b), Some("AEWIRE"), "B's command keeps running");
+    assert_eq!(command(&app, a), None, "A's command was cancelled");
+    assert!(app.electrical_snapshot(a).settings_insert.is_none());
+    assert!(app.electrical_snapshot(b).settings_insert.is_none());
+}
+
+#[test]
+fn closing_the_dialogs_drawing_drops_the_dialog() {
+    let (mut app, a, _) = dialog_in_a_while_b_wires();
+    let b_id = app.tabs[app.active_tab].id;
+    app.close_tab_at(a, None, false);
+    let b = app.tabs.iter().position(|t| t.id == b_id).unwrap();
+    assert_eq!(app.active_tab, b);
+    assert!(app.plugins.plugin_dialog_state.is_none(), "the dialog closed with its drawing");
+    assert_ne!(app.active_modal, Some(crate::app::ModalKind::PluginDialog));
+    assert_eq!(command(&app, b), Some("AEWIRE"), "B's command keeps running");
+}
+
+/// A late answer to a dialog whose drawing went away without the close
+/// path seeing it is dropped, not handed to the drawing shown.
+#[test]
+fn an_answer_for_a_closed_drawing_is_dropped() {
+    for submit in [true, false] {
+        let (mut app, a, _) = dialog_in_a_while_b_wires();
+        let b_id = app.tabs[app.active_tab].id;
+        app.tabs.remove(a);
+        app.active_tab = app.tabs.iter().position(|t| t.id == b_id).unwrap();
+        assert!(app.dialog_owner_closed());
+        let _ = if submit { app.on_plugin_dialog_submit() } else { app.on_plugin_dialog_cancel() };
+        assert!(app.plugins.plugin_dialog_state.is_none());
+        let b = app.active_tab;
+        assert_eq!(command(&app, b), Some("AEWIRE"), "B's command keeps running");
+        assert!(app.electrical_snapshot(b).settings_insert.is_none(), "nothing was applied to B");
+    }
+}
+
+/// The dialog was dropped with its drawing; a submit or a cancel already
+/// on its way arrives after: it answers nothing, and the command of the
+/// drawing shown keeps running.
+#[test]
+fn a_late_answer_after_closing_the_dialogs_drawing_is_ignored() {
+    for submit in [true, false] {
+        let (mut app, a, _) = dialog_in_a_while_b_wires();
+        let b_id = app.tabs[app.active_tab].id;
+        app.close_tab_at(a, None, false);
+        assert!(app.plugins.plugin_dialog_state.is_none());
+        let _ = if submit { app.on_plugin_dialog_submit() } else { app.on_plugin_dialog_cancel() };
+        let b = app.tabs.iter().position(|t| t.id == b_id).unwrap();
+        assert_eq!(app.active_tab, b);
+        assert_eq!(command(&app, b), Some("AEWIRE"), "B's command keeps running (submit: {submit})");
+        assert!(app.electrical_snapshot(b).settings_insert.is_none(), "nothing was applied to B");
+    }
+}
+
+/// Signal dialogs use a different queue from AEPROPERTIES. Reordering tabs
+/// while the modal is open must still resolve both its owner and the visible
+/// drawing by identity, for submission and cancellation alike.
+#[test]
+fn a_signal_dialog_after_tab_reordering_only_answers_its_owner() {
+    for submit in [true, false] {
+        let (mut app, a) = app();
+        let a_id = app.tabs[a].id;
+        app.push_test_document();
+        let b = app.tabs.len() - 1;
+        let b_id = app.tabs[b].id;
+        assert_ne!(a_id, b_id);
+        app.active_tab = b;
+        let _ = app.dispatch_command("AEWIRE");
+        app.active_tab = a;
+        app.signal(a, super::signals::SigRequest::Dialog {
+            kind: el::signals::SignalKind::Source,
+            at: p(20.0, 0.0),
+            side: 4,
+        });
+        assert_eq!(app.plugins.plugin_dialog_state.as_ref().and_then(|s| s.tab_id), Some(a_id));
+        app.tabs.swap(a, b);
+        let a = app.tabs.iter().position(|t| t.id == a_id).unwrap();
+        let b = app.tabs.iter().position(|t| t.id == b_id).unwrap();
+        app.active_tab = b;
+        let _ = if submit { app.on_plugin_dialog_submit() } else { app.on_plugin_dialog_cancel() };
+        app.finish_all_pending_history();
+        assert_eq!(app.tabs[app.active_tab].id, b_id);
+        assert_eq!(command(&app, b), Some("AEWIRE"));
+        assert_eq!(command(&app, a), None);
+        assert_eq!(super::signals::read_arrows(&app.tabs[a].scene.session.document).len(), usize::from(submit));
+        assert!(super::signals::read_arrows(&app.tabs[b].scene.session.document).is_empty());
+        assert!(app.plugins.plugin_dialog_state.is_none());
     }
 }

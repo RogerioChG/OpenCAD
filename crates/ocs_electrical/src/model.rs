@@ -91,8 +91,11 @@ pub struct Schematic {
     pub links: Vec<(P2, P2)>,
 }
 
+/// Union-find of the pairwise reference build.
+#[cfg(test)]
 struct Dsu(Vec<usize>);
 
+#[cfg(test)]
 impl Dsu {
     fn new(n: usize) -> Dsu {
         Dsu((0..n).collect())
@@ -140,7 +143,19 @@ impl Schematic {
     /// both their sides. Ladder rails are networks of their own: a rung
     /// ending on a rail is not joined to it (nor, through it, to every other
     /// rung), so each rung's runs between components are separate networks.
+    ///
+    /// Networks come in the order of their lowest wire index, each with its
+    /// wires ascending and its pins in component order. Built through the
+    /// spatial index of [`crate::connectivity`]; to follow edits without
+    /// rebuilding, keep a [`crate::connectivity::LiveSchematic`].
     pub fn networks(&self) -> Vec<Network> {
+        crate::connectivity::Connectivity::build(self).networks(self)
+    }
+
+    /// [`Schematic::networks`] by testing every pair of wires: the
+    /// reference the indexed and incremental builds are checked against.
+    #[cfg(test)]
+    pub(crate) fn networks_reference(&self) -> Vec<Network> {
         let n = self.wires.len();
         let mut dsu = Dsu::new(n);
         for i in 0..n {

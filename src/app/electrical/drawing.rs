@@ -58,6 +58,7 @@ pub(super) struct Snapshot {
     pub schematic: Schematic,
     /// Every entity of each ladder, by ladder id.
     pub ladder_parts: HashMap<String, Vec<Handle>>,
+    /// The ladders' short names (`L1`): their `NAME`, or a legacy local id.
     pub ladder_ids: Vec<String>,
     pub wire_numbers: Vec<WireNumberRef>,
     pub dots: Vec<(Handle, P2)>,
@@ -130,17 +131,13 @@ pub(super) fn read(doc: &document::Document) -> Snapshot {
             }
         }
     }
-    let mut ladders: Vec<(String, el::ladder::Ladder)> = Vec::new();
+    let mut ladder_found: Vec<LadderPartRef> = Vec::new();
     for e in doc.entities() {
         let rec = record_of(e);
         if let Some(r) = &rec {
             if r.kind == "LADDER" {
                 snap.ladder_parts.entry(r.id.clone()).or_default().push(e.common().handle);
-                if !ladders.iter().any(|(id, _)| *id == r.id) {
-                    if let Some(l) = el::ladder::Ladder::from_record(r) {
-                        ladders.push((r.id.clone(), l));
-                    }
-                }
+                ladder_found.push(LadderPartRef { handle: e.common().handle, record: r.clone(), prim: ladder_prim(e), place: None });
             }
         }
         match e {
@@ -182,8 +179,22 @@ pub(super) fn read(doc: &document::Document) -> Snapshot {
             _ => {}
         }
     }
-    snap.ladder_ids = ladders.iter().map(|(id, _)| id.clone()).collect();
-    snap.schematic.ladders = ladders.into_iter().map(|(_, l)| l).collect();
+    // One ladder per record and place: a COPY repeats the record unchanged
+    // and only moves the geometry, so a copy is told by its displacement.
+    locate_ladder_parts(&mut ladder_found);
+    let mut ladders: Vec<(Option<String>, (i64, i64), el::ladder::Ladder)> = Vec::new();
+    for part in &ladder_found {
+        let Some(mut l) = el::ladder::Ladder::from_record(&part.record) else { continue };
+        l.origin = l.origin.add(part.offset());
+        let key = el::record::offset_key(part.offset());
+        if ladders.iter().any(|(_, k, o)| *k == key && *o == l) {
+            continue;
+        }
+        let name = part.record.get(el::record::NAME).map(str::to_string).or_else(|| (!el::record::is_guid(&part.record.id)).then(|| part.record.id.clone()));
+        ladders.push((name, key, l));
+    }
+    snap.ladder_ids = ladders.iter().filter_map(|(name, _, _)| name.clone()).collect();
+    snap.schematic.ladders = ladders.into_iter().map(|(_, _, l)| l).collect();
     snap.schematic.settings = settings;
     // A fixed wire number pins its wire's network.
     for n in &snap.wire_numbers {
@@ -196,6 +207,201 @@ pub(super) fn read(doc: &document::Document) -> Snapshot {
     // Signal arrows carry networks from a source to its destinations.
     super::signals::augment(doc, &mut snap);
     snap
+}
+
+/// One entity carrying a ladder record.
+#[derive(Debug, Clone)]
+pub(super) struct LadderPartRef {
+    pub handle: Handle,
+    pub record: Record,
+    /// The entity as a primitive (a rail line or a reference text).
+    pub prim: Option<Prim>,
+    /// Which ladder it is part of (see [`el::ladder::Ladder::locate_parts`]):
+    /// how far it sits from where its record places the ladder (non-zero
+    /// on the parts of a copy) and the instance. `None` when nothing of
+    /// the ladder fits it.
+    pub place: Option<el::ladder::PartPlace>,
+}
+
+impl LadderPartRef {
+    pub fn offset(&self) -> P2 {
+        self.place.map_or(p(0.0, 0.0), |q| q.offset)
+    }
+
+    /// Whether its identity cannot be told: unplaced, or placed on a tie.
+    pub fn undecided(&self) -> bool {
+        self.place.is_none_or(|q| q.ambiguous)
+    }
+}
+
+/// A ladder part's geometry, as the ladder draws it.
+fn ladder_prim(e: &EntityType) -> Option<Prim> {
+    match e {
+        EntityType::Line(l) => Some(Prim::Line { a: pt(&l.start), b: pt(&l.end) }),
+        EntityType::Text(t) => {
+            let align = match t.horizontal_alignment {
+                document::entities::TextHorizontalAlignment::Center => HAlign::Center,
+                document::entities::TextHorizontalAlignment::Right => HAlign::Right,
+                _ => HAlign::Left,
+            };
+            let at = match (align, &t.alignment_point) {
+                (HAlign::Left, _) | (_, None) => pt(&t.insertion_point),
+                (_, Some(a)) => pt(a),
+            };
+            Some(Prim::Text { at, h: t.height, text: t.value.clone(), align, rot: t.rotation.to_degrees() })
+        }
+        _ => None,
+    }
+}
+
+/// Fill in each ladder part's displacement from where its record places
+/// the ladder (see [`el::ladder::Ladder::locate_parts`]), comparing the
+/// parts that carry the same record.
+pub(super) fn locate_ladder_parts(parts: &mut [LadderPartRef]) {
+    let mut groups: Vec<(Record, Vec<usize>)> = Vec::new();
+    for (k, part) in parts.iter().enumerate() {
+        let mut r = part.record.clone();
+        r.remove(el::record::NAME);
+        match groups.iter_mut().find(|(g, _)| *g == r) {
+            Some((_, v)) => v.push(k),
+            None => groups.push((r, vec![k])),
+        }
+    }
+    for (r, members) in groups {
+        let Some(l) = el::ladder::Ladder::from_record(&r) else { continue };
+        let located: Vec<usize> = members.iter().copied().filter(|k| parts[*k].prim.is_some()).collect();
+        let found: Vec<(u64, Prim)> = located.iter().filter_map(|k| Some((parts[*k].handle.value(), parts[*k].prim.clone()?))).collect();
+        for (k, place) in located.into_iter().zip(l.locate_parts(&found)) {
+            parts[k].place = place;
+        }
+    }
+}
+
+// ── Stable ids ───────────────────────────────────────────────────────────
+
+/// A new GUID from the operating system's random source (the browser's on
+/// the web). Should that fail, a process-unique fallback keeps ids distinct
+/// within the session.
+pub(super) fn new_guid() -> el::record::Guid {
+    let mut bytes = [0u8; 16];
+    if getrandom::fill(&mut bytes).is_err() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0x0CE5_E1EC);
+        let mut rng = el::record::Seeded(COUNTER.fetch_add(1, Ordering::Relaxed) ^ (&bytes as *const _ as usize as u64));
+        return rng.next_guid();
+    }
+    el::record::Guid::from_random(bytes)
+}
+
+/// The record kind of an electrical entity that has no record yet:
+/// `WIRE` (a line on a wire layer), `WIRENO`, `DOT`, `ARROW` (signal
+/// arrows) or `COMP` (a block the reader takes for a component). `None`
+/// for anything else, the `WD_M` settings block included.
+pub(super) fn electrical_kind(e: &EntityType, settings: &Settings) -> Option<&'static str> {
+    match e {
+        EntityType::Line(l) if settings.is_wire_layer(&l.common.layer) => Some("WIRE"),
+        EntityType::Insert(ins) => {
+            let name = ins.block_name.to_ascii_uppercase();
+            if name == WD_M {
+                None
+            } else if name.starts_with("WD_WN") {
+                Some("WIRENO")
+            } else if name == DOT {
+                Some("DOT")
+            } else if el::signals::signal_kind(&name).is_some() {
+                Some("ARROW")
+            } else {
+                component(ins, settings).map(|_| "COMP")
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Give a new electrical entity its stable id: a fresh `ID=<GUID>` record
+/// of `kind` unless it already carries a record (a ladder part keeps its
+/// ladder's).
+pub(super) fn stamp_id(e: &mut EntityType, kind: &str) {
+    if record_of(e).is_none() {
+        set_record(e, &Record::new(kind, &new_guid().to_string()));
+    }
+}
+
+/// [`stamp_id`] for an entity an electrical command made, its kind told by
+/// what it is (see [`electrical_kind`]); other entities are left alone.
+pub(super) fn stamp_new(e: &mut EntityType, settings: &Settings) {
+    if let Some(kind) = electrical_kind(e, settings) {
+        stamp_id(e, kind);
+    }
+}
+
+/// [`stamp_id`] for what an electrical command adds: a line is a wire, a
+/// block reference whatever [`electrical_kind`] takes it for (the wire
+/// layers do not matter there).
+pub(super) fn stamp_added(e: &mut EntityType) {
+    let kind = match e {
+        EntityType::Line(_) => Some("WIRE"),
+        EntityType::Insert(_) => electrical_kind(e, &Settings::default()),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        stamp_id(e, kind);
+    }
+}
+
+/// Every entity that is, or should be, an electrical object with its
+/// current record, as the id migration (`AEASSIGNIDS`) sees them, and the
+/// handles of each slot's entity. The parts of a ladder whose instance
+/// cannot be told (see [`LadderPartRef::undecided`]) are left out, together
+/// with every part sharing their record, and listed last: their ids must
+/// not be guessed.
+pub(super) fn id_slots_checked(doc: &document::Document, settings: &Settings) -> (Vec<el::record::IdSlot>, Vec<Handle>, Vec<Handle>) {
+    let mut ladder_parts: Vec<LadderPartRef> = Vec::new();
+    let mut slots = Vec::new();
+    let mut handles = Vec::new();
+    for e in doc.entities() {
+        let record = record_of(e);
+        let kind = electrical_kind(e, settings);
+        if record.is_none() && kind.is_none() {
+            continue;
+        }
+        if let Some(r) = record.as_ref().filter(|r| r.kind == "LADDER") {
+            ladder_parts.push(LadderPartRef { handle: e.common().handle, record: r.clone(), prim: ladder_prim(e), place: None });
+        }
+        handles.push(e.common().handle);
+        slots.push(el::record::IdSlot { key: e.common().handle.value(), record, kind: kind.unwrap_or("COMP").to_string(), offset: None, instance: 0 });
+    }
+    locate_ladder_parts(&mut ladder_parts);
+    // Records with an undecided part: their whole group stays as it is.
+    let without_name = |r: &Record| {
+        let mut r = r.clone();
+        r.remove(el::record::NAME);
+        r
+    };
+    let doubtful: Vec<Record> = ladder_parts.iter().filter(|q| q.undecided()).map(|q| without_name(&q.record)).collect();
+    let mut undecided: Vec<Handle> = Vec::new();
+    let places: HashMap<Handle, &LadderPartRef> = ladder_parts.iter().map(|q| (q.handle, q)).collect();
+    let mut kept_slots = Vec::new();
+    let mut kept_handles = Vec::new();
+    for (mut slot, h) in slots.into_iter().zip(handles) {
+        if let Some(q) = places.get(&h) {
+            if doubtful.contains(&without_name(&q.record)) {
+                undecided.push(h);
+                continue;
+            }
+            slot.offset = Some(q.offset());
+            slot.instance = q.place.map_or(0, |pl| pl.instance);
+        }
+        kept_slots.push(slot);
+        kept_handles.push(h);
+    }
+    (kept_slots, kept_handles, undecided)
+}
+
+/// [`id_slots_checked`] without the list of undecided ladder parts.
+pub(super) fn id_slots(doc: &document::Document, settings: &Settings) -> (Vec<el::record::IdSlot>, Vec<Handle>) {
+    let (slots, handles, _) = id_slots_checked(doc, settings);
+    (slots, handles)
 }
 
 /// A block reference as a component, when it is one.
@@ -327,7 +533,7 @@ fn attr_layer(tag: &str) -> &'static str {
     }
 }
 
-fn attdef(a: &AttrDef) -> AttributeDefinition {
+pub(super) fn attdef(a: &AttrDef) -> AttributeDefinition {
     let mut d = AttributeDefinition::new(a.tag.clone(), a.tag.clone(), a.default.clone());
     d.insertion_point = v3(a.at);
     d.alignment_point = v3(a.at);

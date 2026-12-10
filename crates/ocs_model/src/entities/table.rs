@@ -1,4 +1,5 @@
 mod cell_editor;
+pub mod picture;
 pub use cell_editor::{cell_picture, CellPicture};
 use document::entities::Table;
 use glam::Vec3;
@@ -607,13 +608,24 @@ pub fn resolved_break_spacing(table: &Table, document: &document::Document) -> f
 }
 
 /// The text height of the table style's data cells (0.18 without a style).
+/// Resolve an omitted TABLESTYLE reference as the DWG writer does. A missing
+/// explicit non-null target is never replaced with another style silently.
+pub fn effective_table_style<'a>(table:&Table,document:&'a document::Document)->Option<&'a document::objects::TableStyle> {
+    use document::objects::ObjectType;
+    let handle=match table.table_style_handle {
+        Some(h) if h.is_null()=>return None,
+        Some(h)=>h,
+        None=>{
+            let Some(ObjectType::Dictionary(root))=document.objects.get(&document.header.named_objects_dict_handle) else{return None;};
+            let Some(ObjectType::Dictionary(styles))=document.objects.get(&root.get("ACAD_TABLESTYLE")?) else{return None;};
+            styles.get(&document.header.current_table_style_name).or_else(||styles.get("Standard"))?
+        }
+    };
+    match document.objects.get(&handle) {Some(ObjectType::TableStyle(style)) if style.handle==handle=>Some(&**style),_=>None}
+}
+
 pub fn data_text_height(table: &Table, document: &document::Document) -> f64 {
-    table
-        .table_style_handle
-        .and_then(|handle| match document.objects.get(&handle) {
-            Some(document::objects::ObjectType::TableStyle(style)) => Some(&**style),
-            _ => None,
-        })
+    effective_table_style(table, document)
         .map_or(0.18, |style| style.data_row_style.text_height)
 }
 
@@ -1706,15 +1718,7 @@ pub fn block_cell_inserts(
         return Vec::new();
     }
     let (h, down) = table_axes(table);
-    let table_style = table.table_style_handle.and_then(|handle| {
-        document
-            .objects
-            .get(&handle)
-            .and_then(|object| match object {
-                document::objects::ObjectType::TableStyle(style) => Some(&**style),
-                _ => None,
-            })
-    });
+    let table_style = effective_table_style(table, document);
     let flow = if resolved_flow_up(table, table_style) {
         -down
     } else {
@@ -1878,12 +1882,7 @@ pub fn block_cell_inserts(
                 // A cell's margin: its style override, else the table's.
                 let (table_h_margin, table_v_margin) = resolved_table_margins(
                     table,
-                    table.table_style_handle.and_then(|handle| {
-                        match document.objects.get(&handle) {
-                            Some(document::objects::ObjectType::TableStyle(style)) => Some(&**style),
-                            _ => None,
-                        }
-                    }),
+                    effective_table_style(table, document),
                 );
                 let margin = |property| {
                     use document::entities::table::CellStylePropertyFlags as P;
@@ -2166,12 +2165,7 @@ impl RenderConvertible for Table {
             document.text_styles.iter().find(|s| s.handle == h)
         };
         let table_style: Option<&document::objects::TableStyle> =
-            self.table_style_handle.and_then(|h| {
-                document.objects.get(&h).and_then(|obj| match obj {
-                    document::objects::ObjectType::TableStyle(ts) => Some(&**ts),
-                    _ => None,
-                })
-            });
+            effective_table_style(self, document);
         let title_suppressed = resolved_title_suppressed(self, table_style);
         let header_suppressed = resolved_header_suppressed(self, table_style);
 
@@ -2455,16 +2449,13 @@ pub fn tessellate_table(
     let (h, v_down) = table_axes(tab);
     // Flow direction: `Up` stacks rows upward instead of downward.
     let table_style: Option<&document::objects::TableStyle> =
-        tab.table_style_handle.and_then(|h| {
-            document.objects.get(&h).and_then(|obj| match obj {
-                document::objects::ObjectType::TableStyle(ts) => Some(&**ts),
-                _ => None,
-            })
-        });
+        effective_table_style(tab, document);
     let flow_up = resolved_flow_up(tab, table_style);
     let v_flow = if flow_up { -v_down } else { v_down };
 
     let (col_offsets, row_offsets) = table_offsets(tab, anno_scale);
+    let preserved_placements = picture::resolved_table_placements(document, tab);
+    let fitted_anchor_shifts = fitted_text_anchor_shifts(tab, document);
 
     let title_suppressed = resolved_title_suppressed(tab, table_style);
     let header_suppressed = resolved_header_suppressed(tab, table_style);
@@ -3018,12 +3009,14 @@ pub fn tessellate_table(
                         _ => (row_mid, MTextVAnchor::Middle),
                     };
                     let mut z_offset = 0.0;
-                    if let Some(geometry) =
-                        resolved_content_geometry(document, tab, ri, ci, cell, *content_index)
-                    {
-                        x_offset = col_left + geometry.distance_to_center.x as f32 * anno_scale;
-                        y_offset = row_top - geometry.distance_to_center.y as f32 * anno_scale;
-                        z_offset = geometry.distance_to_center.z as f32 * anno_scale;
+                    let center = (*content_index == 0)
+                        .then(|| preserved_placements.get(&(ri, ci)).copied()).flatten()
+                        .or_else(|| resolved_content_geometry(document, tab, ri, ci, cell, *content_index)
+                            .map(|geometry| geometry.distance_to_center));
+                    if let Some(center) = center {
+                        x_offset = col_left + center.x as f32 * anno_scale;
+                        y_offset = row_top - center.y as f32 * anno_scale;
+                        z_offset = center.z as f32 * anno_scale;
                         attach_h_anchor = 0.5;
                         v_anchor = MTextVAnchor::Middle;
                     } else if value_contents.len() > 1 {
@@ -3033,6 +3026,13 @@ pub fn tessellate_table(
                             attach_h_anchor = 0.5;
                             v_anchor = MTextVAnchor::Middle;
                         }
+                    }
+                    // Top/Bottom MTEXT anchors use outline ascent/descent,
+                    // while GPU glyph quads include the atlas plane. Shift
+                    // only the ordinary fallback, never a preserved/imported
+                    // placement or a multi-content layout.
+                    if center.is_none() && value_contents.len() == 1 {
+                        y_offset += fitted_anchor_shifts.get(&(ri,ci)).copied().unwrap_or(0.0) as f32 * anno_scale;
                     }
                     let to = origin + h * x_offset + v_flow * y_offset + normal * z_offset;
                     let content_rotation_explicit = content.format_property_flags
@@ -5338,11 +5338,7 @@ pub fn table_indicator(
         return None;
     }
     let table_style: Option<&document::objects::TableStyle> =
-        tab.table_style_handle
-            .and_then(|h| match document.objects.get(&h)? {
-                document::objects::ObjectType::TableStyle(ts) => Some(&**ts),
-                _ => None,
-            });
+        effective_table_style(tab, document);
     let (h, down) = table_axes(tab);
     let flow = if resolved_flow_up(tab, table_style) {
         -down
@@ -5799,6 +5795,7 @@ mod tests {
             style.header_row_style.text_height = heights[1];
             style.data_row_style.text_height = heights[2];
             let handle = document.allocate_handle();
+            style.handle = handle;
             document
                 .objects
                 .insert(handle, document::objects::ObjectType::TableStyle(Box::new(style)));
@@ -8289,7 +8286,7 @@ pub fn settle_table(table: &mut Table, document: &document::Document) -> bool {
             }
         }
     }
-    let needed = fitted_row_heights(table, document);
+    let needed = fitted_row_heights(table, document, false);
     for (row, height) in table.rows.iter_mut().zip(needed) {
         if height > row.height + 1e-9 {
             row.height = height;
@@ -8314,6 +8311,8 @@ struct CellTextExtent {
     /// Top and bottom margins the text is drawn between (half the text
     /// height where none is set), which a row is fitted with.
     drawn_margins: [f64; 2],
+    drawn_height: f64,
+    anchor_shift: f64,
 }
 
 /// Lays out the text of every text cell in its wrapped width. A cell
@@ -8329,12 +8328,7 @@ fn cell_text_extents(
     let blank = document::entities::table::CellContent::new();
     use document::entities::table::CellStylePropertyFlags as P;
     let table_style =
-        table
-            .table_style_handle
-            .and_then(|handle| match document.objects.get(&handle) {
-                Some(document::objects::ObjectType::TableStyle(style)) => Some(&**style),
-                _ => None,
-            });
+        effective_table_style(table, document);
     let title_suppressed = resolved_title_suppressed(table, table_style);
     let header_suppressed = resolved_header_suppressed(table, table_style);
     let (h_margin, v_margin) = resolved_table_margins(table, table_style);
@@ -8355,13 +8349,9 @@ fn cell_text_extents(
                 None => continue,
             };
             let text = cell.text_value();
-            let role = table_style.map(|ts| {
-                match cell_role_kind(table, title_suppressed, header_suppressed, ri, ci) {
-                    0 => &ts.title_row_style,
-                    1 => &ts.header_row_style,
-                    _ => &ts.data_row_style,
-                }
-            });
+            let projected_role = picture::resolved_row_style(table, document, ri, ci);
+            let role = projected_role.as_ref();
+            let (h_margin, v_margin) = picture::resolved_row_margins(table, document, ri);
             let height =
                 cell_text_height(table, row, ci, cell, content, role.map(|s| s.text_height))
                     .unwrap_or(0.18);
@@ -8384,9 +8374,9 @@ fn cell_text_extents(
                 font_name: font,
                 width_factor: record.map(|s| s.width_factor as f32).unwrap_or(1.0),
                 oblique_angle: record.map(|s| s.oblique_angle as f32).unwrap_or(0.0),
-                is_backward: false,
-                is_upside_down: false,
-                is_vertical: false,
+                is_backward: record.map(|s| s.is_backward()).unwrap_or(false),
+                is_upside_down: record.map(|s| s.is_upside_down()).unwrap_or(false),
+                is_vertical: record.map(|s| s.is_vertical).unwrap_or(false),
             };
             let margin = |property: P, fallback: f64| {
                 style_for_property(table, row, ci, cell, property)
@@ -8415,7 +8405,7 @@ fn cell_text_extents(
                 .sum::<f64>()
                 - side(P::MARGIN_LEFT)
                 - side(P::MARGIN_RIGHT);
-            let layout = layout_mtext(&MTextRenderOpts {
+            let layout_for = |v_anchor| layout_mtext(&MTextRenderOpts {
                 layer_color: None,
                 columns: Default::default(),
                 value: text,
@@ -8425,7 +8415,7 @@ fn cell_text_extents(
                 rotation: 0.0,
                 style: &resolved,
                 attach_h_anchor: 0.0,
-                v_anchor: MTextVAnchor::Top,
+                v_anchor,
                 line_spacing_factor: 1.0,
                 exact_line_spacing: false,
                 rectangle_height: 0.0,
@@ -8433,6 +8423,7 @@ fn cell_text_extents(
                 want_glyph_boxes: false,
                 break_long_words: true,
             });
+            let layout = layout_for(MTextVAnchor::Top);
             let lines = layout.line_count.max(1) as f64;
             let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
             for run in &layout.strokes {
@@ -8457,6 +8448,48 @@ fn cell_text_extents(
             } else {
                 [0.0, height]
             };
+            let alignment = cell_content_alignment(table,row,ci,cell,Some(content),role.map(|s|s.alignment as i32));
+            let vertical = (alignment-1).div_euclid(3);
+            let anchored = match vertical {1=>layout_for(MTextVAnchor::Middle),2=>layout_for(MTextVAnchor::Bottom),_=>layout_for(MTextVAnchor::Top)};
+            let bounds = table_text_draw_bounds(&anchored);
+            // The atlas plane reaches the same distance past the ink of any
+            // glyph, so Top/Bottom text moves by that constant: cells of one
+            // row keep a common baseline whatever their characters, and the
+            // derived picture margin only ever grows. Ink reaching past the
+            // anchor itself (exact first-line spacing) widens it further.
+            let pad = if crate::text::web_font::requires_shaping(text) {
+                0.0
+            } else {
+                crate::text::glyph_quads::atlas_plane_pad(height)
+            };
+            let shift = match (vertical, bounds) {
+                (0, Some([_, high])) => pad.max(high),
+                (0, None) => pad,
+                (2, Some([low, _])) => (-pad).min(low),
+                (2, None) => -pad,
+                _ => 0.0,
+            };
+            // A line of glyphs, drawn or blank, needs its line box and the
+            // plane on both sides; taller drawn geometry needs more.
+            // Glyph quads are f32: a measured extent within that precision of
+            // the line box is the line box, so a blank row and a row of one
+            // ordinary line fit to the same height.
+            let line_box = lines_height + 2.0 * pad;
+            let measured = bounds.map_or(0.0, |[low, high]| match vertical {
+                1 => 2.0 * low.abs().max(high.abs()),
+                2 => high - shift,
+                _ => shift - low,
+            });
+            let drawn_height = if measured - line_box > line_box * 1e-6 {
+                measured
+            } else {
+                line_box
+            };
+            // Limit fallback correction to the same ordinary unrotated
+            // single-content cells whose heights this query measures.
+            let unrotated = cell.contents.len()<=1 && content.field_handle.is_none() && cell.rotation==0.0 && content.rotation==0.0
+                && style_for_property(table,row,ci,cell,P::ROTATION).is_none_or(|s|s.rotation==0.0);
+            let anchor_shift = if unrotated { shift } else { 0.0 };
             extents.push(CellTextExtent {
                 row: ri,
                 column: ci,
@@ -8464,6 +8497,8 @@ fn cell_text_extents(
                 last_column: c1,
                 height: height + (lines - 1.0) * layout.line_height as f64,
                 ink,
+                drawn_height,
+                anchor_shift,
                 margins: [
                     margin(P::MARGIN_LEFT, h_margin),
                     margin(P::MARGIN_RIGHT, h_margin),
@@ -8484,17 +8519,77 @@ fn cell_text_extents(
     extents
 }
 
+/// Bounds of exactly the geometry emitted by the TABLE text path. Stroke
+/// outlines and the atlas plane are different: fitting only line count or
+/// outline ascent can leave a Top-anchored glyph quad above the cell forever.
+fn table_text_draw_bounds(layout:&crate::entities::text_support::MTextLayout)->Option<[f64;2]> {
+    let (mut low,mut high)=(f64::INFINITY,f64::NEG_INFINITY);
+    for stroke in &layout.strokes {
+        let Some(run)=&stroke.run else {continue;};
+        if crate::text::web_font::requires_shaping(&run.text) {
+            for point in stroke.strokes.iter().flatten().chain(&stroke.fill_tris) {
+                let y=stroke.origin[1]+f64::from(point[1]);low=low.min(y);high=high.max(y);
+            }
+        } else {
+            let (quads,_)=crate::text::glyph_quads::layout_glyph_quads_shared(run.height,run.rotation,run.width_factor,
+                run.oblique,run.tracking,&run.font,run.bold,&run.text);
+            for quad in quads {for point in quad.corners {
+                let y=stroke.origin[1]+f64::from(point[1]);low=low.min(y);high=high.max(y);
+            }}
+        }
+    }
+    (low.is_finite()&&high.is_finite()&&low<=high).then_some([low,high])
+}
+
+
+/// Local downward shifts for unplaced ordinary TABLE text. Imported geometry
+/// and registered anchors retain precedence at the rendering callsite.
+fn fitted_text_anchor_shifts(table:&Table,document:&document::Document)->std::collections::BTreeMap<(usize,usize),f64> {
+    // This adapter is the ordinary XY downward grid. Do not infer a world-Y
+    // correction for tilted/reversed frames from an unrotated text query.
+    if table.horizontal_direction.x<=0.0 || table.horizontal_direction.y!=0.0 || table.horizontal_direction.z!=0.0
+        || table.normal.x!=0.0 || table.normal.y!=0.0 || table.normal.z<=0.0
+        || resolved_flow_up(table,effective_table_style(table,document)) {
+        return Default::default();
+    }
+    cell_text_extents(table,document,false).into_iter()
+        .map(|e|((e.row,e.column),e.anchor_shift)).collect()
+}
+
 /// The height each row needs for the wrapped text of its single-row cells:
 /// the text height, the line spacing for each further line, and the
 /// cell's top and bottom margins (measured: 4.5 text, 1.5 margins — two
 /// lines 15, four 30).
-fn fitted_row_heights(table: &Table, document: &document::Document) -> Vec<f64> {
+///
+/// This query does not mutate the table, convert values, or include the
+/// existing row height as a minimum. It shares the effective styles, fonts,
+/// wrapping and drawn margins used by the table layout. Multi-row merged
+/// cells retain the existing fitter's limitation and do not set a row minimum.
+pub fn minimum_row_heights(table: &Table, document: &document::Document) -> Vec<f64> {
+    fitted_row_heights(table, document, true)
+}
+
+/// The height each row needs: its lines' text height and margins, as
+/// AutoCAD fits a row (`settle_table`). With `glyph_quads`, a row of new
+/// generated content is also kept tall enough for the GPU glyph quads,
+/// whose transparent atlas spread reaches past the ink; this never changes
+/// how an existing table is settled or where its text is drawn.
+fn fitted_row_heights(
+    table: &Table,
+    document: &document::Document,
+    glyph_quads: bool,
+) -> Vec<f64> {
     let mut needed = vec![0.0f64; table.rows.len()];
     // A cell without content counts as one blank line, so an empty row
     // keeps the height of a line and its margins.
     for extent in cell_text_extents(table, document, true) {
         if extent.last_row == extent.row {
-            let need = extent.height + extent.drawn_margins[0] + extent.drawn_margins[1];
+            let text = if glyph_quads {
+                extent.height.max(extent.drawn_height)
+            } else {
+                extent.height
+            };
+            let need = text + extent.drawn_margins[0] + extent.drawn_margins[1];
             needed[extent.row] = needed[extent.row].max(need);
         }
     }
@@ -8516,12 +8611,7 @@ pub fn store_cell_geometry(
     modified: bool,
 ) {
     let table_style =
-        table
-            .table_style_handle
-            .and_then(|handle| match document.objects.get(&handle) {
-                Some(document::objects::ObjectType::TableStyle(style)) => Some(style.clone()),
-                _ => None,
-            });
+        effective_table_style(table, document).map(|style| Box::new(style.clone()));
     let (h_margin, v_margin) = resolved_table_margins(table, (table_style.as_ref()).map(|b| &**b));
     let title_suppressed = resolved_title_suppressed(table, (table_style.as_ref()).map(|b| &**b));
     let header_suppressed = resolved_header_suppressed(table, (table_style.as_ref()).map(|b| &**b));
@@ -8941,6 +9031,48 @@ mod fill_nested_field_formula_tests {
                 cell_value_picture(row, 1, table, table.cell(1, 1).unwrap()),
                 "column {column} format"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod fitted_atlas_tests {
+    use super::*;
+
+    #[test]
+    fn fitted_rows_and_fallback_anchors_contain_actual_top_middle_bottom_glyph_quads() {
+        use document::entities::table::{CellStyle,CellStylePropertyFlags as P};
+        let doc=document::Document::new();
+        for (alignment,text) in [(2,"Chapa de aço"),(5,"Pino de ensaio"),(8,"2")] {
+            let mut table=Table::new(document::types::Vector3::new(250.,21.,0.),1,1);
+            table.set_uniform_column_width(25.);table.set_uniform_row_height(1.);
+            let mut style=CellStyle::new();style.property_flags=P::TEXT_HEIGHT|P::TEXT_STYLE|P::ALIGNMENT;
+            style.text_height=2.5;style.text_style_name="Standard".into();style.text_style_handle=doc.text_styles.get("Standard").map(|s|s.handle);
+            style.alignment=alignment;table.base_style=Some(style);table.set_cell_text(0,0,text);
+            let original=table.clone();let needed=minimum_row_heights(&table,&doc);assert_eq!(table,original);
+            table.rows[0].height=needed[0];
+            let authored=table.clone();
+            let wires=tessellate_table(&table,&doc,false,[1.;4],1.,1.,false);
+            let mut low=f64::INFINITY;let mut high=f64::NEG_INFINITY;let mut count=0;
+            for wire in wires {for vertex in &wire.text_verts {
+                let y=f64::from(vertex.pos[1])+f64::from(vertex.pos_low[1]);low=low.min(y);high=high.max(y);count+=1;
+            }}
+            assert!(count>0,"{text}");
+            assert!(low>=21.-needed[0]-1e-4 && high<=21.+1e-4,"alignment={alignment} {text:?}: glyphs={low}..{high} cell={}..21",21.-needed[0]);
+            assert_eq!(table,authored,"query and render leave authored style/row untouched");
+            assert_eq!(minimum_row_heights(&table,&doc),needed,"fit is idempotent and independent of current row minimum");
+            let mut native=doc.clone();let h=native.add_entity(document::EntityType::Table(Box::new(table.clone()))).unwrap();
+            assert!(picture::refresh_table_picture(&mut native,h,false));
+            let Some(document::EntityType::Table(baked))=native.get_entity(h) else {panic!()};
+            assert_eq!(baked.rows,table.rows);assert_eq!(baked.base_style,table.base_style);
+            let record=native.block_records.get(&baked.block_name).unwrap();let mut texts=0;
+            for handle in &record.entity_handles {
+                let Some(document::EntityType::MText(text))=native.get_entity(*handle) else {continue;};
+                let layout=crate::entities::mtext::layout_of(text,&native,false);
+                let [low,high]=table_text_draw_bounds(&layout).unwrap();
+                assert!(low>=-needed[0]-1e-4 && high<=1e-4,"native alignment={alignment}: {low}..{high} in {}..0",-needed[0]);texts+=1;
+            }
+            assert_eq!(texts,1,"a real native generated text was measured");
         }
     }
 }

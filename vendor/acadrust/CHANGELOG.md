@@ -1,0 +1,1128 @@
+## Changelog
+
+### Unreleased
+
+- **Civil TIN surfaces: smoothing definitions read** - kind 11 reads as `TinOperation::Smooth { a, c, nugget, options, samples, points }`: Kriging's variogram A, C and nugget as stored, the options word (method, output locations and Kriging model bits), Kriging's sample vertices and the output points, and writes back bit for bit (#1037). A rebuild refuses a surface that holds one. (2026-12-08)
+- **Civil mass haul: the balance words of the Mass Haul Balancing save are mapped** - the move of one balance point lives entirely in the LINE record (the view record stays byte-identical), and the saved record differs from the create-path form (§3q) in four named classes: the balancing save's head stamp (`[2 bits 01][BL 2][135 opaque bits]` after the per-record word, GUID 1 143 bits down — app-private, no token decomposition, no structural bound), the balance entry list `[BL count][count × {BL 1, BD station, BD adjustment}]` in the free-haul section, the rebalanced display curve, and the counts/extrema that follow it; the save also stamps the record's text stream with the login name. The display curve is derivable bit-exactly from typed inputs and ships as `curve_interpolation` (the balance point's ordinate: the stored segment's natural interpolation) and `balance_display_curve` (the stored curve with the balance pair inserted at the station and every point right of it shifted by the exact f64 add of the adjustment — bit-exact on all 132 captured points), beside the §3q' derivations. The whole +112-byte record reconciles bit-exactly. No balance writer ships: the edited form's stamp is not writable from typed inputs and an emission without it would be a form no release writes; the full offset map is §3q" of docs/civil-write.md. The reader's `mass_haul_points` documents why a rebalanced record decodes as 0 points. (2026-12-08)
+- **Civil sites: the name and description update writers** - `set_site_name(doc, site, name)` renames an existing site and `set_site_description(doc, site, description)` sets its description, the typed edits of the texts the site record (`AECC_PARCEL` over `AeccImpFace`) and the node of the sites keep: the record's texts are the class tag, an empty reserved text, the name, the description and a created-by name the record carries, and the node keeps one name per site at the site's list place. Captured against Civil 3D 2027 with the application's own edits saved by the application itself (a rename, a description edit and a rename of one of three sites on scratch copies of corpus drawings, plus a zero-edit save-as): the rename moved exactly the record's name slot and the node's text at the renamed site's list place, the description edit the record's description slot alone, no other record changed beyond the application's per-save churn of its settings and style objects, and no parcel name moved (the corpus's parcel names are style-number names; a template that names the site is not claimed). Both edited records qualify first — each re-encodes bit for bit — before anything is written (all-or-nothing: a node the crate cannot read leaves the site record as it was), a zero-change update re-encodes all six captured stages' records bit for bit through a file roundtrip, and the one-edit updates equal the application's edited records in every text, reference and body bit but the application's per-save stamps (a word of at most 16 body bits per record, one beside each node site entry, re-seeded every save — the writer keeps the records' own). Refused with named errors: an empty name (the application's rename refuses it while `add_site` accepts an unnamed site), a duplicate name any case (the application refuses it), a drawing without a readable node of sites, a site the node does not list, a record that is not a site or keeps fewer than its four head texts, and a record or node that does not re-encode bit for bit. (2026-12-08)
+- **Civil pipe networks: the parts' value update writers** - `set_structure_values(doc, structure, &StructureValuesUpdate { insertion, rotation })` and `set_pipe_values(doc, pipe, &PipeValuesUpdate { start, end })` edit the stored values of an existing gravity part the way the application's properties grid does — a structure's insertion point (its Z is the elevation the application reads back as the rim) and rotation, a pipe's start and end (the ends its grid exposes as start/end elevations) — on the layout this crate writes and the application's save form alike (all 23 parts of a Pipe Networks-3B copy and its seven staged application edits re-encode bit for bit). An insertion move rewrites the cached plan arcs and moves the X and Y of every connected pipe's end with it, each keeping its offset from the structure; every edited record qualifies on a copy of the drawing before anything is written (the all-or-nothing rule: a move whose last pipe's record cannot be read leaves every record as it was), and the writer's one-edit rim update equals the application's own edited record in every bit but the record's `RimToSumpHeight` word and the reference the application re-allocates on its save. Refused with named errors: a part whose record does not read or re-encode, unreadable connector records beside a move, non-finite values, an end edit that would leave the two ends equal, and a move of an end a connector ties to a structure (the application moves the structure with the end by its own recompute, which two captures show is not a function of the pipe's move). Not claimed: the records' sump and `RimToSumpHeight` words, the application's cached slope/length words beside an end edit, the network record's cached per-part data, and a part's size (a part definition edit, not a value edit). Captured against Civil 3D 2027 with staged single typed edits on a scratch copy of Pipe Networks-3B (rim, pipe start Z, sump by elevation, insertion move, pipe end Z, rotation). (2026-12-08)
+- **Civil TIN surfaces: five more definition kinds read** - `read_operation` reads kind 16 (wall breaklines: the lines, three stored values, one wall elevation per vertex) as `TinOperation::WallBreaklines`, kind 42 (3D faces from drawing objects, with the faces' edges as corner-index pairs) as `Faces`, kind 28 (a DEM file in a TIN surface; kind 7's data, two texts) as `TinDemFile`, and kind 37 (several vertices set to an elevation, or raised by it when the flags word's 0x20 bit is set) as `VerticesElevation`, so `tin_definitions()`, `surface_name()` and `tin_surface()` return the surfaces that hold them; each is written back bit for bit. `Polygon` (kind 35) and `Kind36` are renamed `DeleteLines` and `DeleteVertices` after the operations they are. A surface in the application's no-definitions form now reads an empty definition list instead of `None`. A rebuild refuses a surface holding any of these kinds rather than building it without them. Kind 11 (smoothing) is not read yet: 234 bits of its data are not decoded from the one sample. (#1037)
+- **Civil profile views: the bands-table update writer** - `set_profile_view_band(doc, view, row, &ProfileViewBandUpdate)` edits one band row of an existing profile view's bands table in place — the row's band style (another band style of the row's kind) and the profiles it reads (profiles of the view's alignment), the application's band edit captured against Civil 3D 2027 with staged single edits on a scratch drawing (a view created with a band set, one band restyled, one band's profiles reassigned, the view renamed). The edited members are the view's references, so the record's class body — its rows' private runs, id lists and band ids, and the row order the record keeps — is untouched and a zero-change update re-encodes the application's records bit for bit (all six captured stages, straight and through a file roundtrip); the application additionally re-orders its private rows beside such an edit (rebuild, re-append, re-sort) and re-saves the rows' grid-matched intervals and not-used label flags, which is documented and not claimed. `set_profile_view_name(doc, view, name)` renames the view (its two name slots; captured, the typed edit alone). `profile_view_bands()` reads a view's bands table back (typed members, band id, style and profile references). Refused with named errors: a view or layout this crate does not write (a view whose graph draws network parts), a row out of range, a style of another band kind or no band style, a profile of another alignment or not a profile, an empty name. Not claimed: the view style reassignment (the application rewrites the graph settings from the style; only the default style's graph runs are named), band reordering (the application's route rebuilds the moved rows with its defaults), the rows' gap/flags/stagger/interval members, and the band label groups' re-lay (the application re-lays a restyled band's group; the drawing re-lays labels on reopen).
+- **Civil survey figures: the vertex-elevation update writer** - `set_survey_figure_elevation(doc, figure, index, z)` sets one vertex's elevation of an EXISTING straight 2D survey figure the way Civil 3D 2027's `SetPointElevation` does. The application's own stage-captured edit keeps the figure record's class stream verbatim (the planar traverse cache stays the creation's) and carries the state in the graphic-image bbox solid (flat one-ring rectangle while all vertices share one elevation, the two-ring solid with four corner connectors and the solid's recorded axis run once they do not) and in the class-739 curve-cache satellite (the node's `BD z`, plus the edge word's elevated bit `0x1_0831` — set when the vertices hold elevations, never cleared). The writer re-puts the figure with its own class bits, references and texts verbatim plus the fresh graphic, and the satellite over its own carried form with the one node's z set; both records qualify before either is written (all-or-nothing). Captured against Civil 3D 2027 with the application's own edit saved by the application itself: the one-edit update equals the application's edited record bit for bit — satellite class body, figure class stream and the 688-byte bbox graphic alike — and a zero-change update re-encodes the captured record exactly. Named refusals: a figure record of another form (3D, described 3D, database-projection — not a record this crate writes), no curve-cache satellite or a satellite the display-style slots do not point at, a curved figure (the arc write route is the recorded save-drop wall), an index past the last vertex, a non-finite z. Not claimed: the count-changing PI edits (`InsertPIPoint` is the application's modal Traverse Editor; its non-modal `DeletePIPoint` leaves the traverse cache stale and reshuffles the satellite's references — no typed capture exists) and any x/y vertex move (no typed member; the UI grip edit is user-only). (2026-12-08)
+- **Civil section sheets: the frame reader** - `section_sheet_frame()` reads an existing `AECC_SHEET` record's frame rectangle out of its graphic-image section as `SectionSheetFrame { corners }`: for a section-view production run the section's one chain — a closed five-point axis-aligned walk of the sheet rectangle, the form the tutorial corpus's 42 sheet records carry — and for a plan-production sheet the two-chain form `sheet_geometry()` already reads (the frame is the sheet rectangle). `contains(origin)` applies the membership rule the records themselves keep (no view record references its sheet): over the corpus's three sheet-bearing saves every sheet record decodes to a frame and each save's 53 section views fall into exactly one sheet, four per sheet for sheets 1..13 and one on sheet 14. Any other form (no chain, a third chain, a walk that does not close or leaves the axes) is a typed `None`; `sheet_geometry()`'s own behavior is unchanged and still refuses one chain, and the reads leave every record's raw bytes bit for bit. The per-cell 2×2 slot grid is stored in no record and is not derived. (2026-12-08)
+- **Civil sample lines: the application's save form is edited** - `set_sample_line_stations` now accepts the sample lines the application itself saved (its save form: 6 tag bits, a 275-bit run — the record's word, GUID and the kind's constants, a save stamp among them — and a closing run, all carried as the record's own). Captured against Civil 3D 2027 with the application's own one-line edit (Sections-Project-Objects' SL-05, station 500 to 512.5, SampleLine.Station setter + SaveAs): the edited record differs from its source in the station word alone, so a typed station edit is that word, a width edit the two vertex offsets, and the qualification widened to the bit-for-bit re-encode accepts all 893 corpus save-form records exactly (the earlier decode census unchanged). An application-saved group is never written: a move that would reorder its references is refused by name before any line is written, the maintainer's all-or-nothing rule covered by a test whose last line's refusal leaves every record as it was. Not claimed: the save stamp (the application re-seeds it per save; an edited record re-encoded here keeps the source's) and the application's refresh of its group records on its own save.
+- **Civil sample lines: `set_sample_line_stations`** - the station and swath widths of sample lines an existing group already holds are editable in place from typed inputs (`SampleLineUpdate { line, station, swath }`): a line's station is the one BD after its origin and identity and its swath lives in its side vertices' offsets (the corpus map: 893 tutorial records, all one vertex per side at the group's width with vertex deltas 0 whatever the station, two groups over one corridor differing only in the width), the group's references keep the lines in station order, and the station bound is the alignment's arc length. Each updated line and the group qualify first (a read-back that re-encodes bit for bit; a refusal leaves the drawing's bits as they were); the rewrite keeps the line's name, word, style, sections and views, vertex deltas, handle, layer and graphic data. Refused with named errors: a group or line not one this crate writes or that does not re-encode bit for bit, a line not of the group or updated twice, a station off the alignment (arc-aware) or not finite, a one-sided line's station move, non-finite or negative or both-zero swath widths, and a width edit of a line whose sides do not hold exactly one vertex each. The application's own edited form is not captured (the host was down) and is not claimed; the sections a moved line stands for keep their records.
+- **Civil subassembly: the cells update writer** - `set_subassembly_cells(doc, subassembly, &SubassemblyUpdate)` edits an EXISTING subassembly's cells the way the application's properties grid does — its name, its parameter values and its point/link/shape code names — with everything else the record holds kept. The record qualifies by re-encoding bit for bit before the edit: the header and tail are carried as the record's own bits, the shape, parameter set, references and texts field by field, so the application's stock-subassembly records qualify as written (2026-12-08: every AECC_SUBASSEMBLY of the Civil Tutorials drawings, 514 records across the corpus, re-encodes exactly; the dynamic scripts' combined link/area list is a named refusal). Refusals are named: an empty name or code name, an unknown parameter or code, a value of another item type, a choice key the item's choices do not hold, a non-finite number, two updates of one parameter, a code rename that merges into a code that stays or chains through another rename's target, and a record that does not re-encode bit for bit. The stored shape is kept, not re-laid (the application re-lays at its next rebuild; the staged in-app edit capture is pending host). (2026-12-08)
+
+- **Civil alignment: sub-row update writers for an existing alignment** - `add_alignment_design_speed_row` and `add_alignment_station_equation` add one design-speed or station-equation row to an alignment that already has them, application-written records included: the row joins its table in station order with its anchor (an equation inserted before later ones recomputes the stations back they store, as the application's own out-of-order insert does), and every curve element's head design speed is written as the speed in effect at the element's end — the application's stored form, which a zero-item rewrite of the application's records reproduces bit for bit. An alignment qualifies when the rewrite of it re-encodes exactly; the refusals are named (an equation at either end, twice at one raw station, a station off the alignment). `add_offset_alignment` takes an application-written parent on the same terms, gaining it the range-end anchors the child's offset block names. Captured against Civil 3D 2027 with staged edits on scratch alignments: a one-row update equals the application's own edited record in every bit but the row identifiers, the keys' stamp fingerprint and the last bits of the recomputed anchor geometry. (2026-12-07)
+- **Civil alignment: `set_alignment_label_group`** - the labels of an existing alignment label group (a station, minor station or geometry point group) are editable in place from typed inputs — which labels the group places, each label's overrides (the visibility toggle `{C0 0C, id 0x0C, byte}`, the drag `{id 0x02, type 9}`, the text override `{id 0x2C, type 24}` beside `{id 0x2A}`, each block `words (0,0), 2 bits 00, RC 8 x property count` as the application records), the settings' words and doubles, the band range (automatic `111`, fixed `100`) and the kind's tail: the record is qualified first (a lossless decode that re-encodes bit for bit, the kind's own class run, the kind's label set key, a label group's reference list) and the rewrite keeps the record's own header words, settings keys, stagger, class texts, handle, layer, graphic data and alignment/style references (a minor group's sibling tail carried). Captured against Civil 3D 2027 with staged edits on a scratch drawing's application-generated station group: all 28 captured records decode and re-encode bit for bit, and each one-edit update (toggle, text override, increment re-lay, fixed range, drag) equals the application's own edited record in every decoded field. Refused with named errors: the qualification failures above and every out-of-form input of the create writer. `LabelOverrideValue` gains the `Text` variant (type 24) the overrides carry.
+
+- **Civil TIN surface: the definitions update writers** - `add_tin_surface_boundary`, `add_tin_surface_breakline` and `add_tin_surface_point_file` append one definition to an existing TIN surface's record (the application's surface-editor edit, E-188): the boundary and breaklines link lines/polylines/feature lines of the drawing as their sources, the point file keeps the file's path, format object and FILETIME (its parsed points rebuild the mesh, the recorded operation staying file-backed), the record keeps its handle, name, style, identifier and the earlier definitions (identifiers included), and the stored mesh is rebuilt. The appended operations are written the way the application records them after its per-edit rebuild (flags 9 with the source linked). Captured against Civil 3D 2027 as a staged edit (create -> save -> boundary -> save -> breakline -> save -> point file -> save): the three appended operations re-encode the application's recorded form bit for bit, the identifier apart; the app-private `0x0B001081` stamp's values change on every application rebuild and are not reproducible. Refused with named errors: a surface without a definitions block, the two alternate definitions-head forms, elevation analysis ranges, more than 31 definitions, sources that are not lines/polylines/feature lines, and inputs that do not fit. (#1027)
+
+- **Civil corridor: `set_corridor_region_stations`** - an existing corridor's region stations (the assembly-change stations between regions) are editable in place from typed inputs (region index, new start, new end): the record is read for its station-word map first, the named out-of-form cases are refused (built stations, geometry lock, a boundary overtaking a neighbour, the baseline's own ends), and the new stations are written into the record's own words, which is the application's edited form of such a record (the regions keep their identifiers, and a neighbour flush with the moved boundary is dragged with it as the application's edit does). Captured against Civil 3D 2027: the writer's patched record equals the application's edited record in every bit but the `0x0B001081` stamp's fingerprint word, whose derivation is not mapped. (#1026)
+
+- **A public reader for compiled SHX files** - `acadrust::shx` reads compiled shape, font and big font files (`shapes 1.0`, `shapes 1.1`, `unifont 1.0`, `bigfont 1.0`) from bytes into glyphs of pen-up and pen-down strokes with arcs kept as arcs, in font units. Every limit (file size, glyph count, glyph code bytes, subshape depth, strokes and codes per glyph) is a typed `ShxError`. (#984)
+
+- **Fix: a CTB header's announced text length is limited** - a header announcing more than 4 MiB of text is refused as soon as it is read, with the announced length and the limit in the error, before anything is inflated. A real table is about 90 KB. The 64 MiB cap on the inflated size stays. (#995)
+
+- **Civil TIN: `UseLast` gives an earlier breakline's endpoint on a later line the later line's elevation** - when an earlier line ends on (rather than crosses) a later one, `TinCrossingElevation::UseLast` now sets the shared vertex to the later line's elevation there, as Civil 3D 2027 does. (#982)
+
+- **Fix: the GEOMAPIMAGE class is declared the way a real drawing declares it** - the class table now says `AcDbGeoMap` / `AcGeolocationObj`, proxy flags 1, entity, instead of `AcDbGeomapImage` / `ObjectDBX Classes` with no flags. The crate still models the record as a class object, so a DWG written with such an object in it declares the class as an object, otherwise it would not read back. The map picture entity itself is still not read. (#981)
+
+- **Proxy graphics: more typed records, limits and an any-class accessor** - the checked decoder now types the mesh, shell, xline, ray, lwpolyline (`ProxyLwPolyline`), plot style name, clip push and pop and second transform push records, refuses saved graphics past `MAX_PROXY_GRAPHICS_BYTES`, `MAX_PROXY_GRAPHICS_RECORDS` or `MAX_PROXY_TRANSFORM_DEPTH` with a typed error, and `EntityType::proxy_graphics_bytes` / `checked_proxy_graphics` reach the saved graphics of an entity whatever its class. (#983)
+
+- **Civil: the general segment label's figure-target form** - The #881
+  writer's extension branch: `add_general_segment_label` now takes a
+  survey figure (`AECC_SVFIGURE`) — and a feature line on a drawing
+  whose labels carry the figure form (Grading-6/7/8) — writing the
+  2026-12-02 enumeration map's corrected +78 frame: no distance word
+  (the DIST slot carries the label's anchor-point X, an anchor-point Y
+  follows, the tail scaffold run widens to 174 bits — the form marker
+  the writer selects on). The ratio's enumeration is the mapped rule:
+  the labeled figure's cached traverse segments (`SvFigureCurveCache`,
+  the satellite's vertex run minus one, closure segment included),
+  0-based, the fraction a fraction of the segment's arc length; the
+  anchor point is the point at that fraction of that segment. The
+  corpus proves the branch to the bit: all 44 resolvable attached
+  records (the map's four drawings plus Grading-6's pair; the two
+  dangling Survey-5B labels refuse) re-encode bit-exact through the
+  fully typed path — the writer's interpolation equals the stored
+  anchor to the bit on every one (env-gated behind
+  `ACADRUST_CIVIL_TUTORIALS_DIR`; no corpus byte ships in the tree).
+  All 44 labels sit on straight segments, so the arc branch stays the
+  standard bulge geometry, flagged as unverified against a stored
+  anchor. Refused, named: the two dangling records (their labeled
+  figure erased — no traverse to derive from), the figure form's
+  inserted-run states (the 82/84/124/168/210-bit post-placement edits;
+  the #518 pattern), ratio indices outside the cached traverse, and
+  non-finite stations. The reader (`general_segment_body`) decodes the
+  form (`GeneralSegmentBody::FigureAttached`); the DIST-form path is
+  unchanged.
+
+- **Civil: the surface profile's offset-sampled chain reads (kind 5)** -
+  The #808 reader's follow-up form: the 104 refusing `AECC_PROFILE`
+  records keep 10 kind-5 offset-sampled surface profiles ("EG - Surface -
+  -25.000 (4)", one per Profile-N tutorial drawing) whose chains now
+  decode. The kind-5 section shares the kind-7 grammar (class keys,
+  138-bit stamp, `BL 5`, `5 x BD` — the fourth the offset, -25 —,
+  `3 x BS`, 10 bits, `BL n`), but the record samples its surface in
+  pieces: where resampling breaks the walk the next fixed-tangent record
+  restarts at the same station with a new elevation (Profile-6C's record:
+  137 records, 13 joints, elevation steps 6.4e-5 to 0.49 ft; twelve
+  joints break the entity link words, one stays linked, so the form keys
+  on the kind word, not the links). `profile::surface_chain` reads both
+  kinds — the chain is every recorded coordinate in order, the landings
+  included (151 points) — and stays `None` on falling stations or joints
+  that move along the station axis. `add_surface_profile_with_chain`
+  writes the form (equal stations are the joints; kind 7 without them)
+  and a decoded record round-trips: the re-emitted section is the
+  recorded record's bits field for field, save the two link words at the
+  one sub-tolerance joint the application keeps linked (named in the
+  capture test). The kind-7 path is bit-identical: the corpus census
+  moves 343 records / 107 chains / 132 design / 104 refusals to
+  343 / 117 / 132 / 94.
+
+- **Civil: the parcel segment label's attached create form writes** -
+  `add_parcel_segment_label` writes the auto-label record
+  (`AECC_PARCEL_SEGMENT_LABEL`) the application's "Add Labels" command
+  hangs on lot lines. The field map came out of running the general
+  segment label's map against the corpus's 581 parcel segment labels:
+  the family head and state word are shared, and every field from the
+  ratio on sits at exactly +81 bits against the general label's offsets
+  (the field spacings are identical: ratio → 254 bits → BD 0.025 → 66 →
+  BD 0.05 → 66 → next field). All 546 attached records of the three
+  auto-label drawings decode: the ratio is a raw BD whose fraction is
+  the lot-line midpoint (0.5 to within f64 rounding — bit-exact 0.5 on
+  the low indexes — and whose integer part is the 0-based lot-line
+  segment index), the 0.025/0.05
+  constants sit at the shifted positions, and two per-record anchor-point
+  BDs follow (the general label's station slot is the label's X here).
+  The three constant windows are bit-identical across all 546 records,
+  and rebuilding a record from its decoded fields reproduces 129 of 129
+  zero-anchor records bit-exactly — that zero-anchor form (state word
+  0x64, 127-bit zeroed anchor run) is the create form written here, an
+  observed application output. The 127-bit anchor run itself is unnamed
+  (103 distinct values over Assembly-1b's 182 records; the application
+  zeroes it on 129), the state word's low bit (0x65, 26 records) is
+  unnamed, and Survey-5B's 35 placed/moved labels (states 0x20-0x2F,
+  variable-length bodies, no 0.025/0.05 constants) do not fit the map
+  and are not written.
+
+- **Civil: the feature-style root records read and write** - The
+  `AECC_FEATURE_STYLE` class's style/name-holding form — the drawing's
+  feature-line style collection, the container-unknowns inventory's U-3
+  (one record per drawing; the recorded 111 were the child-carrying
+  subset, the 50 zero-child ones walked as the satellites' empty form
+  there) — now decodes and writes: the record opens `BS 0x04BE, BL 30`
+  (the inventory's recorded `BL 240, BL 0xA2E000C8` opener was the 40-bit
+  record header read a class word too early), lists its children as
+  0x80000000-flagged collection keys, and carries the container's EMPTY
+  body (no table points, no elements, an empty graph) plus the fixed
+  134-bit closing; the children's handles sit in the reference stream
+  and their GUIDs (32 hex digits each) in the text stream.
+  `feature_style_root` decodes all 161 corpus roots (44 to 3597 bytes,
+  413 children, one root per drawing, every child owner-linked), the
+  forms refuse each other (the site containers keep reading through the
+  shipped topology unchanged, all 548), and `write_feature_style_root`
+  re-encodes a root's main stream bit for bit.
+
+- **Tests: the survey-figure fixtures are hand-built synthetics (the
+  vendor-content ruling)** - The three class-stream fixtures and the
+  three traverse-constant arrays PR #738 shipped — bytes and coordinates
+  extracted from the app-saved svfig captures (`state1.dwg` `0x2647`,
+  `captures.dwg` `0x2643`/`0x2654`) — are replaced with hand-built
+  synthetic streams and made-up traverse values at the same frame
+  shapes (the maintainer's vendor-content ruling, PR #852 review
+  2026-12-01: extracted data cannot redistribute in the repository, the
+  part-catalog precedent). The tests' assertions are unchanged — the
+  writer's bit-exact reproduction of a grammar-conformant record behind
+  the carried context, the BD entry grammar, the BL count word, the
+  frame arithmetic, the reader roundtrips. The bit-exact comparison
+  against the application's own records is preserved as env-gated
+  checks behind `ACADRUST_SVFIG_CAPTURES_DIR` (the capture drawings
+  themselves; skipped without the variable), which pass against the
+  svfig captures: the writer reproduces the TESTFIG1 and LONG-NAME
+  records bit for bit behind the carried context, and CURVED-CAPTURE-1's
+  record reads as the same straight 2D form.
+
+- **Civil: the parcel segment table writer** - `add_segment_table` writes
+  the `AECC_PARCEL_SEGMENT_TABLE` pair the corpus attests: the record
+  opens with the parcel segments' head, schema word and state word 0x27,
+  then carries the recorded body — bit-identical across the five
+  md5-distinct `Labels` drawings, one 2301-bit form for the
+  style-bearing area table and one 2307-bit form for its style-less
+  sibling, selected by the record's own mapped handle stream (style in
+  slot 2 and the sibling in slot 3, or the sibling in slot 4). The pair
+  writes mutual, the recorded lower-handle forward reference included.
+  Survey-5B's one member-row table (state 0x20, a different 2425-bit
+  body, one instance) and the two label families stay unwritten: their
+  bodies are per-record variable (218 distinct bodies across 581
+  `AECC_PARCEL_SEGMENT_LABEL` records; 40 across 80
+  `AECC_GENERAL_SEGMENT_LABEL` records, with the two Grading forms'
+  discriminator unmapped) — a typed writer would have to invent them.
+  The honest stop there is a create-capture runbook: draw one label
+  through the application, save, and diff the written body against the
+  corpus's stored forms.
+
+- **Civil: the sections' stored link chains ruled complete (the swath-edge
+  links)** - A surface section record (`AECC_SECTION`) stores the full
+  `(i, i + 1)` chain over its points, the links touching the points beyond
+  the section's swath included — the extension points where the sampling
+  ran past `LeftOffset`/`RightOffset` to the sample line's edge. The live
+  gate over the nine section carriers (recorded 2026-11-29) proves the
+  application's live `SectionPoints` getter omits exactly those links:
+  every omitted link touches a point outside the section's swath, every
+  reported link stays inside it — zero counterexamples in 52,486 links —
+  with all 110,364 coordinates bit-exact. The reader keeps the stored
+  form unchanged (the ruling, not a decode change) and the module docs
+  carry it; a corridor section record (`AECC_SECTION_CORRIDOR`) stores no
+  point or link geometry at all (`BL 0, BL 0`), matching the live
+  getter's empty collection. Pinned by a corpus gate over the nine
+  carriers: 2,596 full-chain surface records, 893 empty corridor records.
+
+- **Civil: the grading criteria set's carrier is written** -
+  The 2026-12-01 property sweep named the writer gap on the #812
+  grading-group adopt artifact: our written file stores no
+  `AECC_GRADING_CRITERIA_SET` record, so the reference application
+  fabricates its standard `'Standard Set'` criteria set in memory on
+  open, dates it with the NEW session's open time (a fresh reopen read
+  `DateCreated` 21 s before the read), and stores that fabricated date
+  when it saves — while the application-saved and application-native
+  files store fixed dates. `add_grading_criteria_set` writes the
+  application's recorded form: the collection wrapper and set record
+  (380 and 370 main bits), whose streams are bit-identical between the
+  app-saved carrier and the application-native control except the head
+  name tags and the two 56-bit date/author carrier slots; the slots
+  carry the time of writing (milliseconds since the Unix epoch,
+  big-endian — the application reads the stored slot verbatim on
+  reopen), the author strings stay empty (the application rewrites the
+  carrier's date and the authors on its own saves), and the handle
+  streams follow the recorded form. The named-group writer flow does
+  not emit the records: they sit behind `add_grading_criteria_set`
+  alone — the caller's opt-in — so existing callers' output does not
+  change until the application-side reopen leg confirms. Tests pin the
+  written bits (the constant body bit-exact against the recorded form,
+  the slots checked as a fresh write time); the app-saved-vs-written
+  comparison at the carrier offsets resolves outside the slots; the
+  application-side reopen leg is pending host.
+- **Civil: the general segment label writer (the attached form)** -
+  `add_general_segment_label` writes `AECC_GENERAL_SEGMENT_LABEL`
+  (`AeccDbGeneralLabel`) attached to a feature line from typed fields,
+  closing the write side of the #841 label-reader family for the form
+  the 2026-12-01 six-state capture maps: after the shared head, schema
+  word and state word 0x20, the attached body carries the carried
+  scaffold runs, the ratio word (0-based segment index + fraction of
+  the segment's length), the revision and placement bytes (0x2, 0x05),
+  two carried anchor doubles, and the distance word — the station,
+  derived from the target's decoded edge geometry as the sum of the
+  prior segments plus the fraction times this segment's length (the
+  capture's labels verify to the digits: 0.18197... x 100.0 =
+  18.197...; 0.48413... x 75.0 + 250.0 = 286.30988...). The capture's
+  four attached records re-encode bit for bit through the writer (class
+  body and text stream; the distance re-derived from the target's
+  geometry), env-gated behind `ACADRUST_GSL_CAPTURES_DIR` — no captured
+  byte ships in the tree (the vendor-content ruling): the scaffold runs
+  and anchor doubles are carried inputs (the `ClassRun` rule), and the
+  reader (`general_segment_body`) decodes the attached form and
+  classifies the dragged-off/reversed records by their resync-proved
+  inserted widths (104, 146 bits). Refused, named: the inserted forms,
+  and (as of the entry above, superseded) the corpus's figure-form
+  bodies and survey-figure targets, which the enumeration map has since
+  mapped. The live adopt leg is pending-host this round.
+
+- **Civil: the segment label and parcel segment table records read** -
+  The corpus's three untyped label-record families —
+  `AECC_PARCEL_SEGMENT_LABEL`, `AECC_GENERAL_SEGMENT_LABEL`, and
+  `AECC_PARCEL_SEGMENT_TABLE` (the "PSL/PST/GSL" of the labeling round's
+  no-writer list) — now decode: all three open with the parcel segments'
+  head and schema word followed by a one-byte state word, and the record's
+  meaning lives in the handle stream (a label stores the entity it labels
+  — lot line, survey figure, or feature line — its own handle, and the
+  drawing's label collector styles; the table stores its table style, the
+  table it pairs with, and its member rows). `segment_label` and
+  `segment_table` decode all 672 corpus records (581 + 80 + 11 across 15
+  files); the classes are typed `CivilKind::Label`. The label class
+  bodies after the state word are unmapped and read past (the table's
+  recorded form is written by the entry above).
+
+- **Civil: the parcel-site containers' elevation-point tables read** - The
+  site containers of the parcel drawings record their elevation-point
+  table entries in the unmapped "form 15"; it is the parcel-site point
+  form and its frame is the recorded 22/24 frame bit for bit (the form
+  word the only difference — 41/41 recorded entries across the
+  Labels-Parcels, Parcel-1C/1D/2A/2B/2C sites). `topology` now walks
+  those containers' tables (Labels-Parcels `Site`: 13 entries,
+  Parcel-2C `Subdivision A`: 9) and refuses only at the interaction
+  records that follow: those six parcel sites keep NO site graph in the
+  container at all (the `BL 0x80000001` gate word never occurs in the
+  record) — the graph form exists on the parcel sites written as a
+  graph (Parcel-1B: 13 edges, Parcel-1E: 82, Parcel-3A: 80), which read
+  unchanged. Pinned bit for bit on the recorded containers.
+
+### 0.6.9
+
+- **Display compiler and renderer (`render`, feature `render`)** - `compile`
+  turns a `CadDocument` into a camera-independent `Scene`, resolving visual
+  style, layer colour, linetype, and block inserts. Every built-in AutoCAD
+  visual style has a recipe in `StandardVisualStyle`; viewport render modes
+  and named `VisualStyle` objects select them. `Renderer` draws the scene
+  with wgpu, natively and in WebAssembly. ACIS solids, regions, bodies, and
+  surfaces are faceted from their B-rep, including trimmed curved surfaces.
+  Text whose SHX or TrueType file is missing is drawn with the built-in
+  single-stroke font `acadrust.shx` (`assets/fonts`).
+- **GLB export (`io::export::gltf`, feature `export`)** - `export_document`
+  writes the lit fills of a compiled scene (solids, regions, bodies,
+  surfaces, meshes, polyface and polygon meshes) as binary glTF 2.0: one
+  material per layer, colour, and opacity, metre units, Y up, box-projected
+  UVs, and an `ExportReport` of every dropped or fallback entity.
+  `GlbOptions::material_xdata` names materials after a string in the given
+  XDATA applications (`extras.xdataMaterial`, `extras.xdataMaterialSource`).
+  `export_document_by_entity` and `assemble_glb` build node trees, and
+  `split` cuts a fused solid into members along planes.
+- **`dwg2glb`, `render_view`, and `solidtoglb` examples** - `dwg2glb`
+  converts a drawing or a folder of drawings to GLB with a JSON report per
+  drawing; `render_view` is a native pan-and-zoom viewer with entity
+  picking; `solidtoglb` assembles a hardware library's part drawings into
+  one GLB per product variant, with optional member split rules.
+- **Browser viewer (`web/`)** - A WebAssembly harness for the renderer that
+  uses the same compile and draw path as the native viewer. It is not
+  published.
+- **Interchange scene (`io::interchange`, feature `import`)** - A neutral
+  mesh scene (named nodes in a hierarchy, shared meshes with normals, UVs,
+  and material groups, PBR materials, unit and up axis) read straight from
+  STL, OBJ (+MTL), FBX, COLLADA, and glTF / GLB, without a `CadDocument` in
+  between, and written to GLB, glTF (+`.bin`), OBJ (+MTL), binary STL,
+  COLLADA, and ASCII FBX 7.4. With `export`, DWG / DXF go through the GLB
+  export, one node per block insert and one per layer.
+  `scene_to_document` builds a `CadDocument` from a scene.
+- **`meshconv` example** - Any of the formats above to any writable one,
+  with `--units`, `--up`, `--tolerance`, `--progress`, and a JSON report.
+- **`export_document_parts`** - One compile, one GLB per top-level entity,
+  plus the drawing's skipped and fallback entities.
+- **Fix: a plot style's lineweight number picks the table entry before it** - `PlotStyleTable::resolve_lineweight` read entry N of the lineweight list for a style numbered N. The plot style editor lists "Use object lineweight" first and the table's widths after it, so style N now reads entry N - 1: style 1 gives the first width, the last width is reachable, and 0, 255 and a number past the list still keep the object's lineweight.
+- **Survey figures carry their elevation range and traverse** - A survey
+  figure's (`AECC_SVFIGURE`) graphic-image section draws the figure's XY
+  bounding box as a closed rectangle at two elevations (two five-point
+  rings and four vertical corner connectors); the ring elevations are the
+  figure's own. `SurveyFigureGeometry` carries `min_elevation` /
+  `max_elevation` — on the tutorials' survey drawings the live
+  application's `MinElevation` / `MaxElevation` bit for bit — and the
+  `vertices` of the traverse cache the class body ends with (an 8-bit
+  count word, then count x (RD x, RD y, RD z) at a 66-bit stride,
+  right-anchored 17 bits before the class body's end), within the shared
+  solved-point tolerance of the application's `BaseCurve` (x/y a display
+  cache ~250 ulps off, z exact; the arc parameters are not stored, so
+  curved lengths stay the survey engine's).
+- **DXF writer looks extension dictionaries up in linear time** - Each table
+  record that names no extension dictionary had its owner looked up by walking
+  every object of the document, so writing a DXF was quadratic in block records
+  times objects (a 32 MB DWG with 16 027 block records took 11.3 s to write).
+  The writer now gathers the dictionaries' owners once per write
+  (`CadDocument::owned_dictionaries`); `extension_dictionary_handle` is
+  unchanged.
+- **Extended dimensions keep AcDbDimension base groups** - The
+  ARC_DIMENSION and LARGE_RADIAL_DIMENSION reader had no arms for the
+  AcDbDimension insertion point (12), horizontal direction (51) and
+  flip-arrow (74/75) groups, so a DXF read dropped them — including on
+  files the library itself writes.
+- **IMAGE clip mode in DXF** - The DXF writer never emitted group 290,
+  so an image clipped to the inside of its boundary reverted to clipping
+  the outside on every save. `290` (0 = outside, 1 = inside) is now
+  written after the clip boundary vertices for R2010 (AC1024) and later,
+  matching the version gate on the DWG stream's clip-inverted bit.
+- **MULTILEADER text attachment point** - The field (DXF group 179 on the
+  entity, group 171 in the context data) holds the MTEXT attachment point,
+  values 1 to 9. It was modeled as left/center/right only, so a legitimate
+  value such as 5 (middle center, which AutoCAD writes) read with an
+  `unknown-leader-enum` warning and round-tripped as 2.
+  `TextAttachmentPointType` now covers `TopLeft` to `BottomRight`; the former
+  `Left`/`Center`/`Right` variants are `TopLeft`/`TopCenter`/`TopRight`.
+
+- **DXF-format proxy entities** - An `ACAD_PROXY_ENTITY` whose original
+  data format is DXF (`70 1`) carries the entity's own DXF groups after
+  the header. The reader kept only binary data and let those groups' own
+  `70`/`90` overwrite the header; the writer then emitted `70 0` with
+  binary `93`/`161`/`310` data, so a DXF round trip lost the data. The
+  groups are now kept verbatim (`ProxyEntityData::dxf_data`) and written
+  back as they are, as `ACAD_PROXY_OBJECT` already does.
+
+- **AutoCAD 2010 view-rep standard** - `ACDBVIEWREPSTANDARD` stores five
+  values before R2013 and six from R2013; the DWG reader and writer now
+  use the count the drawing's version stores.
+
+- **Section size limit as a read option** -
+  `DwgReadOptions::max_section_bytes` (`with_max_section_bytes`) replaces
+  the fixed 1 GiB bound on one decompressed section. Large drawings can
+  exceed it: a 424 MB AC1032 file with 10,000 proxy entities has an
+  `AcDb:AcDbObjects` section of about 1.25 GB and read as an empty
+  document (diagnostic `objects-extract-failed`). The default stays
+  1 GiB; `max_decompressed_bytes` still caps the whole read.
+
+- **3DSOLID wire transform scale** - The scale in a wire's transform is
+  one BD (uniform scale), not a 3BD. Wireframes whose wires carry a
+  transform now decode in step with the stream, where reading the scale
+  as three values pushed every later field out of place. `Wire::scale`
+  keeps its three components, all equal when read from a DWG.
+
+- **Civil 3D station equations, design speeds and sites** -
+  `ArchEntityData::alignment_station_equations` and
+  `alignment_design_speeds` read an alignment's equations (raw station,
+  back, ahead, increasing) and speeds; `display_station` gives the
+  station Civil 3D shows past the equations. `ArchObject::topology` reads
+  the graph a site container or alignment companion keeps (edges through
+  nodes with the faces on both sides); `Topology::face_polylines` gives a
+  parcel's boundary.
+
+- **Civil 3D offset and connected alignments** - Offset alignments draw
+  their spirals (the parent spiral moved sideways over the part it
+  follows) and their widening transitions (curve – line – curve, curve –
+  reverse curve, curve – curve – reverse curve); connected alignments draw
+  their three-centered arcs.
+
+- **Civil 3D profiles** - Layout profiles read every entity Civil 3D
+  writes: symmetric parabolas by length or K, circular curves by length,
+  radius or through a point, asymmetric parabolas, parabolas through three
+  points, between two points with K, radius or a grade, parabolas hanging
+  from the tangent before, tangents leaving a curve towards a point, and
+  free tangents between two curves. `ProfilePiece` gains `Circular` and
+  `AsymmetricParabola`.
+
+- **Civil 3D alignment elements** - Alignments read more of the element
+  records Civil 3D 2018 and later write: the first spiral of a group kept
+  as separate elements, headers with any parameter-lock byte, compound and
+  placed spirals, free spirals and spiral-spiral groups between lines,
+  spiral-curve groups ending at a point, spiral-line and line-spiral
+  groups, spiral-spiral and spiral-line-spiral groups between two curves,
+  reverse curves with spirals through one or two points, long
+  spiral-curve-spiral-curve-spiral groups from their TS, fillets through a
+  point, curves ending at a point or along a direction, lines to or from a
+  point, and open curves by their centre. Groups between curves solve
+  where they leave the first curve. `FreeSpiralLineSpiral` is now
+  `FreeSpiralSpiralCurves { ratio }`; `Circle` carries `closed` and
+  `clockwise`.
+
+- **Civil 3D pipe networks** - `ArchEntityData::pipe_ends` reads a pipe's
+  start and end, `structure_position` a structure's insertion point, and
+  `ArchObject::network_part_fields` a part definition's number fields
+  (inner diameter, wall thickness, structure diameter, ...) with their
+  units, in drawings from Civil 3D 2013 and 2018 on.
+
+- **Civil 3D alignments** - Masking regions read with any number of
+  regions (the list opens with three `BL 2` before its count). Free lines
+  between two fixed arcs are solved tangent to both, ending the first arc
+  and starting the second where the line meets them; composite solutions
+  keep their element joins, so each piece takes its own style component.
+
+- **Civil 3D spirals and curves** - Spiral records carry their shape:
+  `SpiralShape` (clothoid, Bloss, sinusoidal, biquadratic, cubic parabola,
+  Japanese cubic, sine half-wave) on `SpiralIn` / `SpiralOut`, each drawn
+  with its own geometry. Alignments read whole circles (by centre and
+  radius, or centre and start point) and arcs from a stored point onto the
+  next line.
+
+- **Civil 3D 2013 drawings** - Style display components, assembly
+  attachments and alignment elements read in drawings Civil 3D 2013 wrote:
+  their component and attachment tags carry 70 where later releases carry
+  80, some alignments open each element with `BS 0`, and subassemblies and
+  assemblies keep one null handle fewer before the assembly and baseline
+  style. Alignments solve arcs of a given radius fitted between a line and
+  a fixed arc, arcs that leave a line and end at a stored point, lines
+  through two stored points, and elements stored as a chain of points.
+  Curves are walked with the exact chord of each step, so small radii no
+  longer drift off their end point. `corridor_baselines` returns a
+  corridor's feature line groups per baseline, and
+  `corridor_feature_line_groups` now covers every baseline instead of the
+  first.
+
+- **Civil 3D labels** - `label_stations` keeps a label at station 0, which
+  the record stores in two bits, and negative stations before it, so a
+  data band labels the alignment start and stations before it. Text
+  components written without the component marker read their x/y offsets
+  and gap too.
+
+- **Civil 3D styles** - `ArchObject::display_components` reads a Civil 3D
+  style's display components (visibility, color, layer, linetype,
+  lineweight, linetype scale) in the order the style class defines them,
+  and `surface_contour_intervals` a surface style's minor and major contour
+  intervals. `TinSurface::boundary` and `TinSurface::contours` draw a
+  surface's outline and contours, `alignment_pieces` gives an alignment's
+  lines, curves and spirals, and `profile_pieces` a profile's tangents and
+  vertical curves, so each can take its own style component.
+  `alignment_masked_ranges` gives the station ranges an alignment hides,
+  `profile_view_axes` a profile view style's axis intervals, tick sizes and
+  text heights, `marker` a marker style's point shape and size,
+  `label_tick` / `label_line` a label's tick block and leader line,
+  `band_height` a data band's height, `code_set` / `code_set_defaults` a code
+  set's styles, and `corridor_feature_line_groups` a corridor's feature lines
+  grouped by region. `LabelText` gains the text component's attachment,
+  rotation, x/y offsets, gap and anchor point; station formats add the
+  `9+99.99` and whole-station options. Alignment geometry points keep every
+  join inside compound pieces and are named BP, EP, PI, PCC, PRC and SPI.
+
+- **Civil 3D classes** - `classes::civil` names the `AECC_*` classes:
+  `kind_of` / `ArchEntityData::civil_kind` give alignments, profiles, profile
+  views, TIN surfaces, corridors, assemblies, subassemblies, parcels, sample
+  line groups and labels; `object_kind_of` / `ArchObject::civil_kind` sort the
+  dictionary objects into styles, label styles, display representations,
+  settings and profile elements. `ArchEntityData::tin_surface` reads a TIN
+  surface's stored triangulation (points, triangles, neighbors, hidden flags),
+  which the drawing's proxy graphics reduce to a bounding box.
+  `alignment_elements` / `alignment_polylines` read an alignment's design
+  elements and solve its centerline exactly: fixed, floating and free lines
+  and arcs, spirals, free and floating spiral-curve(-spiral) groups, free
+  spirals, free spiral-line-spirals, spiral-spiral-curves ending at their
+  stored point, and reverse spiral-curve-spiral pairs. An element this crate
+  cannot decode ends the polyline instead of being guessed.
+  `profile_polylines` reads a profile's station/elevation tangents and joins
+  them with their vertical curves, `profile_view_frame` a profile view's
+  placement, ranges and vertical scale, and `corridor_feature_lines` a
+  corridor's baseline and feature lines with their stations.
+  `alignment_start_station` and `alignment_geometry_points` (POB, TS, SC, PC,
+  ...) give stations along the solved centerline. `profile_pvis` lists
+  a design profile's PVIs and vertical curve lengths, `label_stations` the
+  stations a label group places labels at, `label_anchor` a single label's
+  position, and `sample_lines` the stations and swath of a sample line group.
+  `ArchObject::label_text` reads a label text component (its format with
+  static text, property fields and their precision/station/percent options,
+  text height and offset; `parse_format` and `LabelPart::format_value`
+  render it), `ArchObject::inline_strings` the formats a style stores, and
+  `sample_line_name_template` a sample line group's naming template.
+  `subassembly_shape` reads the points and links a subassembly last
+  generated, `assembly_layout` an assembly's baseline point and which parent
+  point each subassembly hangs from, and `subassembly_assembly` the assembly
+  a subassembly belongs to.
+  `classes::map3d` names the Map 3D display-management objects. The records
+  stay in their containers and keep their native bodies on save.
+
+- **Rotation of annotative block and text representations in DXF** - Group 50
+  of a block or text object context is in degrees, but it was read and written
+  as is while the rotation in memory is in radians, as DWG stores it and as
+  `Insert::rotation` and the attribute representation hold it. A symbol rotated
+  30 degrees came back as 30 radians. A representation that an earlier version
+  wrote after editing holds radians in group 50 and now reads as degrees.
+- **Custom drawing property fields** - `%<\AcVar CustomDP.<Name>>%`, the code
+  AutoCAD writes for a custom drawing property, resolves to the property's
+  stored text verbatim (name matched case-insensitively). It used to fall
+  through to the system-variable lookup, which reformatted a value such as
+  `12,5` as the point `12.000000, 5.000000, 0.000000`. An empty value shows
+  `----`; a missing property stays unresolved.
+- **Classes of added entities** - Saving as DWG now declares the class of
+  every class-registered entity that the source file's class table lacks
+  (MULTILEADER, WIPEOUT, ACAD_TABLE, IMAGE, ARC_DIMENSION, ...), as it already
+  did for objects. Such an entity drawn into a file that never held one made
+  AutoCAD refuse to open the drawing.
+- **Attributed MINSERT arrays in DWG 2004+** - The INSERT/MINSERT reader now
+  consumes the owned-object count that follows the attributes flag from R2004
+  on. A MINSERT with attributes previously read its column count, row count
+  and spacings one field early (for example 2 x 3 at 15/10 came back as
+  1 x 2 at 1.0/~0), and saving the drawing kept the wrong array.
+
+### 0.6.8
+
+- **Symbol names (issue #237)** - Names are compared as AutoCAD compares
+  them: each letter upper-cases to one letter, and a non-ASCII letter never
+  folds into an ASCII one. `Yazı` and `YAZI`, or `Straße` and `STRASSE`, stay
+  distinct table entries.
+- **SPLINE from DWG to DXF (issue #234)** - A DWG to DXF save keeps the
+  SPLINE closed flag and clamps periodic NURBS control points to valid
+  parameters.
+- **Current styles in DWG writes (issue #227)** - A DWG save keeps the
+  current text and dimension styles (`$TEXTSTYLE`, `$DIMSTYLE`) by resolving
+  their names to table handles.
+- **Dimension names (issue #215)** - The dimension text style and linetype
+  names are written and resolved from their names rather than dropped.
+- **BLOCKPROPERTIESTABLE (issue #183)** - Group 93 is read as a value
+  followed by three flags, not as a flag count.
+- **VBA_PROJECT (issue #184)** - The section's BL is treated as its size, so
+  files that previously failed the strict read load.
+- **Header variables (issues #196, #211, and #222)** - The DWG reader keeps
+  `ACADMAINTVER`, `DIMTXTDIRECTION`, `DIMALTMZF`/`DIMALTMZS`,
+  `DIMMZF`/`DIMMZS`, `CSHADOW`, and the UCS and paper-space UCS orthographic
+  origins. `UNITMODE` and `DIMUNIT` round-trip, the R13 `DIMFIT` stays apart
+  from `DIMATFIT`, and the DXF reader also keeps `$PELLIPSE` and
+  `$PUCSBASE`.
+- **UNITMODE (issue #220)** - `header.unit_mode` is the single source for
+  `$UNITMODE`, so a DXF write no longer uses a second value.
+- **Dimension header names (issue #217)** - `DIMTXSTY`, `DIMLTYPE`,
+  `DIMLTEX1`, and `DIMLTEX2` are kept from both the DWG and DXF headers,
+  defaulting to `Standard` and `ByBlock`.
+- **Code pages and CIF escapes (issues #191, #209, #213, and #216)** - A
+  pre-R2007 CIF escape is decoded only when the code page cannot hold the
+  character, and a stand-in code page row does not gate it. In R2007+ UTF-8
+  and UTF-16 text a CIF escape is content. Characters are escaped only when
+  the code page encodes them onto a different one, and Shift_JIS yen is
+  written as a bare backslash.
+- **MTEXT escapes (issue #212)** - `\U+XXXX` takes exactly four hex digits,
+  so `20\U+00B0C` is `20`, U+00B0, then `C`.
+- **Image definition reactors (issue #204)** - `IMAGEDEF` and
+  `RASTERVARIABLES` write their owner dictionary and reactor handles, so
+  AutoCAD's External References palette no longer lists images as
+  unreferenced after a DXF round trip.
+- **Unknown DWG code pages (issue #202)** - An unknown code page index still
+  falls back to ANSI_1252, but the read now reports a warning naming it.
+- **Same-version saves (issue #199)** - A DWG save keeps an object whose
+  class is not registered instead of dropping it.
+- **MTEXT columns (issue #198)** - For R2007 to R2013 the column layout is
+  written as ACAD extended data instead of group 50, so the rotation no
+  longer reads back as a column height. Older versions write no columns, and
+  the reader restores `column_data`.
+- **Legacy TABLE cells (issue #193)** - Below R2007 an empty text cell keeps
+  an empty string, the text follows the value handle that is written, and
+  R2000 colors use the full color record.
+- **Binary DXF integers (issue #190)** - An integer that does not fit its
+  group's width is an error instead of being silently truncated.
+- **Clockwise HATCH arcs (issue #159)** - A clockwise arc edge is stored with
+  complementary angles in DXF, so a round trip keeps its direction.
+- **DWG header current names (issue #186)** - The current text style,
+  linetype, and dimension style resolve to names from their handles.
+- **FreeBSD aarch64** - `sysctlbyname`'s name parameter uses `c_char`, and CI
+  checks both FreeBSD targets.
+- **MTEXT paragraph end properties** - `MTextParagraph::end_properties` holds
+  the span properties in effect where a paragraph ends: at its break (`\P`,
+  `\N`, `^J`, a raw line feed, `\p;`) or at the end of the text. An empty
+  paragraph has no spans, so this is the only record of the height, font and
+  colour its line is set in; groups closed before the break do not apply to
+  it (issue #229). Plain-text parsing records the `%%u`/`%%o` state at its
+  breaks. Breaking: struct literals of `MTextParagraph` need
+  `end_properties: SpanProperties::default()` or `..Default::default()`.
+  Serde input without the field reads as the default (issue #231).
+- **DWG allocation budget** - `DwgReadOptions::max_decompressed_bytes` caps the
+  total decompressed bytes one read allocates across sections and system pages,
+  so a small crafted file fails with a `DxfError` instead of exhausting memory.
+  Buffers sized from file data are now reserved fallibly, turning an allocation
+  failure into a `DxfError` rather than a process abort (issue #226).
+- **Annotative context data** - AutoCAD does not store the R2010
+  file-to-extension-dictionary bit on object-context leaves. 0.6.7 read that
+  bit and rejected drawings whose first failure was an aligned-dimension,
+  text, MTEXT, leader, or hatch context record (issue #177). MLeader records
+  that follow the ODA layout still use the extra bit.
+- **Elliptic hatch edges** - DXF groups 50 and 51 are circular angles. The
+  model and DWG keep the ellipse parameter, and a DXF round trip converts
+  between the two, including hatch context boundaries. The parameter stays in
+  the same revolution as the angle, so 300° and 424° come back unchanged
+  (issue #178).
+- **Arch records in DXF** - A non-R12 save no longer refuses the whole file
+  because an AEC object has no DXF body. Those objects are omitted, along
+  with dictionary entries and XDATA handles that point at them. An Arch entity with cached
+  proxy graphics is written as `ACAD_PROXY_ENTITY`. An entity with neither a
+  DXF body nor proxy graphics is omitted. `DxfWriter::omitted_architecture_records`
+  lists what was left out. An R12 save still fails, because R12 has no proxy
+  entity (issue #179).
+
+### 0.6.7
+
+- **ACAD Arch** - Reads and preserves AEC, structural, and building-systems
+  classes. A same-version DWG save writes the original class record with the
+  entity's current common properties. `wall`, `door`, and `window` build an
+  AC1032 drawing from parameters, on the sample ACAD layers unless another
+  layer is named. `decode` reads any Arch class into strings, handles,
+  placement, and proxy profiles. Supported edits update native parameters and
+  cached graphics together and return `ArchEditError` when the layout cannot
+  change. See the [Arch API](src/classes/arch/API.md).
+- **DIMASSOC point references without objects** - A point reference that
+  snaps to no object, such as the `_End` last point AutoCAD chains after a
+  perpendicular snap, carries no main sub-entity. DWG and DXF read and write
+  it without subent type, GS marker, and xref paths. Those drawings previously
+  failed the strict read.
+- **Modeler tails** - The silhouette count stays in the wireframe block,
+  including zero, as in ODA DWG section 20.4.41. A missing count is not
+  treated as a material tail. An R2007 solid-history region accepts a profile
+  stored as a body. AcDs wireframe stubs write the silhouette count even when
+  the isoline cache is absent (issue #170).
+- **Associative arcs** - An edge arc carries three points and four scalars,
+  except a terminal AC1024 arc, which AutoCAD writes with three (radius, start
+  and end angle) and whose main stream ends exactly after the third. That
+  record is decoded with three scalars and written back as it was read. Any
+  other shorter record (AC1027 and later, a nested arc, bits left after the
+  third scalar, or fewer than three scalars) is not accepted as a decoded arc.
+- **Block Properties Tables** - Numeric rows and ordered DXF fields
+  round-trip. Each column stores two parameter handles, in DXF field order.
+  Unsupported value types are rejected instead of dropping the table.
+- **Constraint groups** - Pre-R2013 groups serialize inline, without a root
+  entry or class registry. Geometric dependency subentities keep their class
+  fields. Polylines whose vertices are all unnumbered take ids from their
+  constraint edges on read, and DXF writes vertex ids only for R2010 and
+  later. An unknown object that has only DXF groups fails the DWG write.
+- **Objects added after a DWG read** - The writer appends the default class
+  for an object whose class the source never used, including dynamic-block
+  representation data, so a switched visibility state survives a save.
+- **Serde reference and provenance retention** - With the `serde` feature,
+  `EntityCommon` includes `layer_handle`, `linetype_handle`,
+  `color_book_handle`, `face_visual_style_handle`, `edge_visual_style_handle`,
+  `material_flags`, `material_handle`, `shadow_flags`, `plotstyle_flags`,
+  `plotstyle_handle`, and `entity_mode`. `Spline.dwg_scenario` (including an
+  embedded Helix spline) and `AssociativeObject.source_version` are included.
+  Field-named input without these fields still deserializes: optional values
+  default to `None` and flags to zero. Supplied values are retained without
+  normalization. `preserve_storage_data_from` respects edits to these fields,
+  including explicit `None` and zero. Raw DWG records, graphic bytes, and
+  private document storage stay outside ordinary Serde.
+- **Upright complex linetype elements (issue #108)** - `LineTypeComplexData`
+  gains `upright` (`U=`, element flag 0x08) beside `absolute_rotation`. It is
+  read from DXF and DWG, written to DWG and DXF R2013+, and becomes relative
+  rotation in older DXF.
+- **Angular dimension measurements** - Constructors and transforms store an
+  angular dimension's file measurement in radians. `Dimension::stored_measurement`
+  returns that value. `Dimension::measurement` still returns degrees for
+  angular types. The DXF writer sets bit 32 of group 70 when a dimension
+  references its own block.
+- **DXF angles (issues #132 and #174)** - Angle groups are written as the
+  degree value that reads back to the stored radians. Elliptic hatch boundary
+  angles follow the same degree-on-disk, radian-in-memory rule as circular
+  edges.
+- **Leaders (issue #176)** - R2000+ DWG does not store the hook flag, so a
+  derived hook is what a read reports. A missing DXF group 74 means
+  same-direction.
+- **Entity visibility (issue #175)** - Only bit 0 of the DWG invisibility
+  field hides an entity.
+- **R2010 object-context dictionary** - The writer emits the bit the reader
+  already consumed, so annotative context round-trips stay aligned.
+- **Dimension arrow blocks** - `DIMBLK`, `DIMBLK1`, `DIMBLK2`, `DIMLDRBLK`,
+  `DIMARCSYM`, and `DIMFXLON` are kept through DXF and DWG. An arrow handle
+  that names no block is written as the default arrow.
+- **Header extents** - A DWG save keeps `EXTMIN` and `EXTMAX` when the
+  document already has them. Extents are computed only when they are still
+  the empty defaults.
+- **OLE frames** - The DWG reader fills the source application from the
+  storage's CompObj stream. Static-metafile CONTENTS that begin with a header
+  copy are read. Damaged DXF group 310 chunks are skipped instead of
+  panicking.
+- **INSERT** - The attribute `SEQEND` keeps its handle on DXF writes.
+  `explode_from_document` refuses `MINSERT`. Callers that expand an array
+  cell by cell can use the block's base-relative entities.
+- **Multileader leader linetype** - A ByBlock leader linetype stays ByBlock,
+  including when the linetype is missing.
+- **Layouts** - The DXF layout dictionary is resolved from named membership.
+  An ownerless `ACAD_LAYOUT` member is accepted and its owner is completed,
+  including pre-R2000 drawings. Implicit paper space applies only to the
+  active layout (issue #123). Attributes of a paper-space INSERT keep their
+  owner (issue #119).
+- **R11 and R12** - Shared `*D` dimension block names no longer collapse every
+  dimension picture onto one block. R12 writes keep `AcadAnnotative` when
+  extended data references it. `PELLIPSE` is preserved.
+- **Wipeout and alignment grips** - A polygonal wipeout clip ring is closed on
+  DXF write. Alignment grip orientation is read and written as group codes
+  140/141/142.
+- **ACIS** - Offset spline surfaces (`offsur`) read and write. SAT record
+  sequence numbers are read in every version.
+- **Fields and MTEXT** - Object fields can measure polylines and ellipses. A
+  trailing `%%` in MTEXT is kept.
+- **3D import** - STL, OBJ, COLLADA, glTF, and FBX share one mesh assembler.
+  glTF and COLLADA instances use their node graphs. FBX applies local
+  transforms together with parent models.
+- **DWG writes** - Entity mode is looked up once per owner. Class-table and
+  dictionary-index walks follow handle order, so two reads of one drawing
+  write the same bytes. Layer viewport overrides use the registered extension
+  dictionary. Table and multileader styles are written only for the versions
+  that introduced them.
+
+#### Breaking API changes
+
+- `LineTypeComplexData` gains `upright`. Struct literals need `upright: false`
+  or `..Default::default()`. Serde input without the field reads as `false`.
+- The Serde structs above gain fields. Field-named input without them still
+  deserializes. Positional formats need a separate compatibility strategy.
+- `CadDocument::rename_layer`, `Table::add`, `Table::rename`, plot-style
+  `from_bytes` and `to_bytes`, sheet-set `parse_xml`, `from_xml`,
+  `from_bytes`, `read`, and `write`, and
+  `CadDocument::dynamic_block_properties` return `DxfError` instead of
+  `String`.
+
+### 0.6.6
+
+- **Optional DWG parallelism (issue #156)** - Adds a default-enabled `parallel`
+  Cargo feature for native DWG reading and writing. Disabling default features
+  omits acadrust's Rayon dependency and runs its work on the calling thread.
+  Applications already using `default-features = false` must explicitly enable
+  `parallel` to retain native parallelism; WebAssembly remains sequential.
+  Documents how to reuse an application-owned Rayon pool to limit concurrency.
+- **Constraint-group interoperability (issue #135)** - Corrects R2010 circle
+  and arc layouts and native inline DWG/DXF output. Sparse node IDs no longer
+  act as array counts. Unsupported groups retain bounded DWG records with
+  diagnostics, and DXF export rejects undecoded groups instead of dropping them.
+  Adds source-only Rust regressions and an AutoCAD validation harness.
+- **DWG mesh face budget (issue #141)** - MESH faces are no longer capped at a
+  fixed 250,000 faces and 1,000,000 indices. The cap scales with installed and
+  available memory (never below those historical limits) and can be replaced
+  with `DwgReadOptions::with_mesh_limits` or the `max_mesh_faces` and
+  `max_mesh_face_indices` fields, or removed with
+  `DwgReadOptions::with_unlimited_mesh`. A mesh that still exceeds the
+  budget is kept up to the cap and reported.
+- **DWG allocation safety (issues #149 and #151)** - Validates AC18 and AC21
+  page-map, section-map, page, and section sizes before allocating or
+  decompressing. Small AC18 section padding is kept and reported. Declarations
+  above twice the parsed page capacity are rejected.
+- **Decode failures stay errors** - An unrecognized modeler payload or a panic
+  inside a record becomes a diagnostic or a parse error. Failsafe keeps a
+  non-entity whose framing and common data are intact.
+- **R2004 surfaces and R2007 solid history (issue #159)** - R2004 surfaces keep
+  the second modeler body while the extra-body flag is set. R2007 history
+  regions accept a bare SAB with no bit length. Plane-surface actions from
+  that era end after the parameter body.
+- **Legacy polyline vertex order (issue #160)** - R13 through R2000 polyline
+  vertices follow the next-entity chain.
+- **BLOCK marker XDATA (issue #154)** - Structural BLOCK markers keep their
+  common entity data and XDATA through DXF and DXF–DWG–DXF conversions.
+- **Unknown DWG entities (issue #145)** - DWG-only unknown entities are written
+  as `ACAD_PROXY_ENTITY` records, including proxy graphics, opaque class
+  payloads, and references. A payload that cannot be represented returns an
+  error.
+- **Empty constraint groups (issue #146)** - An R2013+ `ASSOC2DCONSTRAINTGROUP`
+  with no nodes still writes the root, class table, and registry. Pre-R2013
+  output keeps the short form.
+- **R2007 color names (issue #152)** - Optional color and book names are read
+  from the text stream, so later main-stream fields stay aligned.
+- **Frame-only MTEXT (issue #142)** - R2018 frame-only MTEXT writes its
+  annotative and column fields without a fill payload.
+- **Paper-space block names (issue #143)** - Layout block names stay unique,
+  and the active paper block follows its header handle.
+- **Alignment grips (issue #144)** - Alignment grip orientations are three
+  doubles at group codes 140/141/142. Older acadrust output still reads.
+- **Table merged ranges** - Canonicalizing, applying, and writing merged ranges
+  is bounded by the table size.
+- **Silhouette wireframes** - Silhouette counts are read and written whether or
+  not isolines are present.
+- **Truncated DWG records** - Truncated AC1014 header trailers are accepted,
+  and truncated associative dependencies are preserved.
+- **Explode, mirror, and rotate** - Explode follows more AutoCAD results for
+  leaders, dimensions, tables, wipeouts, MLINE caps, MLEADER breaks, hatches,
+  and modeler boundaries. Mirror is split into focused operations. Entity
+  tools include `ROTATE` and `ROTATE3D`.
+- **AC1009 R11/R12** - Documents Release 11 and Release 12 as the shared AC1009
+  DWG format and expands native fixture coverage. See
+  [R11/R12 support status](src/docs/ac1009_support.md).
+- **Provenance (issue #153)** - Records ACadSharp attribution and the DWG
+  specification sources in [third-party notices](THIRD_PARTY_NOTICES.md).
+- **Benchmarks (issue #148)** - Adds a fixture-free mixed-content AC1032 DWG
+  benchmark.
+
+### 0.6.5
+
+- **Genuine DXF R12 output** - `DxfWriter::with_version(DxfVersion::AC1009)`
+  writes a real R12 file: no handles, CLASSES or OBJECTS, R12 table records,
+  and R12 entities only. LWPOLYLINE becomes a 2D POLYLINE with its bulges,
+  SPLINE/ELLIPSE/HELIX become polylines, HATCH becomes an anonymous `*X` block
+  with clipped pattern lines or SOLID strips, MTEXT becomes TEXT lines, and
+  names are mapped to valid R12 symbols. Documents that merely carry `AC1009`
+  keep being written as R13 by default.
+- **Explode fidelity** - SPLINE now explodes along the evaluated NURBS curve
+  (rational and non-uniform knots) instead of the control polygon; MTEXT
+  explodes to one TEXT per line with formatting codes removed, aligned by its
+  attachment point. INSERT restores block definitions and rotated array
+  positions, and resolves inherited ByBlock transparency and linetype.
+- **Audit and recovery** - Adds document audit and repair APIs and DXF/DWG
+  recovery results. Preserves bounded auxiliary DWG records after decode
+  failures and keeps orphaned geometry out of model space.
+- **Plot styles and dynamic blocks** - Adds CTB/STB plot-style table codecs,
+  dynamic-block defaults and saved instance properties, editable classes, and
+  corrected dynamic-block references and visibility serialization.
+- **AC1009 fidelity** - Preserves legacy header settings, table and entity
+  identities, font resolution, encodings, and native mesh data, with regression
+  coverage from CAD-created R12 drawings.
+- **ACIS modeler data** - Preserves binary face and edge colors, adds
+  `SatDocument::split_bodies`, and fixes wireframe data, spline pcurves,
+  optional BODY history handles, and boolean solid-history trees.
+- **Metadata and geometry** - Preserves drawing summary properties,
+  block-record XDATA, spline parameterization and creation flags, dimension,
+  polyline, and MTEXT data, decimal tab alignment, hatch gradients, and color
+  book names. Corrects TEXT/SHAPE angle units and binary numeric/string output.
+- **Viewports and document references** - Preserves viewport on/off, grid, and
+  shading settings, layout owners and back-references, copied block object
+  graphs, table handles, and APPID identities.
+- **DWG decoding and interoperability** - Supports R2010 inline constraint
+  groups, associative geometry dependencies, large sections, and large DGN
+  stroke patterns. Reports malformed header errors and corrects dimension
+  flag mapping, class declarations, and complex linetype mode bits.
+- **Colors, performance, and testing** - Corrects reference ACI palette
+  intensities, exposes the DWG EED decoder, and reduces DXF string allocations.
+  Adds portable regression fixtures and explicitly ignores tests that require
+  unavailable external DWG/SAT files.
+
+### 0.6.4
+
+- **AC1009 import parity** - Incorporates Ottosson's explicit legacy code-page
+  override and AutoCAD-compatible plot defaults for synthesized layouts.
+- **DXF header fidelity (issue #127)** - Writes and round-trips angle base,
+  angle direction, elevation, thickness, fillet, and chamfer settings.
+- **DWG linetype fidelity (issue #128)** - Plain dashed elements with native
+  zero scales no longer become complex shape elements.
+- **ACIS/DWG decoding (issue #129)** - Corrects generation-specific silhouette
+  viewport widths and inline surface parsing. The supplied six-file corpus now
+  reads strictly, retaining all reported 3DSOLID and SURFACE entities.
+- **Table conversion (issue #130)** - Preserves merged cells, table row
+  suppression, and table metadata through DWG/DXF conversions.
+- **Legacy encodings (issue #131)** - Adds exact OEM, Mac Roman, and Johab
+  decoding/encoding for legacy DXF and DWG text.
+- **DWG data preservation (issue #132)** - Preserves named colors, table-record
+  XDATA, nested INSERT attribute colors, and reports unsupported custom records
+  instead of silently dropping them.
+- **BricsCAD compatibility** - Fixes legacy binary DXF output promotion and
+  DIMJOGANG degree/range handling. BricsCAD V20 still drops modern DWG
+  TABLESTYLE suppression when reopening its own files.
+
+### 0.6.3
+
+- **DXF color interoperability** - Layers now emit the nearest ACI fallback
+  alongside their exact true color.
+- **DWG transparency interoperability** - Explicit transparency uses the
+  standard `kByAlpha` method byte while legacy method-3 values remain readable.
+
+### 0.6.2
+
+- **AC1009/R12 DWG support** - Added native pre-R13 DWG read/write support,
+  including fixed-layout headers, symbol tables, entity records, CRC checks,
+  XDATA, and native entity codecs. Complete R12 fidelity remains in progress;
+  see [AC1009 support status](src/docs/ac1009_support.md).
+
+### 0.6.1
+
+- **Fields and tables** - Added sheet-set, count, object-property, and table
+  formula support, including numeric cell rendering and refresh-safe table
+  formatting.
+- **DWG/DXF fidelity** - Improved associative data, ACIS/SAB, summary info,
+  table styles, legacy text, viewport metadata, spatial filters, and retained
+  TrueType font flags and object references.
+- **Round-trip reliability** - Preserved opaque records and extension data,
+  repaired empty associative values, table-cell overrides, and legacy border
+  visibility across conversions.
+
+### 0.6.0
+
+- **DXF color and class parsing** - Preserved unsigned `AcCmColor` values and
+  accepted padded class object numbers.
+- **DXF entity references** - Repaired AC1009 references, ATTRIB rotation and
+  oblique-angle units, omitted DIMSTYLE defaults, and constant-time entity
+  counting.
+- **DXF AutoCAD compatibility** - Fixed output rejected by AutoCAD, including
+  handle ownership, plot-view pointers, DATATABLE encodings, xref linetype
+  localization, legacy escape handling, and raw-all geometry exclusions.
+- **DXF metadata** - Preserved polyline vertex tangent angles, spline
+  construction flags, hatch origin and pattern placement, current transparency,
+  and standard parametric objects.
+- **Import and copy behavior** - Localized nested-copy symbols, normalized
+  named default layers and implicit Global materials, and exposed standard
+  extension-dictionary creation.
+- **DWG record fidelity** - Retained section object entities, source entity
+  records, source class tables, and raw objects. Untouched records can be
+  written verbatim, including records whose class table is renumbered.
+- **DWG class and reference handling** - Preserved legacy class mappings,
+  viewport layer overrides, duplicate layer records, ACAD_MLEADERSTYLE, and
+  entity layer handles. An unresolved layer reference is now distinguishable
+  from a real layer `0` reference (issue #113).
+- **DWG object and visitor output** - Added `DwgReader::read_visiting`, made
+  visitor commits deterministic, indexed owner-to-extension-dictionary lookup,
+  and preserved object ordering by handle.
+- **DWG modeler data** - Fixed external modeler blob extraction, 3DSOLID data,
+  explicit spline numeric SAB roles, native constraint graphs and groups,
+  standard spline constraint nodes, constrained ellipse fields, and native
+  surface and region fixtures.
+- **DWG header and string decoding** - Repaired lineweight and measurement
+  round-trips and UTF-16 template parsing. The bit reader now decodes raw
+  doubles without a heap allocation.
+- **DWG AutoCAD round-trips** - Fixed hard-pointer plot-view references and
+  multiple records that caused AutoCAD to reject or repair the output.
+- **Spline behavior** - Clamped generated knot degrees to the control-point
+  count. Splines now retain their DWG storage scenario so fit-point records
+  expose when `closed` or `periodic` was not stated (issue #114).
+- **MLINE behavior** - Preserved closed state and cap-suppression bits, and
+  normalized MLINE flags across legacy escape handling.
+- **MINSERT and colors** - Avoided oversized MINSERT reservations and color
+  index overflow.
+- **Block names** - De-duplicated DWG block names case-insensitively and
+  numbered anonymous blocks in live block-control order.
+- **Multiline attributes and MLEADER** - Repaired multiline attribute style
+  handle ordering and made MLEADER explode include the full leader path,
+  landing, and arrowhead.
+- **Dimensions and transparency** - Fixed dimension affine transforms and
+  quantized explicit transparency to match packed opacity. Unsupported current
+  transparency is rejected before mutation.
+- **Layer and hatch state** - Added layer descriptions and persisted the
+  default hatch origin in drawing variables.
+- **Materials and helixes** - Decoded procedural checker material maps and
+  clarified persisted helix radius semantics.
+- **Testing and tooling** - Added semantic document inventory, entity-atlas
+  generation, portable AutoCAD and native-surface fixtures, raw-record
+  regressions, and coverage for all repaired round-trip paths.
+
+### 0.5.5
+
+- **Cross-application compatibility atlas** — Added a 71-case entity atlas,
+  version-aware fixtures, isolated-case validation, and generated audit matrices
+  for AutoCAD and BricsCAD across AC1012 through AC1032.
+- **DWG compatibility** — Improved AC1021 Reed-Solomon handling, legacy viewport
+  records, class metadata, table styles, annotative context data, arc-aligned
+  text, and complete database-record output.
+- **ACIS and native surfaces** — Preserved solid-history edits, pcurves, NURBS
+  data, SAT/SAB tokens, multi-body datastores, and lofted, revolved, swept, and
+  extruded surface construction data across round trips.
+- **DXF fidelity** — Corrected binary group-code widths, legacy space aliases,
+  handle allocation, typed raw-record output, and audit failures in native
+  surface records.
+- **Stable editing and output** — Preserved opaque source data when editing
+  known records and ordered written objects by handle for deterministic output.
+
+### 0.5.4
+
+- **DXF handle integrity (issue #64)** — Symbol-table control handles are preserved on read, so tables written by files with non-default handles no longer collide with file-sourced records on round-trip (LAYER and BLOCK_RECORD previously shared handle #1).
+- **Root dictionary resolution (issue #64)** — The reader now resolves the NAMED OBJECTS DICTIONARY after reading the OBJECTS section. The writer emits the real root dictionary first, so consumers no longer audit away dictionaries, layouts, and materials as orphans.
+### 0.5.3
+
+- **DIMSTYLE text-style regression, part 2 (issue #64)** - The reader now re-points stale DIMSTYLE text-style handles at the file's same-named text style, so a ByBlock linetype handle can no longer leak into group 340.
+- **MLine::close** - The CLOSED flag is set regardless of vertex count (rebuild geometry guards degenerate cases), restoring the API contract.
+- **Table bounding box** - Unit test updated to the rotated-table-aware semantics: rows flow downward from the top-left insertion point.
+- **DWG handle-less table entries** - Entries added without handles (e.g. Layer::new + layers.add) are assigned fresh handles on DWG save on a cloned document, so they no longer disappear from re-opened drawings and the handle map stays consistent.
+### 0.5.2
+
+- **DIMSTYLE text-style regression (issue #64)** - Fixed a 0.5.1 regression where a DXF round-trip wrote a ByBlock linetype handle as the DIMSTYLE text style (group 340): when the input file replaced the default Standard text style at a colliding handle, the surviving default DIMSTYLE kept pointing at the stale numeric handle. Stale text-style references are now re-pointed at the file's same-named text style on read.
+- **Dimension fidelity** - Angular dimension quadrant measurements, radius/diameter point semantics, ordinate datum references, and dimension geometry/override consistency are preserved through round-trips.
+- **ACIS enhancements** - Exact spline geometry is written, parametric pcurves decode, cone history radius semantics are defined, and solid boundary geometry is corrected.
+- **Table entities** - Structural integrity is preserved and header suppression overrides are honored.
+- **MText / Tolerance** - MText columns are encoded safely and preserved in DXF; geometric tolerance orientation and style identity are preserved.
+- **Curves and surfaces** - Spline transformed geometry with tangents and tolerances, helix transform precision, world-space circle and arc bounds, circle thickness in bounds, and persistent center mark / centerline association metadata.
+- **Hatch / Wipeout / Sketch** - Hatch boundary flags are preserved, wipeout geometry and display data survive with frames visible by default, and freehand sketch settings round-trip.
+- **Layers and color books** - Layer color book identity survives DWG, DXF, and layer-state round-trips; layer rename references are preserved; the current layer state is restored on DWG save and child entity ownership is kept.
+- **Transparency** - The inheritance method is preserved with a serde-friendly enum shape.
+- **DWG saves** - AC1015 records are preserved, saved viewport cameras are restored, and earlier round-trip regressions are repaired.
+
+### 0.5.1
+
+- **Docs cleanup** - Removed the stale "IFCCAD foundation" feature bullet from the README (the feature never shipped in the published crate).
+
+### 0.5.0
+
+- **BricsCAD / AutoCAD 2026 compatibility** — Round-tripped DXF files now open without the recovery prompt: EED handles are decoded/encoded big-endian, `$PSTYLEMODE` is written as a boolean (290) so layer plot-style references validate, the ACAD RegApp record is emitted first, built-in materials use the minimal form, unrestorable associative-framework objects and empty map file names are dropped, dictionary-with-default records match BricsCAD's export, and `$CELWEIGHT` is sanitized to a valid lineweight.
+
+- **DXF read/write cycle stability** — Handle-less records (R12-era files) receive handles, colliding defaults are re-handled, `DictionaryWithDefault::default_handle` follows remapped objects, MLINESTYLE angles round-trip in degrees/radians symmetrically, and NOD entry ownership matches what the writer emits. Duplicate handles and dangling references that made CAD applications discard drawings are gone.
+
+- **DWG decoding fixes** — AC15 (R13–R2000) files whose AuxHeader sits behind the Handles section now read fully (AcDbObjects inferred from the Classes-to-Handles gap); code-page strings and MIF `\U+XXXX` escapes decode correctly, with unmappable characters written as MIF escapes.
+
+- **AC1032 writer fixes (issue #45)** — `$ACADMAINTVER` uses group code 90, manually added layers get real non-zero handles below `$HANDSEED`, and LAYER records carry the required 390 plot-style pointer.
+
+- **LWPOLYLINE down-save** — Plain 2D polylines are written as LWPOLYLINE for R2000+ output instead of the legacy POLYLINE/VERTEX/SEQEND form, matching what CAD applications expect (issue #63 follow-up).
+
+- **DXF hard-owner alignment (issue #63)** — `ACAD_FIELD` is written as a hard owner (360) so applications no longer erase it; remaining NOD entries match BricsCAD's own export.
+
+- **Community contributions** — Solid history graph management, exact ACIS spline topology, lump/shell chain traversal, block record base points, viewport shadow layer normalization, case-insensitive space records, entity extension-dictionary remapping, large mesh face stream preservation, and dimension definition point fixes.
+
+
+### 0.4.1
+
+- **MTEXT formatting** — Added a structured MTEXT format parser with richer control-code handling, including escaped semicolons, caret codes, legacy `%%u`/`%%o`/`%%nnn` text codes, line-spacing style, and relative-vs-absolute height scalars.
+
+- **Expanded entity coverage** — Added read/write and round-trip support for `HELIX`, `ACAD_TABLE` cell content, PDF/DWF/DGN underlay references and definitions, ACAD surface entities, SPATIAL_FILTER clip boundaries, complex linetype shapes/text, and additional surface/body/history fields.
+
+- **ACIS and 3D solid reliability** — Improved planar B-rep and NURBS spline-surface output, transformed ACIS body geometry correctly, linked R2013+ 3DSOLID/REGION/BODY geometry to AcDs SAB blobs, and fixed several AcDs record pairing/search/index layouts.
+
+- **DWG/DXF interoperability fixes** — Tightened DWG writer conformance for AutoCAD round-trips, R2018 MLEADER/MTEXT column handling, viewport and plot settings persistence, xref block preservation, ENC color/transparency decoding, spline scenario detection, dimension angles/group codes, TEXT thickness/generation flags, and POLYLINE routing by flags.
+
+- **Performance and security** — Removed quadratic AcDs SAB scans, made `SatDocument::record()` O(1), bounded SAB end-marker searches, and added a JSON recursion depth limit to prevent stack-overflow denial of service in glTF import.
+
+
+### 0.4.0
+
+- **Annotative styles** — `TextStyle`, `DimStyle`, and `TableStyle` now carry an `annotative` flag, persisted the standard way via `AcadAnnotative` XDATA/EED in both DXF and DWG.
+
+- **AcDbGeoData decode** — DWG reader now decodes the `AcDbGeoData` coordinate-system definition.
+
+- **CANNOSCALE header vars** — Read/write support for the `CANNOSCALE` and `CANNOSCALEVALUE` header variables in DXF.
+
+- **VPORT visual style** — Render mode / visual style is persisted through both DXF and DWG; duplicate and tiled `*Active` VPORT entries are preserved instead of being collapsed.
+
+- **Layout paper dimensions** — Paper size and plot rotation are exposed on `Layout`.
+
+- **DWG reader robustness** — Hatch boundary-handle counts capped with `safe_count`; raster-image / wipeout clip-boundary vertices retained; 3DFACE corners 2–4 always decode Z with BD-default; invalid page offsets from gap entries no longer computed.
+
+- **DXF reader fixes** — Improved 3D-point header parsing, null entity-handle allocation, BlockRecord initialization ordering, and configurable default encoding. Mirrored explode now produces correct arc/ellipse handedness and OCS centers.
+
+- **DWG roundtrip** — Roundtrip workflows across supported versions with newline sanitization and improved reader alignment handling.
+
+
+### 0.3.4
+
+- **DWG roundtrip expanded** — Roundtrip workflows now cover supported DWG versions end-to-end, with additional byte-level diagnostics and compatibility fixes in the writer pipeline.
+
+- **DXF output compatibility** — ASCII and Binary DXF roundtrip support tightened across multiple versions, including symbol name sanitization, corrected subclass marker emission, and newline-to-`\P` paragraph marker conversion in Binary DXF strings.
+
+- **ACIS downgrade support** — ACIS SAT/SAB handling now downgrades incompatible record layouts for older consumers, improving 3DSOLID interoperability.
+
+- **AC1021 encoding fix** — Corrected RS encoding behavior for AutoCAD 2007-class DWG files.
+
+
+### 0.3.2
+
+- **Entity explode** — `EntityType::explode()` decomposes complex entities (polylines, hatches, meshes, dimensions, etc.) into simpler primitives (lines, arcs, faces); `CadDocument::explode_entity()` allocates handles automatically
+
+- **Centralized transform/mirror/translate** — Transformation logic extracted from 38 entity files into `translate.rs`, `transform.rs`, and `mirror.rs` modules; all Entity trait implementations delegate to these centralized functions. Direct `EntityType` dispatch methods added (`entity.translate()`, `entity.apply_transform()`, `entity.mirror_x()`, etc.) alongside the existing trait-based API.
+
+- **DWG parser/writer fixes**
+
+### 0.3.0
+
+- **ACI color support** — Full 256-entry AutoCAD Color Index (ACI) to RGB lookup table, `Color::rgb()` resolves index colors, `Color::approximate_index()` finds nearest ACI match for true colors
+
+- **Hatch edge fix** — Corrected hatch edge reading/writing issues
+
+- **LwPolyline bulge fix** — Fixed bulge value handling in parser and writer
+
+- **Performance optimizations** — Zero-allocation number formatting with `itoa`/`ryu`, buffered I/O, reduced memory allocations throughout DXF read/write pipeline. Parsing/writing speed are dramatically increased.
+
+- **Table entry deduplication** — `add_or_replace` for table entries eliminates handle collisions during read
+
+#### Breaking API change
+
+- **`BlockRecord` entity storage** — `BlockRecord` now stores `entity_handles: Vec<Handle>` instead of owning entities directly. All entities live in flat storage inside `CadDocument` with O(1) handle-based lookup. If you accessed block entities directly, use `doc.get_entity(handle)` instead:
+  ```rust
+  // Before (0.2.x): iterating block entities directly
+  // for entity in &block_record.entities { ... }
+
+  // After (0.3.0): resolve handles through the document
+  for &handle in &block_record.entity_handles {
+      if let Some(entity) = doc.get_entity(handle) {
+          // use entity
+      }
+  }
+  ```
+  The `CadDocument` public API (`add_entity()`, `entities()`, `get_entity()`, `get_entity_mut()`) is unchanged.
+
+### 0.2.10
+
+- **Paper space & layout support** — `add_paper_space_entity()`, `add_entity_to_layout()`, `add_layout()` API for creating viewports in multiple paper space layouts
+- **Correct DXF paper space structure** — Active layout (`*Paper_Space`) entities in ENTITIES section with code 67; non-active layouts (`*Paper_Space0`, `*Paper_Space1`, …) entities inside BLOCK definitions
+- **AutoCAD AUDIT compatibility** — Fixed code 67 paper space flag, MLineStyle angle conversion (radians→degrees), AcDbPlotSettings flag, viewport owner handles
+- **DXF reader** — Proper handling of code 67 (paper space flag) in common entity parsing
+
+### 0.2.9
+
+- **ACIS 3DSOLID write support** — SAT text builder (R2000–R2007) and SAB binary (R2013+) with primitives: box, wedge, pyramid, cylinder, cone, sphere, torus
+- **`SatDocument` builder API** — `add_plane_surface`, `add_cone_surface`, `add_sphere_surface`, `add_torus_surface`, `add_straight_curve`, `add_ellipse_curve`
+- **208/208 DWG roundtrip integrity** — Zero field drift across 26 entity types × 8 versions
+
+### 0.2.8
+
+- **DWG binary read** — Full DWG reader for R13 through R2018
+- **DWG binary write** — Full DWG writer for R13 through R2018
+- **Handle resolution** — Automatic owner handle assignment after read
+
+### 0.2.7
+
+- **Optional serde support** — `Serialize`/`Deserialize` for all document types with `features = ["serde"]`
+- **JSON/YAML round-trip** — Full document serialization and deserialization
+
+### 0.2.6
+
+- **41 entity types** — Added MultiLeader, Table, MLine, Mesh, Underlay, Ole2Frame, Wipeout, Shape, and more
+- **Objects** — Dictionaries, Groups, Layouts, MLineStyle, MultiLeaderStyle, TableStyle, PlotSettings, Scale, Materials, VisualStyle, GeoData
+- **CLASSES section** — Full read/write support
+- **Extended data (XData)** — Full support for application-specific extended data
+- **Reactors & extension dictionaries** — Read/write for all entity and object types
+
+### 0.2.0–0.2.5
+
+- ASCII and Binary DXF read/write
+- Core entity types (Point, Line, Circle, Arc, Ellipse, Polyline, LwPolyline, Text, MText, Spline, Dimension, Hatch, Solid, Face3D, Insert, Viewport)
+- Table system (Layer, LineType, TextStyle, DimStyle, BlockRecord, AppId, View, VPort, UCS)
+- Encoding support (~40 code pages)
+- Failsafe reading mode
+- Unknown entity preservation
+
+---

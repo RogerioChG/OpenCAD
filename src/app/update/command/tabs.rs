@@ -28,7 +28,7 @@ impl OpenCADStudio {
                 continue;
             }
             if self.tabs[idx].dirty {
-                self.pending.pending_close = Some(crate::app::PendingClose::Tab(tab_id));
+                self.pending.pending_close = Some(crate::app::PendingClose::for_tab(tab_id));
                 tasks.push(self.open_unsaved_dialog_window());
                 break;
             }
@@ -53,6 +53,17 @@ impl OpenCADStudio {
         let closing_id = self.tabs[idx].id;
         let closing_was_active = idx == self.active_tab;
 
+        // A plugin dialog of the closing drawing's command (it stays up
+        // across tab switches) goes with it, unanswered.
+        if self
+            .plugins
+            .plugin_dialog_state
+            .as_ref()
+            .and_then(|state| state.tab_id)
+            == Some(closing_id)
+        {
+            self.discard_plugin_dialog();
+        }
         self.cancel_attr_editor();
         self.table_edit_ui.table_popup = None;
         if self.focus_dialog(crate::app::ModalKind::InsertAttributes) {
@@ -205,7 +216,7 @@ impl OpenCADStudio {
             self.close_active_modal();
         }
         if self.tabs.get(idx).is_some_and(|t| t.dirty) {
-            self.pending.pending_close = Some(crate::app::PendingClose::Tab(self.tabs[idx].id));
+            self.pending.pending_close = Some(crate::app::PendingClose::for_tab(self.tabs[idx].id));
             return self.open_unsaved_dialog_window();
         }
         self.close_tab_at(idx, test_return_id, false);

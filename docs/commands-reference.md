@@ -4,7 +4,7 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 
 | | Count |
 |---|---|
-| Registered commands (typed names, `-` command-line forms and internal sub-command tokens) | 701 |
+| Registered commands (typed names, `-` command-line forms and internal sub-command tokens) | 732 |
 | System variables | 203 |
 | Command aliases in the default `ocad.pgp` | 247 |
 
@@ -306,6 +306,84 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `UNGROUP` | `UG` | Disbands an object selection group into independent entities. |
 | `WIPEOUT` | `WO` | Creates a polygonal background mask object that conceals underlying objects with the current background color. *Tip:* Run WIPEOUT -> Frames -> Off before final plotting to hide boundary outlines while keeping objects concealed underneath. |
 | `XLINE` | `XL` | Creates an infinite construction line in both directions. *Tip:* Sub-options include H (Horizontal), V (Vertical), A (Angle), B (Bisect angle), and O (Offset distance). |
+
+### Electrical (31)
+
+| Command | Aliases | Description |
+|---|---|---|
+| `AEASSIGNIDS` | — | Gives every electrical object of the drawing a stable ID (a GUID in its XDATA) and renews IDs repeated by copies. Internal migration command for older drawings and recognized AutoCAD Electrical blocks; no ribbon button. |
+| `AEAUDIT` | — | Electrical Audit. Checks tags, contacts, terminals, wires and wire numbers (10 checks: `NO_TAG`, `DUP_TAG`, `DUP_TERMINAL`, `MIXED_WIRENO`, `DUP_WIRENO`, `NO_PARENT`, `DANGLING_WIRE`, `ZERO_WIRE`, `NO_CHILD`, `OPEN_PIN`) and lists the issues; double-click one to zoom to it. |
+| `AECOMPONENT` | — | Icon Menu: inserts a schematic component from the 31-symbol library (10 categories, horizontal or vertical). Dropped on a wire, it breaks the wire and turns to its direction; the Insert Component dialog sets tag, descriptions, catalog data, location and pins. |
+| `AECOMPONENTVIEW` | — | Opens the Electrical Components pallet: the current drawing's components in a tree by installation/location or by family, with a filter, zoom to and Edit Component. |
+| `AEDESTINATION` | — | Destination signal arrow on a wire end, continuing the network of the source arrow with the same code (within the drawing). |
+| `AEDOTTEE` | — | Places a connection dot on every wire tee that lacks one and removes dots no longer on a tee. |
+| `AEEDITCOMPONENT` | — | Edits a component's tag, descriptions, catalog data, location and pin numbers in the Edit Component dialog; cross-references follow. |
+| `AEEDITWIRENO` | — | Edits a wire number's text and whether it is fixed. |
+| `AEERASECOMP` | — | Delete Component: erases the picked components and joins the wire each one had broken. |
+| `AEERASEWIRENUM` | — | Erases the picked wire numbers, or every wire number of the drawing (A). |
+| `AEFIXTAG` | — | Fix/UnFix Tag: fixes a parent's tag (`TAG1` → `TAG1F`) so AERETAG keeps it, or releases it. |
+| `AEFIXWIRENO` | — | Fixes a wire number (layer `WIREFIXED`) so renumbering keeps it, or releases it. |
+| `AELADDER` | — | Insert Ladder: rails, optional rungs and line reference numbers (1 or 3 phase), from the drawing's ladder defaults. |
+| `AELIMITSWITCHMENU` | — | Opens the AECOMPONENT icon menu on the Limit Switches page. |
+| `AEMISSINGCATREPORT` | — | Lists the parent components without manufacturer or catalog number; optional CSV. |
+| `AEMULTIBUS` | — | Multiple Wire Bus: draws several parallel wires at once (3 by default), turning together at each corner. |
+| `AEPILOTLIGHTSMENU` | — | Opens the AECOMPONENT icon menu on the Pilot Lights page. |
+| `AEPROPERTIES` | — | Drawing Properties of the Electrical tab: sheet values, IEC/JIC, ladder defaults, tag, cross-reference and wire number formats; stored in the drawing's `WD_M` block. |
+| `AEPUSHBUTTONSMENU` | — | Opens the AECOMPONENT icon menu on the Push Buttons page. |
+| `AERELAYMENU` | — | Opens the AECOMPONENT icon menu on the Relays/Contacts page. |
+| `AERETAG` | — | Retags every parent component whose tag is not fixed, by ladder reference; children follow their parent. |
+| `AERUNG` | — | Add Rung: draws a rung between a ladder's rails at the picked reference. |
+| `AESCHEMATICREPORT` | — | Schematic Reports: Bill of Materials, Component, Wire From/To, Terminal Plan or Missing Catalog Data of the drawing, shown as a table and optionally saved as CSV. |
+| `AESELECTORSWITCHMENU` | — | Opens the AECOMPONENT icon menu on the Selector Switches page. |
+| `AESOURCE` | — | Source signal arrow on a wire end; its network continues at the destination arrows with the same code (within the drawing). |
+| `AETERMINALMENU` | — | Opens the AECOMPONENT icon menu on the Terminals/Connectors page (terminal number and strip instead of a tag). |
+| `AETOGGLENONC` | — | Toggle NO/NC: swaps a contact for its opposite (`HCR21` ↔ `HCR22`), keeping its attributes and ID. |
+| `AEUPDATESIGREF` | — | Updates the references (`XREF`) and wire numbers (`WIRENO`) shown on the signal arrows. |
+| `AEWIRE` | — | Draws electrical wires as orthogonal runs that snap to pins and wires; dots are placed on new tees when it ends. |
+| `AEWIRENO` | — | Wire Numbers: numbers each wire network by ladder reference or sequentially (new wires only, or all), keeping fixed numbers. |
+| `AEXREF` | — | Component Cross-Reference: rewrites `XREFNO`/`XREFNC` on parents and `XREF` on contacts. |
+
+### Electrical project — Projeto elétrico (33, opt-in/WIP)
+
+**F1 em desenvolvimento.** Os comandos abaixo estão registrados e possuem rotas de projeto no código, mas seus handlers dependem da feature opt-in `electrical-project`. O inventário de ajuda não comprova disponibilidade em uma compilação nem validação do fluxo. O aceite integrado F1 e a liberação de AppImage permanecem pendentes.
+
+Use `AEPROJECT` para o Gerenciador. Com sessão de projeto ativa, `AEXREF` e `AEUPDATESIGREF` solicitam atualização de referências entre folhas; `AEPROPERTIES` abre as propriedades herdadas se a aba corresponde a uma folha desse projeto. Sem projeto/associação, conservam suas rotas de desenho. `AEPROJECTPROPERTIES`/`AESHEETPROPERTIES` editam padrões e substituições, e `AEPROJUPDATE` oferece opções de atualização. A ajuda individual descreve campos, resultados e limites, incluindo operações incompletas ou sem aceite.
+
+| Command | Aliases | Description |
+| --- | --- | --- |
+| `AEADDCURRENT` | — | Copia o documento da aba ativa para uma nova folha do projeto. |
+| `AEADDDRAWINGS` | — | Copia desenhos DWG/DXF selecionados para o projeto ativo. |
+| `AECLOSEPROJECT` | — | Fecha a sessão do projeto elétrico ativo. |
+| `AECOPYPROJECT` | — | Solicita uma cópia independente do projeto com novo dono lógico. |
+| `AEDELETEPROJECT` | — | Pede confirmação nominal para a rota de arquivamento do projeto. |
+| `AEEXPORTWDP` | — | Exporta a estrutura compatível do projeto para WDP Unicode. |
+| `AEIMPORTPROJECT` | — | Restaura um pacote ZIP nativo em um destino de projeto livre. |
+| `AEIMPORTWDP` | — | Importa a lista de folhas de um WDP para o projeto nativo ativo. |
+| `AEMOVESHEETDOWN` | — | Move a folha selecionada para a posição seguinte da lista do projeto. |
+| `AEMOVESHEETUP` | — | Move a folha selecionada para a posição anterior da lista do projeto. |
+| `AENEWPROJECT` | — | Cria um manifesto .ocep e o banco lógico permanente do projeto. |
+| `AENEWSHEET` | — | Cria uma folha DWG do projeto, vazia ou a partir de um modelo. |
+| `AENEXT` | — | Abre a folha seguinte na ordem do manifesto. |
+| `AEOPENPROJECT` | — | Abre um projeto elétrico nativo existente. |
+| `AEPLACEFUNCTION` | — | Solicita colocar a função planejada selecionada em uma folha. |
+| `AEPLANFUNCTION` | — | Cria uma função não colocada no banco lógico do projeto. |
+| `AEPREV` | — | Abre a folha anterior na ordem do manifesto. |
+| `AEPROJECT` | — | Abre o Gerenciador de Projeto Elétrico. |
+| `AEPROJECTPROPERTIES` | — | Edita propriedades e padrões do projeto no manifesto .ocep. |
+| `AEPROJECTREDO` | — | Solicita refazer de uma operação de projeto. |
+| `AEPROJECTUNDO` | — | Solicita desfazer de uma operação de projeto. |
+| `AEPROJUPDATE` | — | Abre a atualização do projeto para renumeração, referências e carimbo. |
+| `AEREBUILDINDEX` | — | Reconstrói o índice derivado do projeto sem recriar seus bancos permanentes. |
+| `AEREMOVESHEET` | — | Remove a folha selecionada da lista do projeto, preservando seu arquivo. |
+| `AESAVEPROJECT` | — | Salva alterações de desenhos abertos do projeto e atualiza o índice. |
+| `AESETUPTITLEBLOCK` | — | Grava o mapeamento de atributos do carimbo no projeto. |
+| `AESHEETPROPERTIES` | — | Edita metadados e substituições de uma folha selecionada do projeto. |
+| `AESURF` | — | Abre a busca Surfer por tag ou código de sinal. |
+| `AESURFCONT` | — | Avança de forma cíclica pelos resultados da consulta Surfer da sessão. |
+| `AEUNPLACEFUNCTION` | — | Solicita retirar a representação da função selecionada sem perder seus dados lógicos. |
+| `AEUPDATETITLEBLOCK` | — | Solicita a atualização dos carimbos usando o mapeamento do projeto. |
+| `AEUTILITIES` | — | Abre o mesmo formulário de atualização de projeto que AEPROJUPDATE. |
+| `AEZIPPROJECT` | — | Captura um pacote ZIP do projeto nativo. |
 
 ### Import, export & references (47)
 
@@ -1030,3 +1108,24 @@ Type a name to read it and be prompted for a new value (`OSMODE <4133>`). A dash
 | `XDWGFADECTL` | — | — | — |
 | `ZOOMFACTOR` | 60 (Percent) | Integer Read/Write | Controls mouse wheel zoom increment sensitivity (3 to 100). Higher = faster zoom per wheel notch. Tip: Set to 40 for finer precision zooming, or 80 for rapid navigation across large site plans. |
 | `ZOOMWHEEL` | 0 | Boolean Read/Write | Toggles mouse wheel zoom direction: 0=forward zooms in, backward zooms out; 1=inverts wheel direction. Tip: Set to 1 if you are accustomed to GIS, 3ds Max, or Mac scroll wheel directions. |
+
+
+## Mechanical F1 — native mechanical documentation
+
+The Mechanical ribbon and command line use the same document-bound interactive commands. This increment supports a metric profile, explicit part references and a flat drawing BOM; it does not certify the full Mechanical F1 acceptance gate or ACM interoperability.
+
+| Command | Action |
+| --- | --- |
+| [`OCMSETUP`](wiki/commands/OCMSETUP.md) | Aplica o perfil mecânico métrico. |
+| [`OCMPARTREF`](wiki/commands/OCMPARTREF.md) | Identifica geometria existente como uma ocorrência física de peça. |
+| [`OCMPARTEDIT`](wiki/commands/OCMPARTEDIT.md) | Edita as propriedades da definição de peça de uma referência. |
+| [`OCMVIEWREF`](wiki/commands/OCMVIEWREF.md) | Associa geometria de uma vista adicional à mesma ocorrência física. |
+| [`OCMBOM`](wiki/commands/OCMBOM.md) | Lista a BOM plana do desenho na linha de comando. |
+| [`OCMPARTSLIST`](wiki/commands/OCMPARTSLIST.md) | Insere uma TABLE derivada da BOM mecânica. |
+| [`OCMBALLOON`](wiki/commands/OCMBALLOON.md) | Insere um balão vinculado ao item de uma ocorrência. |
+| [`OCMRENUMBER`](wiki/commands/OCMRENUMBER.md) | Renumera os itens da BOM e atualiza as anotações. |
+| [`OCMITEMNUMBER`](wiki/commands/OCMITEMNUMBER.md) | Fixa ou libera o número de item de uma peça na BOM. |
+| [`OCMAUDIT`](wiki/commands/OCMAUDIT.md) | Verifica referências, identidades e documentação mecânica. |
+| [`OCMUPDATE`](wiki/commands/OCMUPDATE.md) | Regenera os dados das listas e balões mecânicos. |
+
+Esc cancels before mutation. Confirmed changes use snapshot UNDO/REDO. OCMSETUP requires METRIC; OCMRENUMBER and OCMUPDATE require APPLY. Part fields accept spaces; Enter preserves a value and `-` clears optional fields. OCMITEMNUMBER accepts a positive fixed item number or 0 to release it; collisions are rejected atomically.

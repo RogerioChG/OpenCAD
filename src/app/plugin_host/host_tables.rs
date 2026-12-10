@@ -119,7 +119,8 @@ pub(crate) struct HostTableBinding {
 
 impl HostTableBinding {
     pub(crate) fn of(controls: &[DialogControl], control_id: &str) -> Option<Self> {
-        controls.iter().find_map(|control| match control {
+        // At any depth: in a row, a field group or a tab page as at the top.
+        DialogControl::walk(controls).into_iter().find_map(|control| match control {
             DialogControl::HostPagedTable {
                 id,
                 op,
@@ -161,7 +162,7 @@ impl HostTableBinding {
 /// Validates every host-paged table binding of a panel definition, before
 /// the panel is registered. The reasons name the table and the rule.
 pub(crate) fn validate_host_table_bindings(controls: &[DialogControl]) -> Result<(), String> {
-    for control in controls {
+    for control in DialogControl::walk(controls) {
         let DialogControl::HostPagedTable {
             id,
             op,
@@ -203,7 +204,7 @@ pub(crate) fn table_bindings_name_the_owners_grant(
     plugin_id: &str,
     controls: &[DialogControl],
 ) -> Result<(), String> {
-    for control in controls {
+    for control in DialogControl::walk(controls) {
         let DialogControl::HostPagedTable { id, grant_id, .. } = control else {
             continue;
         };

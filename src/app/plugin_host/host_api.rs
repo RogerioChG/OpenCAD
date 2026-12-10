@@ -412,10 +412,11 @@ impl HostApi for HostSession<'_> {
         self.app.plugin_panels.insert(id.clone(), state);
         // Each binding gets its empty host-side state, so the first page
         // fetch answers from the op and not from a missing entry.
-        let table_ids: Vec<String> = self.app.plugin_panels[&id]
-            .def
-            .controls
-            .iter()
+        // At any depth: a table in a row, field group or tab page too.
+        let table_ids: Vec<String> = ocs_plugin_api::dialog::DialogControl::walk(
+            &self.app.plugin_panels[&id].def.controls,
+        )
+            .into_iter()
             .filter_map(|control| match control {
                 ocs_plugin_api::dialog::DialogControl::HostPagedTable { id, .. } => {
                     Some(id.clone())
@@ -586,10 +587,11 @@ impl HostApi for HostSession<'_> {
         // The first page of every host-paged table is fetched at
         // registration, under the owner's identity: the plugin declares
         // the binding and the host fills it.
-        let table_ids: Vec<String> = self.app.plugin_panels[&panel_id]
-            .def
-            .controls
-            .iter()
+        // At any depth: a table in a row, field group or tab page too.
+        let table_ids: Vec<String> = ocs_plugin_api::dialog::DialogControl::walk(
+            &self.app.plugin_panels[&panel_id].def.controls,
+        )
+            .into_iter()
             .filter_map(|control| match control {
                 ocs_plugin_api::dialog::DialogControl::HostPagedTable { id, .. } => {
                     Some(id.clone())

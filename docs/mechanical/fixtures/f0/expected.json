@@ -1,0 +1,20 @@
+{
+  "fixture": "MEC-001-authorial-v1",
+  "origin": "Original geometry, identifiers, text and recipe created for OpenCAD F0; no commercial drawing or catalogue",
+  "length_unit": "mm",
+  "definitions": 3,
+  "physical_occurrences": 3,
+  "additional_views": 1,
+  "parts_lists": 1,
+  "balloons": 1,
+  "top_level_fixture_entities": 8,
+  "bom": [
+    {"code": "F0-PLACA-40", "quantity": 1, "front_length_mm": 40, "side_length_mm": 8},
+    {"code": "F0-PINO-6", "quantity": 2, "radius_mm": 3}
+  ],
+  "balloon_recipe": {"radius_mm": 3.75, "text_height_mm": 2.5, "target": "first F0-PINO-6 occurrence"},
+  "table": {"rows": 3, "columns": 7, "text_height_mm": 2.5, "text_style": "OCM_METRIC_1", "headers": ["Item", "Code", "Description", "Material", "Revision", "Variant", "Quantity"]},
+  "versions_probed": ["AC1014", "AC1015", "AC1018", "AC1021", "AC1024", "AC1027", "AC1032"],
+  "formats_probed": ["DWG", "DXF"],
+  "roundtrips_per_case": 2
+}

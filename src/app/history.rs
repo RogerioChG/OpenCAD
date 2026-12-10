@@ -1,4 +1,6 @@
 pub(super) mod memory;
+pub(super) mod commit_hook;
+pub(super) mod checkpoint;
 
 use super::{
     tab_document::{
@@ -16,7 +18,18 @@ use std::sync::Arc;
 const DEFAULT_HISTORY_MAX_ENTRIES: usize = 256;
 const DEFAULT_HISTORY_MAX_BYTES: usize = 512 * 1024 * 1024;
 
+#[cfg(test)]
+thread_local! {
+    /// A test's own history limits, in place of the process-wide ones.
+    pub(super) static TEST_HISTORY_LIMITS: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 fn history_limits() -> (usize, usize) {
+    #[cfg(test)]
+    if let Some(limits) = TEST_HISTORY_LIMITS.with(std::cell::Cell::get) {
+        return limits;
+    }
     use std::sync::OnceLock;
     static LIMITS: OnceLock<(usize, usize)> = OnceLock::new();
     *LIMITS.get_or_init(|| {
@@ -137,6 +150,13 @@ impl OpenCADStudio {
     }
 
     fn trim_history(&mut self, i: usize) {
+        // Protect the source from the moment its notice is queued, including
+        // the interval before callbacks start. Otherwise a large original
+        // could be evicted while smaller derived edits survive on their own.
+        // Delivery trims after fusion, also when observers write nothing.
+        if self.tabs[i].history.commit_hook.defer_trimming() {
+            return;
+        }
         let (max_entries, max_bytes) = history_limits();
         let discarded = memory::trim(&mut self.tabs[i].history, max_entries, max_bytes);
         defer_history_drop(discarded);
@@ -156,7 +176,25 @@ impl OpenCADStudio {
             .as_ref()
             .map(|command| command.name());
         let run = self.tabs[i].history.run_for_entry(running);
-        self.tabs[i].history.push_undo_in_run(snapshot, run);
+        let dirty_before = match &snapshot {
+            HistorySnapshot::Delta(delta) => delta.dirty_before,
+            HistorySnapshot::ObjectVisibility(_) => self.tabs[i].dirty,
+        };
+        if dirty_before && self.restored_content_is_saved(i) {
+            self.preserve_unknown_dirty_before(i);
+        }
+        let persistent = self.snapshot_changes_persisted_content(i,&snapshot);
+        let keeps_dirty = snapshot.keeps_modified_state();
+        // Post-commit hook: queue the step's delta for the observers.
+        self.note_commit(i, &snapshot);
+        self.tabs[i].history.push_undo_in_run_content(snapshot, run,persistent);
+        self.ensure_saved_content(i);
+        // A session-only Delta may carry a caller's blanket `dirty = true`;
+        // its unchanged content identity decides instead. A pure visibility
+        // step leaves the flag exactly as it found it (already reconciled
+        // above): it must not re-derive "modified" from content it never
+        // touched, e.g. after a save path that cleared `dirty` directly.
+        if !persistent && !keeps_dirty { self.tabs[i].dirty = !self.restored_content_is_saved(i); }
         self.tabs[i].edit_revision = self.tabs[i].edit_revision.wrapping_add(1);
         if let Some(session) = &self.tabs[i].ifccad_session {
             session.invalidate_source_generation();
@@ -248,45 +286,74 @@ impl OpenCADStudio {
     }
 
     pub(super) fn defer_live_entity_history_after(&mut self, i: usize, handle: Handle) {
-        let Some(mut entry) = self.tabs[i].history.last_undo_mut() else {
+        let Some(index) = self.tabs[i].history.undo_stack.len().checked_sub(1) else {
             return;
         };
-        let HistorySnapshot::Delta(delta) = &mut *entry else {
-            return;
+        let deferred = {
+            let mut entry = self.tabs[i].history.undo_entry_mut(index).expect("the source entry");
+            match &mut *entry {
+                HistorySnapshot::Delta(delta) => {
+                    if let Some((_, _, after)) = delta.entities.iter_mut().find(|(h, _, _)| *h == handle) {
+                        *after = None;
+                        true
+                    } else { false }
+                }
+                _ => false,
+            }
         };
-        if let Some((_, _, after)) = delta
-            .entities
-            .iter_mut()
-            .find(|(entry_handle, _, _)| *entry_handle == handle)
-        {
-            *after = None;
+        if deferred {
+            self.defer_commit_live(i, handle, index);
+        }
+    }
+
+    /// The caller compared old/new geometry and has just made this real
+    /// mutation. Only a registered live source can cover an in-place edit.
+    pub(in crate::app) fn note_live_entity_updated(&mut self, i: usize, handle: Handle, changed: bool) {
+        let recorded = self.live_commit_index(i, handle).is_some_and(|index| {
+            self.tabs[i].history.undo_stack.get(index).is_some_and(|entry| {
+                matches!(entry, HistorySnapshot::Delta(delta) if delta.entities.iter().any(|(h, _, _)| *h == handle))
+            })
+        });
+        if changed && recorded && self.tabs[i].scene.session.document.get_entity(handle).is_some() {
+            if let Some(index) = self.live_commit_index(i, handle) {
+                let len = self.tabs[i].history.undo_stack.len();
+                self.tabs[i].history.checkpoint.changed_source(index, len);
+            }
+            self.tabs[i].edit_revision = self.tabs[i].edit_revision.wrapping_add(1);
+            if let Some(session) = &self.tabs[i].ifccad_session {
+                session.invalidate_source_generation();
+            }
         }
     }
 
     pub(super) fn finish_live_entity_history(&mut self, i: usize, handle: Handle) {
+        let index = self.live_commit_index(i, handle).or_else(|| {
+            self.tabs[i].history.undo_stack.iter().rposition(|entry| {
+                matches!(entry, HistorySnapshot::Delta(delta) if delta.entities.iter().any(|(h, _, _)| *h == handle))
+            })
+        });
+        let Some(index) = index else {
+            self.release_commit_live(i, handle);
+            return;
+        };
         let Some(after) = self.tabs[i].scene.session.document.get_entity_arc(handle) else {
+            self.release_commit_live(i, handle);
             return;
         };
         let selected_after = self.tabs[i].scene.session.selection_set.selected.iter().copied().collect();
         let current_layout_after = self.tabs[i].scene.session.current_layout.clone();
         let dirty_after = self.tabs[i].dirty;
-        let Some(mut entry) = self.tabs[i].history.last_undo_mut() else {
-            return;
-        };
-        let HistorySnapshot::Delta(delta) = &mut *entry else {
-            return;
-        };
-        let Some((_, _, entry_after)) = delta
-            .entities
-            .iter_mut()
-            .find(|(entry_handle, _, _)| *entry_handle == handle)
-        else {
-            return;
-        };
-        *entry_after = Some(after);
-        delta.selected_after = selected_after;
-        delta.current_layout_after = current_layout_after;
-        delta.dirty_after = dirty_after;
+        {
+            let mut entry = self.tabs[i].history.undo_entry_mut(index).expect("the live source entry");
+            let HistorySnapshot::Delta(delta) = &mut *entry else { unreachable!("validated live source"); };
+            let (_, _, entry_after) = delta.entities.iter_mut().find(|(h, _, _)| *h == handle)
+                .expect("the live source handle");
+            *entry_after = Some(after);
+            delta.selected_after = selected_after;
+            delta.current_layout_after = current_layout_after;
+            delta.dirty_after = dirty_after;
+        }
+        self.release_commit_live(i, handle);
     }
 
     pub(super) fn discard_last_undo_entry(&mut self, i: usize) {
@@ -303,7 +370,48 @@ impl OpenCADStudio {
             return;
         }
         if let Some(discarded) = self.tabs[i].history.pop_undo() {
+            self.forget_discarded_commit(i);
             defer_history_drop(vec![discarded]);
+        }
+    }
+
+    /// A live create may no longer be the top entry: another drawing's
+    /// observer can have written here while its final image was deferred.
+    pub(in crate::app) fn discard_live_entity_history(
+        &mut self, i: usize, handle: Handle, removed_image: Option<Arc<EntityType>>,
+    ) {
+        if self.tabs[i].scene.session.document.get_entity(handle).is_some() {
+            return;
+        }
+        let held = self.tabs[i].history.pending.as_ref().is_some_and(|pending| pending.held);
+        if self.joins_outer_undo_scope(i) || held || self.tabs[i].history.pending.is_some() {
+            // The enclosing scope records the erase, so the source must stay
+            // for balanced replay. Its deferred image cannot remain empty:
+            // Undo of the enclosing scope can bring this entity back first.
+            // Preserve the source's own context and only complete its image.
+            if let (Some(index), Some(image)) = (self.live_commit_index(i, handle), removed_image) {
+                debug_assert_eq!(image.common().handle, handle);
+                if let Some(mut source) = self.tabs[i].history.undo_entry_mut(index) {
+                    if let HistorySnapshot::Delta(delta) = &mut *source {
+                        if let Some((_, _, after)) = delta.entities.iter_mut().find(|(h, _, _)| *h == handle) {
+                            *after = Some(image);
+                        }
+                    }
+                }
+            }
+            self.release_commit_live(i, handle);
+            return;
+        }
+        let index = self.live_commit_index(i, handle).or_else(|| {
+            let index = self.tabs[i].history.undo_stack.len().checked_sub(1)?;
+            matches!(&self.tabs[i].history.undo_stack[index], HistorySnapshot::Delta(delta)
+                if delta.entities.iter().any(|(h, before, _)| *h == handle && before.is_none()))
+                .then_some(index)
+        });
+        let Some(index) = index else { return; };
+        if let Some(snapshot) = self.tabs[i].history.remove_unconfirmed_undo(index) {
+            self.forget_discarded_commit_at(i, index);
+            defer_history_drop(vec![snapshot]);
         }
     }
 
@@ -345,6 +453,51 @@ impl OpenCADStudio {
             {
                 record.entity_handles.clone_from(after_members);
             }
+        }
+    }
+
+    fn canonicalize_recorded_entity_metadata(
+        &mut self, i: usize, handles: impl IntoIterator<Item = Handle>,
+    ) {
+        // A command's newly authored entities may omit derived DWG metadata.
+        // Fill only missing values whose existing layer/owner resolves; preserve
+        // explicit (including conflicting/invalid) values. This belongs to this
+        // real edit's after-image, not an artificial Save step or old token.
+        let block_owners: rustc_hash::FxHashSet<Handle> = self.tabs[i].scene.session.document
+            .block_records.iter().map(|record| record.handle).collect();
+        let ms = self.tabs[i].scene.session.document.header.model_space_block_handle;
+        let ps = self.tabs[i].scene.session.document.header.paper_space_block_handle;
+        let metadata: Vec<_> = handles.into_iter().filter_map(|handle| {
+            let doc = &self.tabs[i].scene.session.document;
+            let common = doc.get_entity(handle)?.common();
+            let layer = if common.layer_handle.is_none() {
+                doc.layers.get(&common.layer).map(|layer| layer.handle)
+            } else { None };
+            let mode = if common.entity_mode.is_none() && !common.owner_handle.is_null() {
+                if common.owner_handle == ms { Some(2) }
+                else if common.owner_handle == ps { Some(1) }
+                else if block_owners.contains(&common.owner_handle) { Some(0) }
+                else { None }
+            } else { None };
+            (layer.is_some() || mode.is_some()).then_some((handle, layer, mode))
+        }).collect();
+        for (handle, layer, mode) in metadata {
+            if let Some(entity) = self.tabs[i].scene.session.document.get_entity_mut(handle) {
+                let common = entity.common_mut();
+                if let Some(layer) = layer { common.layer_handle = Some(layer); }
+                if let Some(mode) = mode { common.entity_mode = Some(mode); }
+            }
+        }
+    }
+
+    /// An explicit materialization rewrote a recorded source's after-image.
+    /// Preserve its predecessor and allocate identities for the new suffix;
+    /// the old saved point must not certify a different material image.
+    pub(super) fn reidentify_latest_history_after(&mut self, i: usize) {
+        let len = self.tabs[i].history.undo_stack.len();
+        if len != 0 {
+            self.tabs[i].history.checkpoint.changed_persistent_source(len - 1, len);
+            self.tabs[i].dirty = !self.restored_content_is_saved(i);
         }
     }
 
@@ -391,6 +544,8 @@ impl OpenCADStudio {
                     .map(|handle| (handle, None)),
             );
         }
+        self.canonicalize_recorded_entity_metadata(i, before_images.iter()
+            .filter_map(|(handle, before)| before.is_none().then_some(*handle)));
         let added_handles: Vec<Handle> = before_images
             .iter()
             .filter_map(|(handle, before)| {
@@ -613,6 +768,8 @@ impl OpenCADStudio {
                 self.tabs[i].history.end_command_run();
             }
         }
+        // The steps are closed: hand their deltas to the commit observers.
+        self.dispatch_commit_observers();
     }
 
     /// A plugin request is running — or a plugin's interactive command is
@@ -633,7 +790,13 @@ impl OpenCADStudio {
     /// An enclosing multi-operation undo scope (node graph evaluation or a
     /// plugin-driven command inside an open plugin undo scope) is active:
     /// inner commands join it instead of closing, replacing, or discarding it.
-    fn joins_outer_undo_scope(&self, i: usize) -> bool {
+    pub(super) fn save_preparation_can_own_history(&self, i: usize) -> bool {
+        self.tabs[i].history.pending.is_none()
+            && !self.tabs[i].history.commit_hook.has_unfinalized_live()
+            && !self.joins_outer_undo_scope(i)
+    }
+
+    pub(super) fn joins_outer_undo_scope(&self, i: usize) -> bool {
         self.graph_undo_open || self.joins_plugin_scope(i)
     }
 
@@ -1175,6 +1338,7 @@ impl OpenCADStudio {
             );
             if merges {
                 if let Some(HistorySnapshot::Delta(previous)) = self.tabs[i].history.pop_undo() {
+                    self.forget_discarded_commit(i);
                     let previous = *previous;
                     dirty_before = previous.dirty_before;
                     if let Some(StructureSnapshot::Styles { before: first, .. }) =
@@ -1347,6 +1511,8 @@ impl OpenCADStudio {
             named_parameters_before,
             reference_designations_before,
         ) = rec.into_recorded_images();
+        self.canonicalize_recorded_entity_metadata(i, entity_before.iter()
+            .filter_map(|(handle, before)| before.is_none().then_some(*handle)));
         let entities: Vec<(Handle, Option<Arc<EntityType>>, Option<Arc<EntityType>>)> =
             entity_before
                 .into_iter()
@@ -1852,11 +2018,10 @@ impl OpenCADStudio {
                 for &(handle, _) in &net_changes {
                     scene.reseed_derived_caches(handle);
                 }
-                scene.bump_entities_with_block_deps(
+                scene.bump_restored_entities_with_block_deps(
                     &net_changes,
                     touched_visibility_blocks,
                     &[],
-                    false,
                 );
             }
             // Geometry or visibility replay does not change the constraint
@@ -1928,6 +2093,10 @@ impl OpenCADStudio {
     /// the command-line notice. A step is all the entries of one finished
     /// command run ([`memory::HistoryStack::entries_in_steps`]).
     pub(super) fn undo_steps_reported(&mut self, steps: usize, report: bool) {
+        // A zero request must not confirm or split an enclosing undo scope.
+        if steps == 0 {
+            return;
+        }
         let i = self.active_tab;
         self.finish_pending_history_inner(i);
         let open_run = self.settle_command_run(i);
@@ -1942,15 +2111,26 @@ impl OpenCADStudio {
     /// command runs they belong to (a dialog withdrawing its own live
     /// changes, a failed command's rollback).
     pub(super) fn undo_entries_reported(&mut self, steps: usize, report: bool) {
+        if steps == 0 {
+            return;
+        }
         let i = self.active_tab;
         self.finish_pending_history_inner(i);
         let available = self.tabs[i].history.undo_stack.len();
-        let steps = steps.min(available);
+        // Never take an atom apart (an edit and what the post-commit
+        // observers derived from it): a command's own Undo option takes
+        // back one change with its derived edits.
+        let steps = self.tabs[i]
+            .history
+            .undo_stack
+            .entries_with_atoms(steps.min(available));
         if steps == 0 {
             self.command_line
                 .push_info(crate::t!("Nothing to undo.").as_ref());
             return;
         }
+
+        self.finish_deferred_live_history(i);
 
         let mut last_label = String::new();
         let mut had_full = false;
@@ -2001,7 +2181,12 @@ impl OpenCADStudio {
                     self.apply_object_visibility_state(i, v, true);
                 }
             }
+            self.note_history_replay(i, &replay.snapshot, true);
+            let keeps_dirty = replay.snapshot.keeps_modified_state();
             self.tabs[i].history.finish_replay(replay, true);
+            if !keeps_dirty {
+                self.tabs[i].dirty = !self.restored_content_is_saved(i);
+            }
             self.refedit_after_history_step(i, &step_label, true);
         }
         self.finish_history_apply(
@@ -2114,7 +2299,12 @@ impl OpenCADStudio {
                     self.apply_object_visibility_state(i, v, false);
                 }
             }
+            self.note_history_replay(i, &replay.snapshot, false);
+            let keeps_dirty = replay.snapshot.keeps_modified_state();
             self.tabs[i].history.finish_replay(replay, false);
+            if !keeps_dirty {
+                self.tabs[i].dirty = !self.restored_content_is_saved(i);
+            }
             self.refedit_after_history_step(i, &step_label, false);
         }
         self.finish_history_apply(

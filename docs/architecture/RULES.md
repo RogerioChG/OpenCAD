@@ -27,7 +27,7 @@ Each workspace crate has a layer too. A crate may depend on the crates of a lowe
 | Layer | Crates |
 | --- | --- |
 | 0 | `ocs_base`, `ocs_plugin_api`, `ocs_geom`, `ocs_solid`, `ocs_constraints`, `ocs_expr`, `ocs_save`, `step-export`, `dwg-thumbnailer`, `rfd_android` |
-| 1 | `ocs_model` |
+| 1 | `ocs_model`, `ocs_mechanical` |
 | 2 | `ocs_ifc`, `ocs_io`, `ocs_session`, `ocs_render` |
 | 3 | `ocs_commands` |
 | 5 | `ocs_ui` |
@@ -46,6 +46,12 @@ The crates [`TARGET.md`](TARGET.md) plans are in `CRATES`; the others are in `OT
 The module check also runs inside the `src/` of each crate in `CRATES`. There a module that `LAYERS` does not name is in the crate's layer.
 
 ## Exceptions and choices
+
+- **`ocs_mechanical` is a portable layer 1 domain.** It owns versioned part,
+  occurrence and view identities, profiles, flat BOMs and annotation links.
+  Geometry references are opaque `u64` handles. It depends on serde, not on
+  `ocs_model`, session, IO, commands or UI; CAD persistence and presentation live
+  in their adapters. Multiple views or balloons never count as physical parts.
 
 - **The message type is `ui`'s.** iced views return the application's message, so `Message` and the data its variants carry live in `ui::message` and `ui::messages`; `app` handles them. `ALLOWED` in `scripts/arch_check.py` is empty.
 - **`scene` must not use `io`**, although both are layer 2. Rendering should not depend on file formats; the two would otherwise grow into a cycle. The libraries both of them read (linetypes, patterns, plot styles, paper sizes, visual styles, coordinate systems) are in `catalog` (layer 1), which both of them use.

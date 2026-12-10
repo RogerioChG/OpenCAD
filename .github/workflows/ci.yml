@@ -141,6 +141,7 @@ jobs:
         run: |
           python3 scripts/test_release.py
           python3 scripts/test_site.py
+          python3 tools/wiki/test_build.py
 
       # Informational until pre-existing duplicate keys / missing entries in
       # src/locale_catalog.rs are regenerated and cleaned up.

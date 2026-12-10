@@ -209,6 +209,7 @@ pub fn date_format(controls: &[ocs_plugin_api::dialog::DialogControl], id: &str)
         DialogControl::Fields { controls, .. }
         | DialogControl::Row { controls, .. }
         | DialogControl::Column { controls, .. } => date_format(controls, id),
+        DialogControl::Tabs { tabs, .. } => tabs.iter().find_map(|t| date_format(&t.controls, id)),
         _ => None,
     })
 }

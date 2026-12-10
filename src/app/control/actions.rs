@@ -1426,6 +1426,18 @@ impl OpenCADStudio {
                         return Some(found);
                     }
                 }
+                // A tab strip is a control itself (its active page is a
+                // choice) and holds its pages' controls (API v54).
+                ocs_plugin_api::dialog::DialogControl::Tabs { id, tabs, .. } => {
+                    if id == control_id {
+                        return Some(control);
+                    }
+                    for tab in tabs {
+                        if let Some(found) = Self::panel_control(&tab.controls, control_id) {
+                            return Some(found);
+                        }
+                    }
+                }
                 other => {
                     let id = match other {
                         ocs_plugin_api::dialog::DialogControl::Button { id, .. }
@@ -1594,6 +1606,28 @@ impl OpenCADStudio {
                     panel_id.to_string(),
                     control_id.to_string(),
                     text,
+                ))))
+            }
+            // A tab strip (API v54): `{index}` selects a page, as a click
+            // on its tab does; out-of-range indices are refused.
+            (DialogControl::Tabs { tabs, .. }, "change") => {
+                let pick = req["value"].get("Choice").unwrap_or(&req["value"]);
+                let Some(index) = pick["index"]
+                    .as_u64()
+                    .or_else(|| pick.as_u64())
+                    .and_then(|index| usize::try_from(index).ok())
+                    .filter(|index| *index < tabs.len())
+                else {
+                    return Err(failure(
+                        "invalid_request",
+                        "tabs change needs a page index or {\"index\": <n>}",
+                    ));
+                };
+                Ok(self.update(Message::PluginPanel(PluginPanelMsg::ChoiceSelect(
+                    panel_id.to_string(),
+                    control_id.to_string(),
+                    index,
+                    tabs[index].title.clone(),
                 ))))
             }
             (DialogControl::Slider { .. }, "change") => {
@@ -1974,6 +2008,26 @@ impl OpenCADStudio {
     }
     pub(super) fn control_ui_action(&mut self, req: &Value) -> Result<Task<Message>, Value> {
         let name = string(req, "name")?;
+        if name=="electrical_project" {
+            #[cfg(feature="electrical-project")]
+            return self.project_control_action(req).map_err(|e|failure("electrical_project",e));
+            #[cfg(not(feature="electrical-project"))]
+            return Err(failure("feature_disabled","Electrical project integration is not enabled"));
+        }
+        // Native destructive replies echo the presentation actually observed.
+        // Never mint authority for an old Control action from the current slot.
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(name, "close_modal" | "conversion_loss_save_anyway" | "conversion_loss_back"
+            | "external_change_reload" | "external_change_overwrite"
+            | "external_change_save_as" | "external_change_cancel") {
+            if let Some(owner) = self.save_warnings.native_consent_modal.as_ref()
+                .filter(|owner| self.active_modal == Some(owner.kind))
+            {
+                if req["callback_id"].as_u64() != Some(owner.request.callback_id) {
+                    return Err(failure("stale_dialog", "Echo the save dialog callback_id from state"));
+                }
+            }
+        }
         // The scale windows set Ctrl/Shift for one click only.
         let modifiers = (self.keys.ctrl_down, self.keys.shift_down);
         // Without a prompt there is no failed open to retry.
@@ -2015,7 +2069,7 @@ impl OpenCADStudio {
             // With no modal dialog up, the front-most open tool dialog.
             "close_modal" => match (self.active_modal, self.tool_ui.tool_windows.last()) {
                 (None, Some(tool)) => Message::ToolWindow(tool.kind, Box::new(Message::CloseModal)),
-                _ => Message::CloseModal,
+                _ => self.save_modal_cancel_message(),
             },
             // Type `value` into the command line and press Enter.
             "command_submit" => {
@@ -2034,8 +2088,8 @@ impl OpenCADStudio {
             "recovery_accept" => Message::Recovery(RecoveryMsg::Attempt),
             // The conversion-loss warning's choices: save with the losses it
             // lists, or drop the held-back save.
-            "conversion_loss_save_anyway" => Message::SaveWarning(SaveWarningMsg::ConversionLossProceed),
-            "conversion_loss_back" => Message::SaveWarning(SaveWarningMsg::ConversionLossBack),
+            "conversion_loss_save_anyway" => self.conversion_loss_proceed_message(),
+            "conversion_loss_back" => self.conversion_loss_back_message(),
             // Show a layout (or "Model"), as clicking its tab does.
             // A name with no layout would become the current layout.
             "layout_switch" => {
@@ -2080,13 +2134,13 @@ impl OpenCADStudio {
             // the disk copy, keep the in-memory one and overwrite, save as,
             // or dismiss. Native only — the web build has no such dialog.
             #[cfg(not(target_arch = "wasm32"))]
-            "external_change_reload" => Message::ExternalChange(ExternalChangeMsg::Reload),
+            "external_change_reload" => Message::ExternalChange(ExternalChangeMsg::Reload(self.native_save_callback_id(crate::app::ModalKind::ExternalChange))),
             #[cfg(not(target_arch = "wasm32"))]
-            "external_change_overwrite" => Message::ExternalChange(ExternalChangeMsg::Overwrite),
+            "external_change_overwrite" => Message::ExternalChange(ExternalChangeMsg::Overwrite(self.native_save_callback_id(crate::app::ModalKind::ExternalChange))),
             #[cfg(not(target_arch = "wasm32"))]
-            "external_change_save_as" => Message::ExternalChange(ExternalChangeMsg::SaveAs),
+            "external_change_save_as" => Message::ExternalChange(ExternalChangeMsg::SaveAs(self.native_save_callback_id(crate::app::ModalKind::ExternalChange))),
             #[cfg(not(target_arch = "wasm32"))]
-            "external_change_cancel" => Message::ExternalChange(ExternalChangeMsg::Cancel),
+            "external_change_cancel" => Message::ExternalChange(ExternalChangeMsg::Cancel(self.native_save_callback_id(crate::app::ModalKind::ExternalChange))),
             // The open PDF dialog's OK button.
             // Underlay Layers: switch a layer of the shown underlay.
             "pdf_layer_toggle" => {
@@ -3245,6 +3299,9 @@ impl OpenCADStudio {
                         {
                             find(controls, id)
                         }
+                        C::Tabs { tabs, .. } if control.id() != Some(id) => {
+                            tabs.iter().find_map(|tab| find(&tab.controls, id))
+                        }
                         _ => (control.id() == Some(id)).then_some(control),
                     })
                 }
@@ -3298,6 +3355,12 @@ impl OpenCADStudio {
                             ),
                             C::Choice { options, .. } | C::RadioGroup { options, .. } => {
                                 D::ChoiceSelect(id, index(options.as_slice())?)
+                            }
+                            // A tab strip: a page's title or index.
+                            C::Tabs { tabs, .. } => {
+                                let titles: Vec<String> =
+                                    tabs.iter().map(|tab| tab.title.clone()).collect();
+                                D::ChoiceSelect(id, index(titles.as_slice())?)
                             }
                             C::ListBox { options, .. } => D::ListSelect(id, index(options.as_slice())?),
                             C::Slider { .. } => {

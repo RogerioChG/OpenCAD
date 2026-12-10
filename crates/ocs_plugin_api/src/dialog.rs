@@ -483,6 +483,54 @@ pub enum DialogControl {
         #[serde(default)]
         child: Option<HostTableChild>,
     },
+    /// A strip of tabs, each page holding its own controls (API v54). Only
+    /// the active page is drawn, but every page keeps its controls' state,
+    /// and their values are collected flat into the response exactly as if
+    /// they sat outside the tabs (as for `Row`/`Column`, unlike `Fields`).
+    /// The strip itself reports its active page under `id` as a
+    /// [`DialogValue::Choice`] (the page index and its title); a click on a
+    /// tab reports `"change"` with that value, and a value update of `id`
+    /// with a `Choice` switches the page. `default_index` is the page shown
+    /// first. Appended at the wire tail (tag 24); a v53 host cannot decode
+    /// it, so a plugin that sends it declares v54.
+    Tabs {
+        id: String,
+        #[serde(deserialize_with = "budgeted_tabs")]
+        tabs: Vec<DialogTab>,
+        #[serde(default)]
+        default_index: usize,
+    },
+}
+
+/// One page of a [`DialogControl::Tabs`] strip (API v54).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DialogTab {
+    /// The tab's caption.
+    pub title: String,
+    /// The controls the page shows.
+    #[serde(deserialize_with = "budgeted_controls")]
+    pub controls: Vec<DialogControl>,
+}
+
+impl DialogTab {
+    pub fn new(title: impl Into<String>, controls: Vec<DialogControl>) -> Self {
+        Self {
+            title: title.into(),
+            controls,
+        }
+    }
+}
+
+/// Bounded deserialize helper for the pages of a [`DialogControl::Tabs`]:
+/// the same nesting and node budget as [`budgeted_controls`].
+fn budgeted_tabs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<DialogTab>, D::Error> {
+    dialog_decode_enter().map_err(<D::Error as serde::de::Error>::custom)?;
+    let _guard = DialogDecodeGuard;
+    let tabs = Vec::<DialogTab>::deserialize(deserializer)?;
+    dialog_decode_add_nodes(tabs.len()).map_err(<D::Error as serde::de::Error>::custom)?;
+    Ok(tabs)
 }
 
 /// The page source of a [`DialogControl::HostPagedTable`]'s child rows
@@ -667,7 +715,47 @@ impl DialogControl {
             | Self::Fields { id, .. }
             | Self::Table { id, .. }
             | Self::Button { id, .. }
-            | Self::StyledButton { id, .. } => Some(id.as_str()),
+            | Self::StyledButton { id, .. }
+            | Self::Tabs { id, .. } => Some(id.as_str()),
+        }
+    }
+
+    /// The controls nested directly inside a container control: a `Row`,
+    /// `Column` or `Fields` group, or every page of a `Tabs` strip in page
+    /// order. Empty for any other control.
+    pub fn child_controls(&self) -> Box<dyn Iterator<Item = &DialogControl> + '_> {
+        match self {
+            Self::Row { controls, .. }
+            | Self::Column { controls, .. }
+            | Self::Fields { controls, .. } => Box::new(controls.iter()),
+            Self::Tabs { tabs, .. } => Box::new(tabs.iter().flat_map(|tab| tab.controls.iter())),
+            _ => Box::new(std::iter::empty()),
+        }
+    }
+
+    /// Every control in `controls` and, at any depth, in the rows,
+    /// columns, field groups and tab pages among them: depth first, in
+    /// declaration order, each container before its contents. Hosts use it
+    /// for every look-up by id (bindings, validation, value state), so a
+    /// control placed in a container — a [`DialogControl::Tabs`] page
+    /// included — is found exactly like one at the top.
+    pub fn walk(controls: &[DialogControl]) -> Vec<&DialogControl> {
+        let mut out = Vec::new();
+        let mut stack: Vec<&DialogControl> = controls.iter().rev().collect();
+        while let Some(control) = stack.pop() {
+            out.push(control);
+            let children: Vec<&DialogControl> = control.child_controls().collect();
+            stack.extend(children.into_iter().rev());
+        }
+        out
+    }
+
+    /// A [`DialogControl::Tabs`] strip showing its first page.
+    pub fn tabs(id: impl Into<String>, tabs: Vec<DialogTab>) -> Self {
+        Self::Tabs {
+            id: id.into(),
+            tabs,
+            default_index: 0,
         }
     }
 
@@ -1423,6 +1511,104 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn tabs_roundtrip_and_are_appended_to_the_wire_enum() {
+        // API v54: after HostPagedTable (v51), so every older variant keeps
+        // its tag.
+        let tabs = DialogControl::Tabs {
+            id: "pages".to_string(),
+            tabs: vec![
+                DialogTab::new(
+                    "General",
+                    vec![DialogControl::Text {
+                        id: "name".to_string(),
+                        label: "Name".to_string(),
+                        default: "K1".to_string(),
+                    }],
+                ),
+                DialogTab::new(
+                    "Options",
+                    vec![DialogControl::row(vec![DialogControl::Checkbox {
+                        id: "spare".to_string(),
+                        label: "Spare".to_string(),
+                        default: false,
+                    }])],
+                ),
+            ],
+            default_index: 1,
+        };
+        let bytes = bincode::serialize(&tabs).expect("serialize control");
+        assert_eq!(u32::from_le_bytes(bytes[..4].try_into().unwrap()), 24);
+        assert_eq!(tabs.id(), Some("pages"));
+        let children: Vec<_> = tabs.child_controls().filter_map(|c| c.id()).collect();
+        assert_eq!(children, vec!["name"], "rows stay nested one level down");
+        let dialog = DialogDef::new("Tabs").with_control(tabs.clone());
+        let bytes = bincode::serialize(&dialog).expect("serialize dialog");
+        let restored: DialogDef = bincode::deserialize(&bytes).expect("deserialize dialog");
+        assert_eq!(dialog, restored);
+        // JSON: the same shape, and the default page may be left out.
+        let json = serde_json::to_value(&tabs).expect("tabs to json");
+        let back: DialogControl = serde_json::from_value(json).expect("tabs from json");
+        assert_eq!(back, tabs);
+        let json = serde_json::json!({ "Tabs": { "id": "t", "tabs": [
+            { "title": "A", "controls": [] },
+            { "title": "B", "controls": [{ "InfoText": { "text": "x" } }] }
+        ] } });
+        let parsed: DialogControl = serde_json::from_value(json).expect("default page");
+        assert!(matches!(
+            parsed,
+            DialogControl::Tabs { default_index: 0, ref tabs, .. } if tabs.len() == 2
+        ));
+    }
+
+    #[test]
+    fn walk_descends_rows_fields_and_tab_pages_in_order() {
+        let leaf = |id: &str| DialogControl::Text {
+            id: id.to_string(),
+            label: String::new(),
+            default: String::new(),
+        };
+        let controls = vec![
+            leaf("a"),
+            DialogControl::tabs(
+                "pages",
+                vec![
+                    DialogTab::new("One", vec![DialogControl::row(vec![leaf("b")])]),
+                    DialogTab::new(
+                        "Two",
+                        vec![DialogControl::Fields {
+                            id: "group".to_string(),
+                            title: None,
+                            controls: vec![leaf("c")],
+                            collapsed: false,
+                        }],
+                    ),
+                ],
+            ),
+            leaf("d"),
+        ];
+        let ids: Vec<_> = DialogControl::walk(&controls)
+            .into_iter()
+            .map(|c| c.id().unwrap_or("-"))
+            .collect();
+        assert_eq!(ids, vec!["a", "pages", "-", "b", "group", "c", "d"]);
+    }
+
+    #[test]
+    fn tabs_decode_is_bounded_like_rows() {
+        // Tabs nested in tabs past the budget refuse instead of recursing.
+        let mut control = DialogControl::InfoText {
+            text: "leaf".to_string(),
+            align_h: None,
+        };
+        for _ in 0..MAX_DIALOG_NESTING + 8 {
+            control = DialogControl::tabs("t", vec![DialogTab::new("p", vec![control])]);
+        }
+        let bytes = bincode::serialize(&control).expect("serialize nested tabs");
+        dialog_decode_frame_begin();
+        assert!(bincode::deserialize::<DialogControl>(&bytes).is_err());
     }
 
     #[test]

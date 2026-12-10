@@ -644,12 +644,16 @@ impl OpenCADStudio {
     }
 
     pub(super) fn control_state(&self) -> Value {
+        #[cfg(feature="electrical-project")]
+        let electrical_project=self.project_control_state();
+        #[cfg(not(feature="electrical-project"))]
+        let electrical_project=json!({"enabled":false});
         let tab = &self.tabs[self.active_tab];
         let command = tab.active_cmd.as_deref().map(active_command_metadata);
         let missing_fonts = crate::io::font_repo::missing_shx_fonts(&tab.scene.session.document);
         json!({"ok":true,"protocol":1,"session_id":session_id(),"version":env!("OCS_APP_VERSION"),
             "mode":if self.windows.main_window.is_some(){"gui"}else{"headless"},"enabled":self.control.enabled,
-            "read_only":self.lifecycle.read_only,"missing_fonts":missing_fonts,
+            "read_only":self.lifecycle.read_only,"missing_fonts":missing_fonts,"electrical_project":electrical_project,
             "xrefs":tab.xref_report.iter().map(|(name,path,status)|json!({"name":name,"path":path,"status":status})).collect::<Vec<_>>(),
             "document_id":tab.id,"revision":tab.edit_revision,"geometry_revision":tab.scene.epochs.geometry_epoch,"camera_revision":tab.scene.epochs.camera_generation,
             "hand_seed":format!("{:X}",tab.scene.session.document.header.handle_seed.max(tab.scene.session.document.next_handle())),
@@ -702,12 +706,16 @@ impl OpenCADStudio {
                         }
                     }
                     ocs_plugin_api::dialog::DialogControl::ImageButton { id, label, .. } => json!({"id":id,"kind":"ImageButton","label":label}),
+                    ocs_plugin_api::dialog::DialogControl::Tabs { id, tabs, default_index } => {
+                        let index = crate::ui::window::plugin_dialog::active_tab_index(&panel.choice_values, id, tabs, *default_index);
+                        json!({"id":id,"kind":"Tabs","value":{"index":index,"text":tabs.get(index).map(|tab|tab.title.as_str())},"tabs":tabs.iter().map(|tab|tab.title.as_str()).collect::<Vec<_>>()})
+                    }
                     other => json!({"kind":format!("{:?}",other)}),
                 }).collect::<Vec<_>>()})
             }).collect::<Vec<_>>(),
             "selection":tab.scene.selected_handles_in_order().iter().map(|h|format!("{:X}",h.value())).collect::<Vec<_>>(),
             "selection_revision":self.control.selection_revision,
-            "command":command,"command_owner_client_id":self.control.owner.as_ref().filter(|(owner_tab,_)|*owner_tab==tab.id).map(|(_,owner)|owner.clone()),"modal":self.active_modal.as_ref().map(|m|format!("{m:?}")),"plugin_dialog":self.plugins.plugin_dialog_state.as_ref().map(|dialog|json!({"title":dialog.def.title,"plugin":dialog.plugin_id,"rows":dialog.def.rows,"values":dialog.collect_response_map()})),
+            "save_callback_id":self.control_native_save_callback_id(),"command":command,"command_owner_client_id":self.control.owner.as_ref().filter(|(owner_tab,_)|*owner_tab==tab.id).map(|(_,owner)|owner.clone()),"modal":self.active_modal.as_ref().map(|m|format!("{m:?}")),"plugin_dialog":self.plugins.plugin_dialog_state.as_ref().map(|dialog|json!({"title":dialog.def.title,"plugin":dialog.plugin_id,"rows":dialog.def.rows,"values":dialog.collect_response_map()})),
             "tool_windows":self.tool_ui.tool_windows.iter().map(|t|format!("{:?}",t.kind)).collect::<Vec<_>>(),
             "layout":tab.scene.session.current_layout,
             "block_editor":tab.active_block_edit
@@ -1686,7 +1694,7 @@ impl OpenCADStudio {
                     .map_err(|e| failure("save_failed", e))?;
                     Task::none()
                 } else {
-                    self.prepare_native_save(i);
+                    self.prepare_native_save(i).map_err(|error| failure("save_preparation_failed", error))?;
                     // allow_lossy already acknowledged the drawing properties a
                     // DWG/DXF version drops; a script must not be stopped by that
                     // warning. Converter losses keep their own confirmation.
@@ -6506,6 +6514,87 @@ mod tests {
         drop(host);
         assert!(app.tabs[tab].plugin_disabled_tools.is_empty());
         assert!(app.tabs[tab].plugin_status.is_empty());
+    }
+
+    /// API v54: automation drives a tab strip and the controls on its
+    /// pages, in a plugin dialog and in a dock panel, as a user would.
+    #[test]
+    fn tabs_are_driven_in_plugin_dialogs_and_panels() {
+        use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogTab, PanelDef};
+        let pages = || {
+            DialogControl::tabs(
+                "pages",
+                vec![
+                    DialogTab::new(
+                        "General",
+                        vec![DialogControl::Text {
+                            id: "name".into(),
+                            label: "Name".into(),
+                            default: String::new(),
+                        }],
+                    ),
+                    DialogTab::new(
+                        "Options",
+                        vec![DialogControl::Checkbox {
+                            id: "lit".into(),
+                            label: "Lit".into(),
+                            default: false,
+                        }],
+                    ),
+                ],
+            )
+        };
+        let mut app = OpenCADStudio::new_for_test();
+        let _ = app.automation_op(r#"{"op":"new"}"#);
+        app.open_plugin_dialog(DialogDef::new("Route").with_control(pages()));
+        let action = |app: &mut OpenCADStudio, value: &str| {
+            request(app, json!({"op":"action","name":"plugin_dialog","value":value}))
+        };
+        // A field on a page that is not shown is still reachable.
+        for value in ["lit=1", "name=K-12", "pages=Options"] {
+            let reply = action(&mut app, value);
+            assert_eq!(reply["ok"], true, "{value}: {reply}");
+        }
+        assert_eq!(action(&mut app, "pages=Nowhere")["code"], "invalid_value");
+        let dialog = app.control_state()["plugin_dialog"].clone();
+        assert_eq!(dialog["values"]["lit"], json!({"Bool":true}));
+        assert_eq!(dialog["values"]["name"], json!({"Text":"K-12"}));
+        assert_eq!(dialog["values"]["pages"]["Choice"]["text"], "Options");
+        assert_eq!(action(&mut app, "submit")["ok"], true);
+
+        // A dock panel: the strip takes a page index; the state lists it.
+        app.plugin_panels.insert(
+            "route".into(),
+            crate::ui::window::plugin_panel::PluginPanelState::from_def(
+                PanelDef::new("route", "Route").with_control(pages()),
+            ),
+        );
+        let reply = request(
+            &mut app,
+            json!({"op":"panel_action","panel_id":"route","control_id":"pages","action":"change","value":{"index":1}}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(app.plugin_panels["route"].choice_values["pages"], 1);
+        let refused = request(
+            &mut app,
+            json!({"op":"panel_action","panel_id":"route","control_id":"pages","action":"change","value":{"index":5}}),
+        );
+        assert_eq!(refused["code"], "invalid_request", "{refused}");
+        let reply = request(
+            &mut app,
+            json!({"op":"panel_action","panel_id":"route","control_id":"lit","action":"change","value":true}),
+        );
+        assert_eq!(reply["ok"], true, "a control on a page: {reply}");
+        let fields = app.control_state()["plugin_panels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|panel| panel["id"] == "route")
+            .unwrap()["fields"]
+            .clone();
+        assert_eq!(fields[0]["kind"], "Tabs");
+        assert_eq!(fields[0]["value"]["text"], "Options");
+        assert_eq!(fields[0]["tabs"], json!(["General", "Options"]));
     }
 
     #[test]

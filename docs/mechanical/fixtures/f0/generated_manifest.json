@@ -1,0 +1,57 @@
+{
+  "fixture": "MEC-001-authorial-v1",
+  "head": "05c350046a2d7cc4c7008f3814764430e078f48d",
+  "branch": "feature/electrical",
+  "dirty": true,
+  "validation_started_brasilia": "2026-12-09T18:03:43.461160-03:00",
+  "validated_brasilia": "2026-12-09T18:03:57.521534-03:00",
+  "evidence": "/tmp/opencad-f0-evidence/io-capabilities/combined-frozen.log",
+  "validation_metadata": "/tmp/opencad-f0-evidence/io-capabilities/combined-frozen.json",
+  "native_tests_passed": 19,
+  "real_io_tests_passed": 3,
+  "ignored": 0,
+  "filtered": 0,
+  "sources_stable": true,
+  "selected_c2_combinations": 13,
+  "codec": "opencaddocument@78f2bc0290c30343117badc47340607285927048",
+  "acadrust": "0ae3e9a9abe616487665b7fa60facb9a36aac916",
+  "fixture_rs_sha256": "e9e2561b653a55ebb8a889af5e052ed82cecaf2ebe2e58b8d88995fd58a3d896",
+  "source_sha256": {
+    ".cargo/config.toml": "65a89874dcb389d65938290a44eb4bd94e7cb17edf0e6eced86779d99e45a929",
+    "Cargo.lock": "8b193aa7845a913a3d66808d64df150cc0b64bc5bbce5fb7821e3c016974956a",
+    "Cargo.toml": "77a34131033d25ff1bb163e13cc2ea1604363597892f7d86032429a0670c5d21",
+    "crates/ocs_io/Cargo.toml": "40795e2599df1c80035db95661f1b2763b69f06eeb81f2e2067c684d7603d16f",
+    "crates/ocs_io/src/io/mod.rs": "d27c81298dc1eba18692e350d277d0901e514a47a7b6e182a36c38be793c3b33",
+    "crates/ocs_mechanical/src/audit.rs": "c10f0cc58fee5ff444bd2dbf382f1c7a006a36e6110c7f4d36150fd6b5f6f836",
+    "crates/ocs_mechanical/src/document.rs": "737000c06f26972819250dad62497c278e0587a41aacefa128f1ec21ce1d8f5f",
+    "crates/ocs_mechanical/src/lib.rs": "aae61bb52564ccfaaf646e2adf2fe820d5cb9e9b9d603d8ceb0ca0f6cb4c765e",
+    "crates/ocs_mechanical/src/model.rs": "dd62bc1943e336e8660919ec82f4c2d44201cb17e39ec637a2205d8d880b5bab",
+    "crates/ocs_save/src/legacy_dwg_units.rs": "9caefc0754017d47892a9e2b056156ca1a834c60858d289f003602519d7e733d",
+    "crates/ocs_save/src/lib.rs": "84efd06d1e6deb263fada6aa82357587cd89c2fe20fc404ef250428700385e10",
+    "crates/ocs_session/Cargo.toml": "1cd644f15863de96ab85c509a98df8b4acea3d861ed40aaf6aea679a6b713c19",
+    "crates/ocs_session/src/mechanical/copy.rs": "0e4e2bf5e0d8047241b61539c0fefe69dfe0711307c82b062515c5fc10c3ec32",
+    "crates/ocs_session/src/mechanical/mod.rs": "7087b25d553bd6263c1a97ec7f8985f8f7d550db777633d41ff2b00bbfdcbfc4",
+    "crates/ocs_session/src/mechanical/storage.rs": "db99acf62fb8fa717d9fff1a9c26256c5c7823b1993ea8898b20c9364ebb5e44",
+    "crates/ocs_session/src/mechanical/tests.rs": "51b0137675cc100080060061e0d9b70beff0a0460a8c92d1bd20066c3c2ad125",
+    "crates/ocs_session/tests/mechanical_f0_io.rs": "a18627863eb718d785c495f2925d04c1fbbc911fdb20fe6c335c0e488476d2b3",
+    "crates/ocs_web_worker/src/lib.rs": "2f0441db8bbc03da96ae844db4e5696899ddc09eec02be9f2f067d0f934eda46",
+    "docs/mechanical/fixtures/f0/expected.json": "5bc0e633e24ed05a4c07503a5b392fa3c0a1706eabb1ce23a9f0ad047a1d3109",
+    "docs/mechanical/fixtures/f0/fixture.rs": "e9e2561b653a55ebb8a889af5e052ed82cecaf2ebe2e58b8d88995fd58a3d896",
+    "docs/mechanical/fixtures/f0/io_harness.rs": "64ed420a8526de2196ec83ef5710d6dcade8971e4f30ab08d51873f59646241d",
+    "docs/mechanical/fixtures/f0/run_all.py": "4573fbabe796850d5ac3632d957d732bdaecc7794235528dc1f4d95a3cffd357",
+    "docs/mechanical/fixtures/f0/run_real_io.py": "23a8f972d4e2ae8be8bf951012ef1e754758e421f937c81b370a9a7676917574",
+    "docs/mechanical/fixtures/f0/run_validation.py": "a917dcb3b02f06d98b9f4f054005824fc33c51bbf2b3fe8768797b7154536c0e"
+  },
+  "files": {
+    "MEC001_autoral_AC1032.dwg": {
+      "bytes": 25260,
+      "sha256": "f599fa8fb19cf202ac1f0635f4096cdd416cd0a78617dc569a0ac523f74a8e10",
+      "source_evidence": "real-io-dwg-2018-pass2.dwg"
+    },
+    "MEC001_autoral_AC1032.dxf": {
+      "bytes": 88041,
+      "sha256": "3c8275fa87037b45910645e5b99816f58cc0213ce0a96e0351e8134871a0d965",
+      "source_evidence": "real-io-dxf-2018-pass2.dxf"
+    }
+  }
+}

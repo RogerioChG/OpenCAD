@@ -31,6 +31,8 @@ pub mod files_palette;
 pub mod date_field;
 pub mod browser;
 pub mod count_palette;
+pub mod electrical_panel;
+pub mod electrical_project;
 pub mod cui_transfer;
 pub mod design_center;
 pub mod dim_inspect_dialog;

@@ -19,7 +19,7 @@ fn warning(app: &OpenCADStudio) -> Element<'_, Message> {
         Space::new().width(Fill).height(Fill),
         "Save warning",
         app.modal_content().expect("conversion warning"),
-        Message::SaveWarning(SaveWarningMsg::ConversionLossBack),
+        app.conversion_loss_back_message(),
         Vector::ZERO,
         crate::ui::modal::ModalOptions::STANDARD,
     )
@@ -65,10 +65,10 @@ fn conversion_loss_short_list_keeps_compact_dialog_and_existing_actions() {
         let messages: Vec<_> = ui.into_messages().collect();
         assert!(messages
             .iter()
-            .any(|message| matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossProceed))));
+            .any(|message| is_conversion_loss_proceed(message)));
         assert!(messages
             .iter()
-            .any(|message| matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossBack))));
+            .any(|message| is_conversion_loss_back(message)));
     });
 }
 
@@ -112,7 +112,7 @@ fn conversion_loss_long_list_scrolls_without_moving_actions() {
                 .expect("back remains clickable");
             assert!(ui
                 .into_messages()
-                .any(|message| matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossBack))));
+                .any(|message| is_conversion_loss_back(message)));
         }
     });
 }
@@ -282,7 +282,7 @@ mod drawing_properties_loss {
         let mut app = app_with_properties();
         let before = app.tabs[0].scene.session.document.summary_info.clone();
         let _ = save_as(&mut app, &path, document::DxfVersion::AC1015);
-        let _ = run(app.update(Message::SaveWarning(SaveWarningMsg::ConversionLossProceed)));
+        let _ = run(app.update(app.conversion_loss_proceed_message()));
         assert_eq!(app.active_modal, None);
         assert!(path.exists(), "the held-back save is replayed");
         assert_eq!(app.tabs[0].scene.session.document.summary_info, before);
@@ -295,7 +295,7 @@ mod drawing_properties_loss {
         let path = scratch.0.join("old.dwg");
         let mut app = app_with_properties();
         let _ = save_as(&mut app, &path, document::DxfVersion::AC1015);
-        let _ = app.update(Message::SaveWarning(SaveWarningMsg::ConversionLossBack));
+        let _ = app.update(app.conversion_loss_back_message());
         assert_eq!(app.active_modal, None);
         assert!(!path.exists());
         assert!(
@@ -394,4 +394,20 @@ mod drawing_properties_loss {
         let _ = run(task);
         assert_eq!(app.active_modal, None);
     }
+}
+
+fn is_conversion_loss_proceed(message: impl std::borrow::Borrow<Message>) -> bool {
+    let message = message.borrow();
+    #[cfg(not(target_arch = "wasm32"))]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossProceed(_))) }
+    #[cfg(target_arch = "wasm32")]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossProceed)) }
+}
+
+fn is_conversion_loss_back(message: impl std::borrow::Borrow<Message>) -> bool {
+    let message = message.borrow();
+    #[cfg(not(target_arch = "wasm32"))]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossBack(_))) }
+    #[cfg(target_arch = "wasm32")]
+    { matches!(message, Message::SaveWarning(SaveWarningMsg::ConversionLossBack)) }
 }

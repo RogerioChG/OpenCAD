@@ -176,6 +176,13 @@ impl Symbol {
         self.role == Role::Parent && library().iter().any(|s| s.role == Role::Child && s.family_jic == self.family_jic)
     }
 
+    /// Whether this is a coil whose contacts are drawn as its children
+    /// (relay, timer and motor-starter coils). A motor, a pilot light or a
+    /// breaker is a parent without contacts, whatever its family letter.
+    pub fn is_coil(&self) -> bool {
+        self.role == Role::Parent && self.contact.is_none() && COIL_FAMILIES_JIC.contains(&self.family_jic)
+    }
+
     /// The connection-point attributes (`X?TERMnn`): the digit is the side a
     /// wire comes from — 4 left, 1 right, 2 top, 8 bottom.
     pub fn connection_tags(&self, vertical: bool) -> [String; 2] {
@@ -529,6 +536,13 @@ macro_rules! sym {
         }
     };
 }
+
+/// JIC families of the library's coils (see [`Symbol::is_coil`]).
+const COIL_FAMILIES_JIC: [&str; 3] = ["CR", "TD", "M"];
+
+/// Type codes (block name characters 2–3) of AutoCAD Electrical's coil
+/// symbols: control relays, timers and motor starters.
+pub const COIL_TYPE_CODES: [&str; 4] = ["CR", "TD", "TR", "MS"];
 
 const NO: Option<Contact> = Some(Contact::No);
 const NC: Option<Contact> = Some(Contact::Nc);

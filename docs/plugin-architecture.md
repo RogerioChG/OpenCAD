@@ -376,6 +376,31 @@ the plugin. The restart waits while a plugin command or plugin dialog is
 open. Like a restart of OCS, it clears what the plugin held in memory; a
 panel the plugin registers again keeps its place and stays open.
 
+### Tabbed dialogs and panels (API v54)
+
+`DialogControl::Tabs { id, tabs: Vec<DialogTab>, default_index }` groups a
+dialog's or a dock panel's controls into pages (`DialogTab { title,
+controls }`, `DialogControl::tabs(id, pages)` for the first page). It is
+appended at the wire tail (bincode tag 24), so a v53 host cannot decode it
+and a plugin that sends it declares v54. JSON tooling writes it as
+`{"Tabs": {"id": "pages", "tabs": [{"title": "General", "controls": [...]}]}}`;
+`default_index` may be left out.
+
+- Only the active page is drawn, but every page keeps its controls' state.
+  Their values are collected flat into the response (and the panel
+  snapshot) exactly as if they sat outside the tabs — like `Row`/`Column`,
+  unlike `Fields`, which nests its values.
+- The strip reports its active page under `id` as a `DialogValue::Choice`
+  (page index and title). A click on a tab reports `"change"` with that
+  value; a value update of `id` with a `Choice` switches the page (an index
+  past the last page shows the last one).
+- Control ids are one namespace across all pages; the host's look-ups by id
+  (choices, file and date fields, tables, host-paged table bindings and
+  their grant checks, automation `plugin_dialog` / `panel_action`) descend
+  into every page. `DialogControl::walk` gives the same depth-first walk.
+- Automation: `panel_action` takes `{"action":"change","value":{"index":n}}`
+  on a strip; the `plugin_dialog` action takes `<id>=<page title or index>`.
+
 ### XDATA — domain persistence
 
 Store domain data on entities as XDATA (under your `xdata_apps` ids), not in a

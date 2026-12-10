@@ -4,6 +4,7 @@
 //! knows nothing of either.
 
 pub mod named_parameters;
+pub mod mechanical;
 pub mod parametric_constraints;
 pub mod reference_only;
 pub mod annotative;

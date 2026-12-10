@@ -254,8 +254,28 @@ pub(super) fn copy_definition(
         target.header.handle_seed = floor - 1;
         target.allocate_handle();
     }
+    // A new member can have been authored after the source's terminator.
+    // Preserve the actual ENDBLK (including metadata and references), but
+    // allocate its copied identity after the copied body, before checkpointing.
+    let mut end_markers = FxHashSet::default();
+    for (record, _) in &records {
+        match source.get_entity(record.block_end_handle) {
+            Some(EntityType::BlockEnd(marker))
+                if marker.common.owner_handle.is_null()
+                    || marker.common.owner_handle == record.handle => {
+                end_markers.insert(record.block_end_handle);
+            }
+            Some(_) => return Err(format!(
+                "Save Block As: definition {} has an invalid or foreign terminator.",
+                record.name
+            )),
+            // Keep the existing repair for absent delimiters: the fresh
+            // fallback below is allocated after all existing source identities.
+            None => {}
+        }
+    }
     let mut identities: Vec<_> = identities.into_iter().collect();
-    identities.sort_by_key(|h| h.value());
+    identities.sort_by_key(|h| (end_markers.contains(h), h.value()));
     let handles: FxHashMap<_, _> = identities
         .into_iter()
         .map(|h| (h, target.allocate_handle()))
@@ -586,4 +606,58 @@ pub(super) fn copy_definition(
         document: target,
         handles,
     })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod marker_copy_tests {
+    use super::*;
+    use document::entities::Line;
+    use document::types::Vector3;
+
+    #[test]
+    fn copied_end_markers_follow_added_members_and_keep_metadata() {
+        let mut app = crate::app::OpenCADStudio::new_for_test();
+        let new = app.automation_op(r#"{"op":"new"}"#);
+        assert_eq!(new["ok"], true, "{new}");
+        let i = app.active_tab;
+        app.tabs[i].scene.define_block_raw("SOURCE", Vector3::ZERO,
+            vec![EntityType::Line(Line::from_points(Vector3::ZERO, Vector3::UNIT_X))]);
+        let record = app.tabs[i].scene.session.document.block_records.get("SOURCE").unwrap().clone();
+        let checkpoint = app.tabs[i].scene.session.document.clone();
+        let mut app_id = document::tables::AppId::new("TERM_METADATA");
+        app_id.handle = app.tabs[i].scene.session.document.allocate_handle();
+        app.tabs[i].scene.session.document.app_ids.add(app_id).unwrap();
+        let mut xdata = document::xdata::ExtendedDataRecord::new("TERM_METADATA");
+        xdata.add_value(document::xdata::XDataValue::String("authored marker data".into()));
+        app.tabs[i].scene.session.document.get_entity_mut(record.block_end_handle).unwrap()
+            .common_mut().extended_data.add_record(xdata);
+        let mut added = Line::from_points(Vector3::ZERO, Vector3::new(3.0, 4.0, 0.0));
+        added.common.owner_handle = record.handle;
+        let member = app.tabs[i].scene.session.document.add_entity(EntityType::Line(added)).unwrap();
+        let source_record = app.tabs[i].scene.session.document.block_records.get_mut("SOURCE").unwrap();
+        if !source_record.entity_handles.contains(&member) { source_record.entity_handles.push(member); }
+        assert!(record.block_end_handle.value() < member.value(),
+            "fixture really grew after its original terminator");
+        let source = &app.tabs[i].scene.session.document;
+        let copied = copy_definition(source, checkpoint.clone(), "SOURCE", "COPY").unwrap();
+        let next = copied.document.block_records.get("COPY").unwrap();
+        assert!(next.entity_handles.iter().all(|h| h.value() < next.block_end_handle.value()));
+        assert_eq!(next.block_end_handle, copied.handles[&record.block_end_handle]);
+        let mut expected = source.get_entity(record.block_end_handle).unwrap().clone();
+        expected.common_mut().handle = next.block_end_handle;
+        expected.common_mut().owner_handle = next.handle;
+        expected.common_mut().raw_record = None;
+        assert_eq!(copied.document.get_entity(next.block_end_handle), Some(&expected),
+            "copy retains complete authored terminator metadata, not an empty replacement");
+
+        let mut foreign = source.clone();
+        let other_owner = foreign.header.model_space_block_handle;
+        foreign.get_entity_mut(record.block_end_handle).unwrap().common_mut().owner_handle = other_owner;
+        assert!(copy_definition(&foreign, checkpoint.clone(), "SOURCE", "FOREIGN")
+            .err().unwrap().contains("invalid or foreign terminator"));
+        let mut invalid = source.clone();
+        invalid.block_records.get_mut("SOURCE").unwrap().block_end_handle = member;
+        assert!(copy_definition(&invalid, checkpoint, "SOURCE", "INVALID")
+            .err().unwrap().contains("invalid or foreign terminator"));
+    }
 }

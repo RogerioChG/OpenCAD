@@ -2,7 +2,7 @@
 //! button; typing a tab's code opens it and shows the codes of its buttons.
 //! A button runs, a dropdown or slide-out opens and shows the codes of its
 //! items, and Esc goes back one level. The codes come from the reference
-//! ribbon; buttons it has no counterpart for get none.
+//! ribbon, with dedicated codes for OpenCAD's mechanical tools.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -290,6 +290,7 @@ fn tab_code(module: &str) -> Option<&'static str> {
         // The reference keeps these panels on its Home tab; here they have
         // a tab of their own, reached with C.
         "civil" => "C",
+        "mechanical" => "ME",
         _ => return None,
     })
 }
@@ -359,6 +360,18 @@ pub(super) fn qat_codes(items: &[super::layout::QatItem]) -> Vec<Option<String>>
 /// command. When two buttons share a code the earlier entry runs, as the
 /// reference's command for that code.
 const CODES: &[(&str, &str, &str)] = &[
+    // Native mechanical tools (no reference-ribbon codes to preserve).
+    ("mechanical", "OCMSETUP", "SP"),
+    ("mechanical", "OCMPARTREF", "PR"),
+    ("mechanical", "OCMPARTEDIT", "PE"),
+    ("mechanical", "OCMVIEWREF", "PV"),
+    ("mechanical", "OCMBOM", "BM"),
+    ("mechanical", "OCMPARTSLIST", "PL"),
+    ("mechanical", "OCMBALLOON", "BA"),
+    ("mechanical", "OCMRENUMBER", "RN"),
+    ("mechanical", "OCMITEMNUMBER", "IN"),
+    ("mechanical", "OCMAUDIT", "AU"),
+    ("mechanical", "OCMUPDATE", "UP"),
     // Draw (the reference Home tab).
     ("draw", "Draw", "DW"),
     ("draw", "LINE", "LI"),
@@ -1713,6 +1726,101 @@ mod tests {
 
     fn some(list: &[&str]) -> Vec<Option<String>> {
         list.iter().map(|code| Some(code.to_string())).collect()
+    }
+
+    #[test]
+    fn mechanical_keytips_cover_the_tab_and_every_public_tool_without_collisions() {
+        let ribbon = Ribbon::default();
+        let tabs = ribbon.tab_tips();
+        let tab = tabs.iter().find(|tip| tip.target == "mechanical").unwrap();
+        let tab_code = tab
+            .code
+            .as_deref()
+            .expect("mechanical tab must be reachable");
+        for other in tabs.iter().filter(|tip| tip.target != "mechanical") {
+            if let Some(code) = other.code.as_deref() {
+                assert!(!code.starts_with(tab_code) && !tab_code.starts_with(code));
+            }
+        }
+        let super::Action::Tab(index) = tab.action else {
+            panic!("tab keytip must select its module")
+        };
+        let tips = ribbon.module_tips(index);
+        let commands = crate::modules::mechanical::COMMANDS;
+        let tools: Vec<_> = tips
+            .iter()
+            .filter(|tip| commands.contains(&tip.target.as_ref()))
+            .collect();
+        assert_eq!(tools.len(), commands.len());
+        let mut codes = std::collections::BTreeSet::new();
+        for command in commands {
+            let tip = tools.iter().find(|tip| tip.target == *command).unwrap();
+            let code = tip
+                .code
+                .as_deref()
+                .expect("every mechanical tool needs a keytip");
+            assert!(!code.is_empty());
+            assert!(codes.insert(code), "duplicate mechanical keytip {code}");
+        }
+        for a in &codes {
+            for b in &codes {
+                assert!(a == b || !a.starts_with(*b), "ambiguous keytip prefix");
+            }
+        }
+    }
+
+    #[test]
+    fn mechanical_keytips_resolve_from_tab_to_each_original_command_event() {
+        for command in crate::modules::mechanical::COMMANDS {
+            let mut ribbon = Ribbon::default();
+            // Set only this ribbon's state; avoid process-wide Alt/focus state.
+            ribbon.keytips = Some(super::State {
+                top: true,
+                path: vec![],
+                typed: String::new(),
+                refocus: false,
+            });
+            let tab_code = ribbon
+                .tab_tips()
+                .into_iter()
+                .find(|tip| tip.target == "mechanical")
+                .unwrap()
+                .code
+                .unwrap();
+            for ch in tab_code.chars() {
+                assert!(matches!(
+                    ribbon.keytip_type(Some(&ch.to_string())),
+                    super::KeyTipStep::Stay
+                ));
+            }
+            assert_eq!(ribbon.modules[ribbon.active].id(), "mechanical");
+            assert!(!ribbon.keytips.as_ref().unwrap().top);
+            let tool_code = ribbon
+                .keytip_list()
+                .into_iter()
+                .find(|tip| tip.target == *command)
+                .unwrap()
+                .code
+                .unwrap();
+            let mut chars = tool_code.chars().peekable();
+            while let Some(ch) = chars.next() {
+                let step = ribbon.keytip_type(Some(&ch.to_string()));
+                if chars.peek().is_some() {
+                    assert!(matches!(step, super::KeyTipStep::Stay));
+                } else {
+                    let super::KeyTipStep::Run(crate::ui::message::Message::Ribbon(
+                        crate::ui::ribbon::RibbonMsg::ToolClick { tool_id, event },
+                    )) = step
+                    else {
+                        panic!("mechanical keytip must run {command}")
+                    };
+                    assert_eq!(tool_id, *command);
+                    assert!(
+                        matches!(event, crate::modules::ModuleEvent::Command(value) if value == *command)
+                    );
+                }
+            }
+        }
     }
 
     #[test]

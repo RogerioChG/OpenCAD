@@ -5,6 +5,7 @@
 //! before it reaches the bridge), so the two cannot drift apart.
 
 pub const ACTION_NAMES: &[&str] = &[
+    "electrical_project",
     "close_modal",
     "recovery_accept",
     "conversion_loss_save_anyway",

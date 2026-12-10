@@ -47,6 +47,23 @@ fn start(app: &mut OpenCADStudio, handle: Handle) {
     );
 }
 
+/// The middle of cell (`row`, `column`) of the fixture's unrotated,
+/// downward table, from its current column widths and row heights: where a
+/// user clicks to edit the cell as it is drawn.
+fn cell_middle(app: &OpenCADStudio, handle: Handle, row: usize, column: usize) -> DVec3 {
+    let Some(EntityType::Table(table)) = app.tabs[app.active_tab].scene.session.document.get_entity(handle)
+    else {
+        panic!("table")
+    };
+    let left: f64 = table.columns[..column].iter().map(|c| c.width).sum();
+    let top: f64 = table.rows[..row].iter().map(|r| r.height).sum();
+    DVec3::new(
+        table.insertion_point.x + left + table.columns[column].width / 2.0,
+        table.insertion_point.y - top - table.rows[row].height / 2.0,
+        table.insertion_point.z,
+    )
+}
+
 fn source(app: &OpenCADStudio, handle: Handle) -> String {
     let Some(EntityType::Table(table)) = app.tabs[app.active_tab].scene.session.document.get_entity(handle)
     else {
@@ -527,9 +544,10 @@ fn a_field_in_one_cell_leaves_the_other_cells_editable() {
     let _ = app.on_field_dialog(FieldDialogMsg::Ok);
     assert!(app.commit_table_cell_editor());
     let _ = app.dispatch_command("TABLEDIT");
-    let _ = app.feed_command(crate::command::StepInput::Point(DVec3::new(
-        30.0, -15.0, 0.0,
-    )));
+    // Pick the middle of B2 where it is drawn now: committing A1 fits row 1
+    // to the wrapped text of its cells, so B2 need not start at y = -10.
+    let middle = cell_middle(&app, handle, 1, 1);
+    let _ = app.feed_command(crate::command::StepInput::Point(middle));
     let cell = app.table_edit_ui.table_cell_editor.as_ref().map(|c| (c.row, c.column));
     assert_eq!(cell, Some((1, 1)), "the plain cell B2 must be open");
     app.mtext_type("typed");
@@ -557,11 +575,10 @@ fn table_of_every_kind() -> (OpenCADStudio, Handle) {
         vec![("Job No".into(), "42".into())];
     let open = |app: &mut OpenCADStudio, row: usize, column: usize| {
         let _ = app.dispatch_command("TABLEDIT");
-        let _ = app.feed_command(crate::command::StepInput::Point(DVec3::new(
-            20.0 * column as f64 + 10.0,
-            -(10.0 * row as f64 + 5.0),
-            0.0,
-        )));
+        // The middle of the cell as drawn now: a committed cell fits its
+        // row to the wrapped text, so rows need not stay 10 high.
+        let middle = cell_middle(app, handle, row, column);
+        let _ = app.feed_command(crate::command::StepInput::Point(middle));
         assert_eq!(
             app.table_edit_ui.table_cell_editor
                 .as_ref()

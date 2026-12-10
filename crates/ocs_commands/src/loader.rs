@@ -385,6 +385,36 @@ pub async fn open_bytes_web(
     }
 }
 
+/// Open a project source already registered by the host after OPFS preflight.
+/// This never registers a bare filename or reads any OPFS/FS/network itself.
+/// display_path must EXACTLY match the namespace root plus the key's path.
+#[cfg(target_arch = "wasm32")]
+pub async fn open_project_bytes_web(
+    key: crate::io::xref::project_sources::ProjectSourceKey,
+    display_path: String,
+    progress: Arc<OpenProgressState>,
+) -> WebOpenOutcome {
+    use crate::io::xref::project_sources as project;
+    let ext = key.relative_path().rsplit('.').next().unwrap_or_default();
+    let format = if ext.eq_ignore_ascii_case("dwg") || ext.eq_ignore_ascii_case("dxf") { Ok(()) }
+        else { Err("Project source opening currently supports DWG/DXF only".to_owned()) };
+    let snapshot = format.and_then(|()| project::validate_display_path(&key, &display_path))
+        .and_then(|()| project::project_source(&key));
+    let (size_bytes, result, recovery_bytes) = match snapshot {
+        Err(error) => (0, Err(OpenLoadError::from(error)), None),
+        Ok(source) => {
+            let size = source.bytes.len() as u64;
+            let result = load_web_bytes_with_project(&display_path, &source.bytes,
+                progress, false, "", None, Some(&source)).await;
+            let recovery = result.as_ref().err().is_some_and(|error| error.recovery_available)
+                .then(|| Arc::<[u8]>::from(source.bytes.as_slice()));
+            (size, result, recovery)
+        }
+    };
+    WebOpenOutcome { name: display_path, size_bytes, result, recovery_bytes,
+        cache_bytes: None, record_recent: false }
+}
+
 /// Reopen a browser-private recent copy without showing the file picker.
 #[cfg(target_arch = "wasm32")]
 pub async fn open_recent_web(path: PathBuf, progress: Arc<OpenProgressState>) -> WebOpenOutcome {
@@ -465,8 +495,28 @@ async fn load_web_bytes(
     progress: Arc<OpenProgressState>,
     recovery_mode: bool,
     initial_error: &str,
-    mut initial_stats: Option<document::ReadStats>,
+    initial_stats: Option<document::ReadStats>,
 ) -> Result<OpenedDrawing, OpenLoadError> {
+    if crate::io::xref::project_sources::is_project_path(name)
+        || crate::io::xref::project_sources::is_project_display_path(name) {
+        return Err(OpenLoadError::from("Qualified project sources require open_project_bytes_web and an active generation".to_owned()));
+    }
+    load_web_bytes_with_project(name, bytes, progress, recovery_mode, initial_error, initial_stats, None).await
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn load_web_bytes_with_project(
+    name: &str,
+    bytes: &[u8],
+    progress: Arc<OpenProgressState>,
+    recovery_mode: bool,
+    initial_error: &str,
+    mut initial_stats: Option<document::ReadStats>,
+    project: Option<&crate::io::xref::project_sources::ProjectSourceSnapshot>,
+) -> Result<OpenedDrawing, OpenLoadError> {
+    if let Some(source) = project {
+        crate::io::xref::project_sources::validate_display_path(&source.key, name).map_err(OpenLoadError::from)?;
+    }
     progress.set(OPEN_PHASE_PARSING, 1000, 0, 1);
     let is_ifccad = is_ifccad_path(Path::new(name), Some(bytes));
     let (outcome, mut source_sha256, ifccad_session) = if is_ifccad {
@@ -502,6 +552,11 @@ async fn load_web_bytes(
             }
         }
     };
+    if let Some(source) = project {
+        // The worker awaited; close/replace must invalidate its result before
+        // touching the source document or publishing any parsed dependency.
+        crate::io::xref::project_sources::validate_display_path(&source.key, name).map_err(OpenLoadError::from)?;
+    }
     let mut outcome = outcome;
     if let Some(initial_stats) = initial_stats.take() {
         merge_read_diagnostics(&mut outcome.stats, initial_stats);
@@ -528,7 +583,16 @@ async fn load_web_bytes(
     // registry (see `resolve_web_xrefs`) before the caches snapshot the
     // document, so merged xref geometry is part of the caches — the same
     // phase order the native open uses.
-    let xref_infos = resolve_web_xrefs(&mut doc, progress.clone(), ifccad_session.as_ref()).await;
+    let xref_infos = if let Some(source) = project {
+        // Qualified paths are ephemeral resolver identities, never the tab's
+        // persisted current_path/source_path or the authored CAD locators.
+        doc.source_path = Some(source.key.virtual_path());
+        let result = resolve_project_web_xrefs(&mut doc, source, progress.clone()).await;
+        doc.source_path = Some(name.to_owned());
+        result?
+    } else {
+        resolve_web_xrefs(&mut doc, progress.clone(), ifccad_session.as_ref()).await
+    };
     let mut caches = crate::scene::build_derived_caches(&doc);
     caches.read_stats = Some(outcome.stats);
     caches.xrefs = xref_infos;
@@ -539,6 +603,48 @@ async fn load_web_bytes(
     progress.set(OPEN_PHASE_FINALIZING, 9900, 1, 1);
     let path = PathBuf::from(name);
     Ok((name.to_string(), path, doc, caches, ifccad_session))
+}
+
+/// Worker preparation traverses qualified resources, including nested ../
+/// references. Missing bytes/invalid paths are explicit errors, never guesses.
+/// The pure planner shared with native unit tests bounds count/depth/cycles.
+#[cfg(target_arch = "wasm32")]
+async fn resolve_project_web_xrefs(
+    doc: &mut Document,
+    root: &crate::io::xref::project_sources::ProjectSourceSnapshot,
+    progress: Arc<OpenProgressState>,
+) -> Result<Vec<crate::io::xref::XrefInfo>, OpenLoadError> {
+    use crate::io::xref::project_sources as project;
+    let mut preparation = project::ProjectPreparation::new(root.key.clone());
+    preparation.add_document(&root.key, doc).map_err(OpenLoadError::from)?;
+    let mut completed = 0;
+    while let Some(key) = preparation.next_source() {
+        project::project_source(&root.key).map_err(OpenLoadError::from)?;
+        let snapshot = project::project_source(&key).map_err(OpenLoadError::from)?;
+        let name = project::display_path(&key).map_err(OpenLoadError::from)?;
+        // Project preparation is deliberately strict. Recovery/unsupported
+        // dependencies need an explicit host decision, not a sync UI fallback.
+        let (outcome, _) = web_worker::parse_document(&name, &snapshot.bytes, false, "")
+            .await.map_err(|error| OpenLoadError::from(error.message))?;
+        project::project_source(&root.key).map_err(OpenLoadError::from)?;
+        project::project_source(&key).map_err(OpenLoadError::from)?;
+        preparation.add_document(&key, &outcome.document).map_err(OpenLoadError::from)?;
+        project::cache_project_parsed(&snapshot, outcome).map_err(OpenLoadError::from)?;
+        completed += 1;
+        progress.set(OPEN_PHASE_XREF, 5900, completed, completed + 1);
+    }
+    preparation.finish().map_err(OpenLoadError::from)?;
+    // No await from this generation check through the synchronous merge.
+    // Wasm requests cannot replace the namespace between the check and merge.
+    project::project_source(&root.key).map_err(OpenLoadError::from)?;
+    let xref_progress: Arc<dyn Fn(usize, usize) + Send + Sync> = {
+        let progress = Arc::clone(&progress);
+        Arc::new(move |completed, total| progress.set(OPEN_PHASE_XREF, 5900, completed, total))
+    };
+    let infos = crate::io::xref::resolve_xrefs_with_progress_in_session(
+        doc, Path::new(&root.key.virtual_base_dir()), Some(xref_progress), None);
+    project::project_source(&root.key).map_err(OpenLoadError::from)?;
+    Ok(infos)
 }
 
 /// Web: resolve the XREF blocks inside a freshly opened drawing against the

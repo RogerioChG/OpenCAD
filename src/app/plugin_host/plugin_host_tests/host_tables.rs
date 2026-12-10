@@ -1256,3 +1256,83 @@ fn an_exhausted_budget_refuses_the_pages_and_shows_a_bounded_refusal_in_the_stat
         "the next page refuses too: {outcome:?}"
     );
 }
+
+/// `panel` with its controls moved onto the second page of a tab strip
+/// (API v54), behind a first page with a plain field.
+fn in_a_tab_page(panel: PanelDef) -> PanelDef {
+    use ocs_plugin_api::dialog::DialogTab;
+    let mut nested = PanelDef::new(panel.id.clone(), panel.title.clone());
+    nested.controls = vec![DialogControl::tabs(
+        "pages",
+        vec![
+            DialogTab::new(
+                "General",
+                vec![DialogControl::Text {
+                    id: "note".to_owned(),
+                    label: "Note".to_owned(),
+                    default: String::new(),
+                }],
+            ),
+            DialogTab::new("Data", panel.controls),
+        ],
+    )];
+    nested
+}
+
+/// A host-paged table on a tab page is bound, fetched, committed and
+/// validated exactly like one at the top of the panel: every look-up of a
+/// binding walks the tab pages (API v54).
+#[test]
+fn a_table_on_a_tab_page_is_bound_fetched_committed_and_validated() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    let first = {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(1.0, 2.0, 3.0),
+            Some("first"),
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let _capable = crate::plugin::writes::install_test_declarations(
+        "acme.points",
+        r#"{"capabilities":["entity.write.cogo_point@1"]}"#,
+    );
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    let panel = in_a_tab_page(points_panel("points", true, &grant));
+    // Binding: found on the page.
+    let binding =
+        crate::app::plugin_host::host_tables::HostTableBinding::of(&panel.controls, "points")
+            .expect("the binding on the tab page");
+    assert_eq!(binding.grant_id.as_deref(), Some(grant.as_str()));
+    // Fetch: the registration serves the first page of the nested table.
+    assert!(register(&mut app, "acme.points", panel));
+    let view = &app.plugin_panels["survey"].host_tables["points"];
+    assert_eq!(view.rows.len(), 1, "{:?}", view.status);
+    assert_eq!(view.rows[0].cells[2], "first");
+    // Commit: the direct cell write reaches the drawing as one step.
+    let undo_before = app.tabs[0].history.undo_stack.len();
+    commit_cell(&mut app, "survey", "points", 0, 2, "changed on a page");
+    assert_eq!(
+        stored_description(&app, first),
+        Some("changed on a page".to_owned())
+    );
+    assert_eq!(app.tabs[0].history.undo_stack.len(), undo_before + 1);
+    // Validation: an over-cap binding on a page is refused like one at
+    // the top, and so is a page binding naming no grant of the owner.
+    let mut over = points_panel("grid", false, &grant);
+    if let DialogControl::HostPagedTable { args_json, .. } = &mut over.controls[0] {
+        *args_json = r#"{"kind":"cogo_point","range":{"limit":201}}"#.to_owned();
+    }
+    let over = in_a_tab_page(over);
+    let reason = crate::app::plugin_host::host_tables::validate_host_table_bindings(&over.controls)
+        .expect_err("the page binding is checked");
+    assert!(reason.contains("1 to 200"), "{reason}");
+    let foreign = in_a_tab_page(points_panel("grid", false, "OCSGR1-not-held"));
+    let reason = table_grant_reason(&mut app, "acme.points", &foreign);
+    assert!(reason.contains("grid"), "{reason}");
+}

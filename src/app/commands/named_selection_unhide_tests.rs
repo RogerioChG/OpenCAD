@@ -202,6 +202,22 @@ fn unhide_does_not_mark_the_drawing_modified() {
     assert!(!app.tabs[i].dirty);
 }
 
+#[test]
+fn undoing_and_redoing_unhide_does_not_mark_the_drawing_modified() {
+    let (mut app, lines) = two_sets();
+    pick(&mut app, "A");
+    send(&mut app, Msg::Hide);
+    let i = app.active_tab;
+    app.tabs[i].dirty = false;
+    send(&mut app, Msg::Unhide);
+    app.undo_steps(1);
+    assert!(hidden(&app, lines[0]), "Undo takes the Unhide back");
+    assert!(!app.tabs[i].dirty);
+    app.redo_steps(1);
+    assert!(!hidden(&app, lines[0]), "Redo shows the set again");
+    assert!(!app.tabs[i].dirty);
+}
+
 fn chrome() -> crate::ui::dock::Chrome {
     crate::ui::dock::Chrome {
         auto_collapse: false,

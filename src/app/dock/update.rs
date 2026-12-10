@@ -774,6 +774,7 @@ impl OpenCADStudio {
                         self.dock_open_at_default(id);
                         self.save_config();
                     }
+                    PanelId::Electrical(kind) => self.set_electrical_panel(kind, true),
                     PanelId::Plugin(num) => {
                         if let Some(panel_id) = self.plugins.plugin_panel_by_num.get(&num) {
                             if let Some(panel) = self.plugin_panels.get_mut(panel_id) {
@@ -895,6 +896,7 @@ impl OpenCADStudio {
                 self.palettes.graphic_attributes.close_popups();
                 self.save_config();
             }
+            PanelId::Electrical(kind) => self.set_electrical_panel(kind, false),
             PanelId::Plugin(num) => {
                 if let Some(panel_id) = self.plugins.plugin_panel_by_num.get(&num) {
                     if let Some(panel) = self.plugin_panels.get_mut(panel_id) {
@@ -1033,6 +1035,7 @@ impl OpenCADStudio {
             PanelId::ParcelLayoutParameters => self.palettes.parcel_layout.parameters_open,
             PanelId::CommandHistory => self.panels_shown.show_command_history,
             PanelId::GraphicAttributes => self.panels_shown.show_graphic_attributes,
+            PanelId::Electrical(kind) => self.electrical_panel_open(kind),
             PanelId::Plugin(num) => {
                 if let Some(panel_id) = self.plugins.plugin_panel_by_num.get(&num) {
                     self.plugin_panels

@@ -1988,11 +1988,13 @@ impl OpenCADStudio {
                     .map(super::super::PendingConversionSave::format_name)
                     .unwrap_or_default();
                 sized_flow(ex, 640, 480, |flow| {
-                    conversion_loss_dialog_window(&self.save_warnings.conversion_losses, &target, flow)
+                    conversion_loss_dialog_window(&self.save_warnings.conversion_losses, &target, flow,
+                        self.conversion_loss_proceed_message(), self.conversion_loss_back_message())
                 })
             }
             super::super::ModalKind::IfccadAlphaWarning => sized_flow(ex, 600, 480, |flow| {
-                ifccad_alpha_dialog(&self.save_warnings.conversion_losses, flow)
+                ifccad_alpha_dialog(&self.save_warnings.conversion_losses, flow,
+                    self.ifccad_alpha_proceed_message(), self.save_modal_cancel_message())
             }),
             #[cfg(not(target_arch = "wasm32"))]
             super::super::ModalKind::FileInUse => {
@@ -2001,7 +2003,7 @@ impl OpenCADStudio {
                     .as_ref()
                     .map(|failure| (failure.path.display().to_string(), failure.error.clone()))
                     .unwrap_or_default();
-                automatic_flow(ex, |flow| file_in_use_dialog_window(&path, &error, flow))
+                automatic_flow(ex, |flow| file_in_use_dialog_window(&path, &error, flow, self.native_save_callback_id(crate::app::ModalKind::FileInUse)))
             }
             #[cfg(not(target_arch = "wasm32"))]
             super::super::ModalKind::ExternalChange => {
@@ -2010,7 +2012,7 @@ impl OpenCADStudio {
                     .as_ref()
                     .map(|conflict| conflict.path.display().to_string())
                     .unwrap_or_default();
-                automatic_flow(ex, |flow| external_change_dialog_window(&path, flow))
+                automatic_flow(ex, |flow| external_change_dialog_window(&path, flow, self.native_save_callback_id(crate::app::ModalKind::ExternalChange)))
             }
             super::super::ModalKind::LayerDeleteWarning => {
                 let (names, count) = self
@@ -2021,13 +2023,13 @@ impl OpenCADStudio {
             }
             super::super::ModalKind::Unsaved => {
                 let tab_name = match &self.pending.pending_close {
-                    Some(super::super::PendingClose::Tab(tab_id)) => self
+                    Some(super::super::PendingClose::Tab(tab_id, _)) => self
                         .tabs
                         .iter()
                         .find(|t| t.id == *tab_id)
                         .map(|t| t.tab_display_name())
                         .unwrap_or_default(),
-                    Some(super::super::PendingClose::Quit) => self
+                    Some(super::super::PendingClose::Quit(_)) => self
                         .tabs
                         .iter()
                         .find(|t| t.dirty)
@@ -2748,6 +2750,7 @@ fn file_in_use_dialog_window(
     path: &str,
     error: &str,
     sizing: crate::ui::modal::ModalSizing,
+    callback: u64,
 ) -> Element<'static, Message> {
     let file_name = std::path::Path::new(path)
         .file_name()
@@ -2777,19 +2780,19 @@ fn file_in_use_dialog_window(
             row![
                 dialog_button(
                     t!("Retry"),
-                    Message::Save(SaveMsg::FileInUseRetry),
+                    Message::Save(SaveMsg::FileInUseRetry(callback)),
                     button::primary
                 ),
                 Space::new().width(8),
                 dialog_button(
                     t!("Save As"),
-                    Message::Save(SaveMsg::FileInUseSaveAs),
+                    Message::Save(SaveMsg::FileInUseSaveAs(callback)),
                     button::secondary
                 ),
                 Space::new().width(8),
                 dialog_button(
                     t!("Cancel"),
-                    Message::Save(SaveMsg::FileInUseCancel),
+                    Message::Save(SaveMsg::FileInUseCancel(callback)),
                     button::secondary
                 ),
             ],
@@ -2807,6 +2810,7 @@ fn file_in_use_dialog_window(
 fn external_change_dialog_window(
     path: &str,
     sizing: crate::ui::modal::ModalSizing,
+    callback: u64,
 ) -> Element<'static, Message> {
     let file_name = std::path::Path::new(path)
         .file_name()
@@ -2833,25 +2837,25 @@ fn external_change_dialog_window(
             row![
                 dialog_button(
                     t!("Reload from Disk"),
-                    Message::ExternalChange(ExternalChangeMsg::Reload),
+                    Message::ExternalChange(ExternalChangeMsg::Reload(callback)),
                     button::primary
                 ),
                 Space::new().width(8),
                 dialog_button(
                     t!("Save As"),
-                    Message::ExternalChange(ExternalChangeMsg::SaveAs),
+                    Message::ExternalChange(ExternalChangeMsg::SaveAs(callback)),
                     button::secondary
                 ),
                 Space::new().width(8),
                 dialog_button(
                     t!("Overwrite"),
-                    Message::ExternalChange(ExternalChangeMsg::Overwrite),
+                    Message::ExternalChange(ExternalChangeMsg::Overwrite(callback)),
                     button::danger
                 ),
                 Space::new().width(8),
                 dialog_button(
                     t!("Cancel"),
-                    Message::ExternalChange(ExternalChangeMsg::Cancel),
+                    Message::ExternalChange(ExternalChangeMsg::Cancel(callback)),
                     button::secondary
                 ),
             ],
@@ -2872,6 +2876,8 @@ fn external_change_dialog_window(
 fn ifccad_alpha_dialog<'a>(
     losses: &'a [String],
     sizing: crate::ui::modal::ModalSizing,
+    proceed: Message,
+    cancel: Message,
 ) -> Element<'a, Message> {
     let mut body = column![text(crate::tr!("ifccad-ui", "alpha-body"))
         .size(13)
@@ -2901,11 +2907,11 @@ fn ifccad_alpha_dialog<'a>(
             row![
                 dialog_button(
                     t!("Save anyway"),
-                    Message::SaveWarning(SaveWarningMsg::IfccadAlphaProceed),
+                    proceed,
                     button::warning
                 ),
                 Space::new().width(8),
-                dialog_button(t!("Cancel"), Message::CloseModal, button::secondary),
+                dialog_button(t!("Cancel"), cancel, button::secondary),
             ],
         ]
         .width(sizing.width)
@@ -2920,6 +2926,8 @@ fn conversion_loss_dialog_window<'a>(
     losses: &'a [String],
     target: &str,
     sizing: crate::ui::modal::ModalSizing,
+    proceed: Message,
+    back: Message,
 ) -> Element<'a, Message> {
     let body_text = t!(
         "Saving as \"%{target}\" cannot keep the following, so it will be lost:",
@@ -2950,11 +2958,11 @@ fn conversion_loss_dialog_window<'a>(
             row![
                 dialog_button(
                     t!("Save anyway"),
-                    Message::SaveWarning(SaveWarningMsg::ConversionLossProceed),
+                    proceed,
                     button::warning
                 ),
                 iced::widget::Space::new().width(8),
-                dialog_button(t!("Back"), Message::SaveWarning(SaveWarningMsg::ConversionLossBack), button::secondary),
+                dialog_button(t!("Back"), back, button::secondary),
             ],
         ]
         .spacing(0)

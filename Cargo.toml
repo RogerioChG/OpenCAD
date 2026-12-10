@@ -1,6 +1,6 @@
 [package]
 name = "OpenCADStudio"
-version = "2026.49.0"
+version = "2026.49.3"
 edition = "2021"
 license = "GPL-3.0-or-later"
 build = "build.rs"
@@ -8,6 +8,7 @@ default-run = "OpenCADStudio"
 autotests = false
 
 [features]
+electrical-project = []
 # Opt-in release audit helpers; has no effect in the application executable.
 performance-audit = ["ocs_render/performance-audit"]
 
@@ -39,7 +40,11 @@ members = [
     "crates/ocs_constraints",
     "crates/ocs_expr",
     "crates/ocs_electrical",
+    "crates/ocs_electrical_db",
+    "crates/ocs_electrical_project",
+    "crates/ocs_mechanical",
 ]
+exclude = ["vendor/acadrust"]
 
 # Clippy warns at an `unsafe` block that has no `// SAFETY:` comment, the
 # rule that the health report counts as "unsafe without a SAFETY comment".
@@ -59,6 +64,8 @@ ocs_commands = { path = "crates/ocs_commands" }
 ocs_ui = { path = "crates/ocs_ui" }
 ocs_prefs = { path = "crates/ocs_prefs" }
 ocs_electrical = { path = "crates/ocs_electrical" }
+ocs_electrical_project = { path = "crates/ocs_electrical_project" }
+ocs_mechanical = { path = "crates/ocs_mechanical" }
 serde_json = "1"
 # Offline validation of the same contracts published to automation clients.
 jsonschema = { version = "0.63", default-features = false }
@@ -195,6 +202,10 @@ objc2 = "0.5"
 objc2-app-kit = { version = "0.2", features = ["NSApplication", "NSFont", "NSResponder", "NSRunningApplication", "NSEvent", "block2", "NSScreen", "NSView", "NSWindow", "NSButton", "NSControl"] }
 block2 = "0.5"
 objc2-foundation = { version = "0.2", features = ["NSArray", "NSURL", "NSString", "NSObject", "NSNotification", "NSThread", "NSEnumerator"] }
+
+# Local typed DXF ISOLINES fix; provenance in vendor/acadrust/VENDORED.md.
+[patch."https://github.com/hakanaktt/acadrust.git"]
+acadrust = { path = "vendor/acadrust" }
 
 [patch.crates-io]
 iced_core = { git = "https://github.com/HakanSeven12/iced.git", rev = "c71c119faa56be53d03549e2243956628fc51d64" }

@@ -126,6 +126,74 @@ impl Ladder {
         r
     }
 
+    /// The displacements that carry one of this ladder's own parts onto
+    /// `found` (a line or text read from the drawing); empty when none fits.
+    /// Texts are compared at the height they were found with.
+    pub fn part_offsets(&self, found: &Prim) -> Vec<P2> {
+        PartIndex::new(self).fits(found).into_iter().map(|(o, _)| crate::record::offset_of_key(o)).collect()
+    }
+
+    /// Tell apart the ladders that share this ladder's record: the ladder
+    /// itself and its copies. A plain COPY copies the record unchanged and
+    /// moves only the geometry, so the parts found (each with its entity's
+    /// handle) are sorted into instances, each a displacement from where
+    /// the record places the ladder plus one part per slot (rail,
+    /// reference number).
+    ///
+    /// Instances are taken one at a time: the displacement that fits the
+    /// most slots, and on a tie the one made of the oldest entities (its
+    /// slots' lowest handles, compared in order) — COPY makes new handles,
+    /// so the original comes first. Each of its slots takes the
+    /// lowest-handle part still free that fits it. This sorts out parts
+    /// that fit two instances, such as the shared rail of a copy placed
+    /// exactly one ladder width away, and copies made in place.
+    ///
+    /// `None` for a part no instance takes (nothing of the ladder fits
+    /// it), and [`PartPlace::ambiguous`] for an instance another placement
+    /// of the very same entities fits as well: the caller must not guess
+    /// their identity.
+    pub fn locate_parts(&self, found: &[(u64, Prim)]) -> Vec<Option<PartPlace>> {
+        use std::collections::{BTreeMap, BTreeSet};
+        let mut index = PartIndex::new(self);
+        let fits: Vec<Vec<((i64, i64), usize)>> = found.iter().map(|(_, f)| index.fits(f)).collect();
+        let mut place: Vec<Option<PartPlace>> = vec![None; found.len()];
+        let mut instance = 0u32;
+        loop {
+            // Offset → slot → lowest free handle fitting it there.
+            let mut cand: BTreeMap<(i64, i64), BTreeMap<usize, u64>> = BTreeMap::new();
+            for (k, f) in fits.iter().enumerate().filter(|(k, _)| place[*k].is_none()) {
+                for (o, slot) in f {
+                    let h = cand.entry(*o).or_default().entry(*slot).or_insert(u64::MAX);
+                    *h = (*h).min(found[k].0);
+                }
+            }
+            let mut ranked: Vec<(std::cmp::Reverse<usize>, Vec<u64>, (i64, i64))> = cand
+                .iter()
+                .map(|(o, slots)| {
+                    let mut oldest: Vec<u64> = slots.values().copied().collect();
+                    oldest.sort_unstable();
+                    (std::cmp::Reverse(slots.len()), oldest, *o)
+                })
+                .collect();
+            ranked.sort();
+            let Some((support, oldest, o)) = ranked.first().cloned() else { break };
+            // Two placements of the very same entities: nothing tells them
+            // apart.
+            let ambiguous = ranked.get(1).is_some_and(|(s2, o2, _)| *s2 == support && *o2 == oldest);
+            let mut order: Vec<usize> = (0..found.len()).filter(|k| place[*k].is_none()).collect();
+            order.sort_by_key(|k| found[*k].0);
+            let mut taken: BTreeSet<usize> = BTreeSet::new();
+            for k in order {
+                if let Some((_, slot)) = fits[k].iter().find(|(ok, slot)| *ok == o && !taken.contains(slot)) {
+                    taken.insert(*slot);
+                    place[k] = Some(PartPlace { offset: crate::record::offset_of_key(o), instance, ambiguous });
+                }
+            }
+            instance += 1;
+        }
+        place
+    }
+
     pub fn from_record(r: &Record) -> Option<Ladder> {
         if r.kind != "LADDER" {
             return None;
@@ -143,6 +211,82 @@ impl Ladder {
             draw_rungs: r.get("DRAWRUNGS") == Some("1"),
             phases: u("PHASES").unwrap_or(1) as u8,
         })
+    }
+}
+
+/// Where a ladder part found in the drawing belongs (see
+/// [`Ladder::locate_parts`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartPlace {
+    /// From where the part's record places the ladder.
+    pub offset: P2,
+    /// The ladder instance, numbered oldest first: parts with the same
+    /// number are one ladder (copies in place share an offset, not this).
+    pub instance: u32,
+    /// Another displacement fits the same entities equally well (a lone
+    /// rail left of a copy, lying on a rail of the original).
+    pub ambiguous: bool,
+}
+
+/// A ladder's own lines, and its reference texts by height (made once per
+/// height met), for matching parts found in the drawing. Each line and
+/// text is a slot: its index in the ladder's geometry.
+struct PartIndex<'a> {
+    ladder: &'a Ladder,
+    lines: Vec<(usize, P2, P2)>,
+    /// Text height bits → text → (slot, position) of each reference number.
+    texts: std::collections::HashMap<u64, std::collections::HashMap<String, Vec<(usize, P2)>>>,
+}
+
+impl<'a> PartIndex<'a> {
+    fn new(ladder: &'a Ladder) -> PartIndex<'a> {
+        let lines = ladder
+            .geometry(1.0)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(k, (_, q))| match q {
+                Prim::Line { a, b } => Some((k, a, b)),
+                _ => None,
+            })
+            .collect();
+        PartIndex { ladder, lines, texts: Default::default() }
+    }
+
+    /// The (displacement key, slot) pairs that fit `found`.
+    fn fits(&mut self, found: &Prim) -> Vec<((i64, i64), usize)> {
+        use crate::record::offset_key;
+        let tol = crate::model::TOL;
+        let mut out = Vec::new();
+        match found {
+            Prim::Line { a, b } => {
+                let d = b.sub(*a);
+                for (slot, pa, pb) in &self.lines {
+                    let e = pb.sub(*pa);
+                    if d.approx(e, tol) {
+                        out.push((offset_key(a.sub(*pa)), *slot));
+                    } else if d.approx(p(-e.x, -e.y), tol) {
+                        out.push((offset_key(a.sub(*pb)), *slot));
+                    }
+                }
+            }
+            Prim::Text { at, h, text, .. } => {
+                let ladder = self.ladder;
+                let by_text = self.texts.entry(h.to_bits()).or_insert_with(|| {
+                    let mut m: std::collections::HashMap<String, Vec<(usize, P2)>> = Default::default();
+                    for (k, (_, q)) in ladder.geometry(*h).into_iter().enumerate() {
+                        if let Prim::Text { at, text, .. } = q {
+                            m.entry(text).or_default().push((k, at));
+                        }
+                    }
+                    m
+                });
+                if let Some(spots) = by_text.get(text) {
+                    out.extend(spots.iter().map(|(slot, q)| (offset_key(at.sub(*q)), *slot)));
+                }
+            }
+            _ => {}
+        }
+        out
     }
 }
 

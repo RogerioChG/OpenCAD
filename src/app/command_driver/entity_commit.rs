@@ -1537,11 +1537,13 @@ impl OpenCADStudio {
             let common = old.common().clone();
             let mut new = entity;
             *new.common_mut() = common;
+            let changed = *old != new;
             *old = new;
             self.tabs[i]
                 .scene
                 .bump_entities(&[(handle, crate::scene::ChangeKind::Modified)]);
             self.tabs[i].dirty = true;
+            self.note_live_entity_updated(i, handle, changed);
         }
         if tracks_draw_anchor {
             self.tabs[i].last_draw_anchor = Some(handle);
@@ -1578,6 +1580,7 @@ impl OpenCADStudio {
         // one remaining vertex): take the live entity out of the
         // document, drop its provisional history entry and keep
         // prompting. A later second point creates one fresh entry.
+        let removed_image = self.tabs[i].scene.session.document.get_entity_arc(handle);
         self.tabs[i].scene.erase_entities(&[handle]);
         if self.tabs[i]
             .last_draw_anchor
@@ -1585,7 +1588,7 @@ impl OpenCADStudio {
         {
             self.tabs[i].last_draw_anchor = None;
         }
-        self.discard_last_undo_entry(i);
+        self.discard_live_entity_history(i, handle, removed_image);
         self.tabs[i].dirty = true;
         let prompt = self.tabs[i].active_cmd.as_ref().map(|c| c.prompt());
         if let Some(p) = prompt {

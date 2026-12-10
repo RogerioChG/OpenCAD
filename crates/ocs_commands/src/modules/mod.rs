@@ -28,6 +28,7 @@ pub mod annotate;
 pub mod block_editor;
 pub mod draw;
 pub mod electrical;
+pub mod mechanical;
 pub mod insert;
 pub mod layout;
 pub mod manage;

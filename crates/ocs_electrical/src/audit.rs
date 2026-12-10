@@ -55,8 +55,7 @@ pub fn run(s: &Schematic) -> Vec<Issue> {
     }
     for c in s.components.iter().filter(|c| c.role == Role::Parent && c.contact.is_none() && !c.is_terminal()) {
         let has_child = s.components.iter().any(|k| k.role == Role::Child && k.tag.eq_ignore_ascii_case(&c.tag));
-        let is_coil = matches!(c.family.as_str(), "K" | "CR" | "TD" | "M" | "Q");
-        if is_coil && !has_child && !c.symbol.ends_with("CB1") {
+        if expects_children(c) && !has_child {
             out.push(Issue { severity: Severity::Info, code: "NO_CHILD", message: format!("{} has no contacts", c.tag), at: Some(c.at), key: Some(c.key) });
         }
     }
@@ -119,6 +118,21 @@ pub fn run(s: &Schematic) -> Vec<Issue> {
     out
 }
 
+/// Whether a parent is a coil whose contacts are drawn as children (relay,
+/// timer and motor-starter coils), so that having none is worth a note.
+///
+/// Decided by the symbol, never by the family code: family letters collide
+/// across standards (IEC `M` is a motor, JIC `M` a motor starter; IEC `Q`
+/// is both a starter and a circuit breaker).
+fn expects_children(c: &crate::model::Component) -> bool {
+    match crate::symbols::find(&c.symbol) {
+        Some((sym, _)) => sym.is_coil(),
+        // A block drawn in AutoCAD Electrical: its name's type code.
+        None => crate::symbols::classify(&c.symbol)
+            .is_some_and(|i| i.role == Role::Parent && i.contact.is_none() && crate::symbols::COIL_TYPE_CODES.contains(&i.type_code.as_str())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +175,52 @@ mod tests {
         assert!(codes.contains(&"NO_PARENT"));
         assert!(codes.contains(&"DANGLING_WIRE"));
         assert!(codes.contains(&"OPEN_PIN"));
+    }
+
+    fn lib_comp(key: u64, symbol: &str, family: &str, tag: &str) -> Component {
+        let (sym, _) = crate::symbols::find(symbol).unwrap();
+        Component { symbol: symbol.into(), family: family.into(), role: sym.role, contact: sym.contact, ..comp(key, tag, sym.role) }
+    }
+
+    fn no_child(s: &Schematic) -> Vec<String> {
+        run(s).into_iter().filter(|i| i.code == "NO_CHILD").map(|i| i.message).collect()
+    }
+
+    /// Regression: an IEC motor (`HMO1`, family `M`) is not a coil, even
+    /// though JIC's motor-starter family is also `M`.
+    #[test]
+    fn an_iec_motor_is_not_a_coil_without_contacts() {
+        let s = Schematic { components: vec![lib_comp(1, "HMO1", "M", "M1"), lib_comp(2, "VMO1", "MTR", "MTR2")], ..Default::default() };
+        assert!(no_child(&s).is_empty(), "{:?}", no_child(&s));
+        // Neither are a circuit breaker (IEC `Q`), a pilot light or a fuse.
+        let s = Schematic {
+            components: vec![lib_comp(1, "HCB1", "Q", "Q1"), lib_comp(2, "HLT1", "P", "P1"), lib_comp(3, "HFU1", "F", "F1"), lib_comp(4, "HPB11", "S", "S1")],
+            ..Default::default()
+        };
+        assert!(no_child(&s).is_empty(), "{:?}", no_child(&s));
+    }
+
+    #[test]
+    fn coils_without_contacts_are_noted_in_both_standards() {
+        // IEC: relay K1 has a contact; timer K2 and starter Q3 have none.
+        let s = Schematic {
+            components: vec![
+                lib_comp(1, "HCR1", "K", "K1"),
+                lib_comp(2, "HCR21", "K", "K1"),
+                lib_comp(3, "HTD1", "K", "K2"),
+                lib_comp(4, "HMS1", "Q", "Q3"),
+                lib_comp(5, "HMO1", "M", "M1"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(no_child(&s), vec!["K2 has no contacts".to_string(), "Q3 has no contacts".to_string()]);
+        // JIC: the motor starter M1 is a coil, the motor MTR1 is not.
+        let s = Schematic { components: vec![lib_comp(1, "HMS1", "M", "M1"), lib_comp(2, "HMO1", "MTR", "MTR1")], ..Default::default() };
+        assert_eq!(no_child(&s), vec!["M1 has no contacts".to_string()]);
+        // Blocks drawn in AutoCAD Electrical: a relay coil is, a motor is not.
+        let s = Schematic { components: vec![lib_comp(1, "HCR1", "CR", "CR1"), Component { symbol: "VCR1X".into(), ..lib_comp(2, "HCR1", "CR", "CR2") }, Component { symbol: "HMO2".into(), ..lib_comp(3, "HMO1", "M", "M3") }], ..Default::default() };
+        let mut found = no_child(&s);
+        found.sort();
+        assert_eq!(found, vec!["CR1 has no contacts".to_string(), "CR2 has no contacts".to_string()]);
     }
 }

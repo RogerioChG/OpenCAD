@@ -1,5 +1,16 @@
 # Third-party code
 
+## Electrical SQLite storage
+
+- [SQLite](https://sqlite.org/copyright.html) is public domain. Native builds
+  use `rusqlite` 0.43 (MIT) and bundled SQLite via `libsqlite3-sys`.
+- The isolated `web/sqlite-worker` build uses `sqlite-wasm-rs` 0.6.3,
+  `sqlite-wasm-vfs` 0.3 and `rsqlite-vfs` 0.2 (MIT), with the OPFS SAH pool
+  VFS in a dedicated worker. The SQL, schemas and migration code are shared
+  with `crates/ocs_electrical_db`; browser storage has no IndexedDB backend.
+- `wasm-bindgen`/`js-sys`/`web-sys` (MIT OR Apache-2.0) provide the browser
+  bindings. Their worker versions and lock are independent of the iced app.
+
 ## solidcore (Apache-2.0)
 
 [solidcore](https://github.com/tangency-labs/solidcore), a Rust port of
@@ -30,3 +41,17 @@ CORPORATION & AFFILIATES, Apache-2.0).
 v2026.46.5, `src/drawing.rs`: the floor-plan sectioning in
 `src/ifc_plan/section.rs` is adapted from it and distributed under GPL-3.0
 (LGPL-3.0 section 2(b)).
+
+## acadrust (MPL-2.0)
+
+`vendor/acadrust` contains the complete tracked source of
+[acadrust](https://github.com/hakanaktt/acadrust) at
+`0ae3e9a9abe616487665b7fa60facb9a36aac916` (package 0.6.9), with its original
+`LICENSE` and `THIRD_PARTY_NOTICES.md`. Origin/checksums and the local change are
+in `vendor/acadrust/VENDORED.md` and `OCS_UPSTREAM_SHA256.json`.
+
+The only production change emits the typed DXF HEADER `$ISOLINES` group 70;
+eight custom codec probes and three app IO probes accompany the proposal.
+The isolated codec red/green does not certify app/browser integration, legal
+compliance or distribution approval. Release packaging must preserve the license
+and notices and identify how recipients obtain the modified corresponding source.

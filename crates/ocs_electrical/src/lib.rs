@@ -10,6 +10,7 @@
 //! plain `cargo test -p ocs_electrical`.
 
 pub mod audit;
+pub mod connectivity;
 pub mod geom;
 pub mod ladder;
 pub mod model;

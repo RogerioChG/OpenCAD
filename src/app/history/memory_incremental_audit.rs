@@ -167,8 +167,10 @@ fn performance_audit_history_incremental_latency() {
     let mut redo = super::super::performance_audit::fixture(64, 100, true);
     let tail = redo.undo_stack.0.split_off(32);
     redo.undo_stack.1.truncate(32);
+    redo.undo_stack.2.truncate(32);
     let runs = vec![0; tail.len()];
-    redo.redo_stack = HistoryStack(tail, runs);
+    let atoms = runs.clone();
+    redo.redo_stack = HistoryStack(tail, runs, atoms);
     let edit = entry(&redo, 100, 10000.0);
     let timing = audit::paired(
         100,

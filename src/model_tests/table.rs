@@ -12,9 +12,13 @@ fn a_table_drawn_from_its_cells_puts_its_text_where_its_picture_does() {
     // Margins 0.06 and data text 0.18 high, top-centred: a margin
     // smaller than half the text height.
     let style = scene.session.document.allocate_handle();
+    // A TABLESTYLE object carries its own handle, as every writer of one
+    // in the drawing sets it (style_ops, layerprops, the readers).
+    let mut standard = document::objects::TableStyle::standard();
+    standard.handle = style;
     scene.session.document.objects.insert(
         style,
-        document::objects::ObjectType::TableStyle(Box::new(document::objects::TableStyle::standard())),
+        document::objects::ObjectType::TableStyle(Box::new(standard)),
     );
     let mut table = Table::new(Vector3::ZERO, 1, 2);
     table.table_style_handle = Some(style);

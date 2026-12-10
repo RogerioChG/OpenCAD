@@ -291,6 +291,18 @@ impl OpenCADStudio {
     pub(in crate::app) fn close_active_modal(&mut self) {
         self.mark_startup_modal_shown();
         use super::ModalKind::*;
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((kind, callback)) = self.save_warnings.native_consent_modal.as_ref()
+            .filter(|owner| self.active_modal == Some(owner.kind))
+            .map(|owner| (owner.kind, owner.request.callback_id))
+        {
+            match kind {
+                FileInUse => { let _ = self.cancel_native_save_error(callback, false); return; }
+                ExternalChange => { let _ = self.cancel_native_save_error(callback, true); return; }
+                ConversionLoss | IfccadAlphaWarning => { let _ = self.on_native_conversion_back(callback); return; }
+                _ => {}
+            }
+        }
         let mut back_to_surface = false;
         let mut back_to_traverse = false;
         #[cfg(not(target_arch = "wasm32"))]
@@ -1487,6 +1499,8 @@ impl OpenCADStudio {
         // layer or an object changed.
         self.refresh_named_selections_palette();
         let task = Task::batch([task, self.geometry_cleanup_start_job()]);
+        #[cfg(feature="electrical-project")]
+        let task = Task::batch([task,self.project_observe()]);
         // Let V4 plugins observe selection changes that happened while handling
         // this message (picking, window select, QSELECT, SELECTALL, grip edits,
         // and plugin request draining).

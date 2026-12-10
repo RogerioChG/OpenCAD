@@ -1,5 +1,8 @@
 use super::*;
 
+#[cfg(test)]
+mod table_picture_tests;
+
 #[derive(Clone, Copy)]
 enum GeometryReplay {
     All,
@@ -683,6 +686,17 @@ impl Scene {
         self.table_edit.tables_modified.contains(&handle)
     }
 
+    /// Record TABLE changes whose representation was already completed on a
+    /// captured Session candidate. This is RAM bookkeeping only: no settle,
+    /// picture generation, proof write or persistent document mutation.
+    pub fn note_tables_modified(&mut self, handles: &[Handle]) {
+        for &handle in handles {
+            if matches!(self.session.document.get_entity(handle), Some(EntityType::Table(_))) {
+                self.table_edit.tables_modified.insert(handle);
+            }
+        }
+    }
+
     /// After a save: the tables it marked out of date keep up-to-date cell
     /// geometry from now on (flag 3) until they change again (measured: the
     /// first save after a change writes 7, the next ones 3; a table no save
@@ -1022,11 +1036,73 @@ impl Scene {
         solve_parametric: bool,
         appearance_only: bool,
     ) {
+        self.bump_entities_with_block_deps_policy(
+            changes, extra_block_handles, extra_block_names, solve_parametric,
+            appearance_only, true,
+        );
+    }
+
+    /// Refresh representation of TABLEs already authored by a document adapter.
+    /// Call inside that adapter's history transaction, only for changed tables.
+    /// This does not settle rows or change the persisted authoring styles.
+    pub fn refresh_derived_tables(&mut self, handles: &[Handle]) -> bool {
+        let mut changed = Vec::new();
+        let mut picture_names = Vec::new();
+        let mut seen = HashSet::default();
+        for &handle in handles {
+            if !seen.insert(handle) { continue; }
+            let Some(EntityType::Table(table)) = self.session.document.get_entity(handle) else { continue; };
+            if table.block_record_handle.is_some() { continue; }
+            let name = table.block_name.clone();
+            let shared = !name.is_empty() && self.session.document.entities().any(|entity| {
+                entity.common().handle != handle && matches!(entity, EntityType::Table(other)
+                    if other.block_name.eq_ignore_ascii_case(&name))
+            });
+            if shared {
+                if let Some(EntityType::Table(table)) = self.session.document.get_entity_mut(handle) {
+                    table.block_name.clear();
+                }
+            }
+            if name.is_empty() || shared { self.session.poison_undo_recording(); }
+            if crate::entities::table::picture::refresh_table_picture(&mut self.session.document, handle, true) {
+                changed.push((handle, ChangeKind::Modified));
+                if let Some(EntityType::Table(table)) = self.session.document.get_entity(handle) {
+                    picture_names.push(table.block_name.clone());
+                }
+            }
+        }
+        if changed.is_empty() { return false; }
+        self.bump_entities_with_block_deps_policy(&changed, &[], &picture_names, false, false, false);
+        true
+    }
+
+    /// History already restores authored table rows and representation mode.
+    /// Invalidate their dependencies without treating restoration as a new edit.
+    pub fn bump_restored_entities_with_block_deps(
+        &mut self,
+        changes: &[(Handle, ChangeKind)],
+        extra_block_handles: &[Handle],
+        extra_block_names: &[String],
+    ) {
+        self.bump_entities_with_block_deps_policy(
+            changes, extra_block_handles, extra_block_names, false, false, false,
+        );
+    }
+
+    fn bump_entities_with_block_deps_policy(
+        &mut self,
+        changes: &[(Handle, ChangeKind)],
+        extra_block_handles: &[Handle],
+        extra_block_names: &[String],
+        solve_parametric: bool,
+        appearance_only: bool,
+        author_tables: bool,
+    ) {
         let touched_names =
             self.touched_block_definition_names(changes, extra_block_handles, extra_block_names);
         if touched_names.is_empty() {
             if !changes.is_empty() {
-                self.bump_entities_with_solve_policy_inner(
+                self.bump_entities_with_table_policy(
                     changes,
                     &[],
                     false,
@@ -1036,6 +1112,7 @@ impl Scene {
                     appearance_only,
                     !appearance_only,
                     None,
+                    author_tables,
                 );
             }
             return;
@@ -1049,7 +1126,7 @@ impl Scene {
             }
         }
         self.mark_block_definitions_dirty(touched_names);
-        self.bump_entities_with_solve_policy_inner(
+        self.bump_entities_with_table_policy(
             &all_changes,
             &[],
             false,
@@ -1059,6 +1136,7 @@ impl Scene {
             appearance_only,
             !appearance_only,
             None,
+            author_tables,
         );
     }
 
@@ -1169,6 +1247,26 @@ impl Scene {
         sync_native_graph: bool,
         report_before: Option<&[(Handle, EntityType)]>,
     ) {
+        self.bump_entities_with_table_policy(
+            changes, driven_refs, retain_size, retained_originals, fixed_refs,
+            solve_parametric, appearance_only, sync_native_graph, report_before, true,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bump_entities_with_table_policy(
+        &mut self,
+        changes: &[(Handle, ChangeKind)],
+        driven_refs: &[parametric_constraints::ParametricRef],
+        retain_size: bool,
+        retained_originals: &[(Handle, EntityType)],
+        fixed_refs: &[parametric_constraints::ParametricRef],
+        solve_parametric: bool,
+        appearance_only: bool,
+        sync_native_graph: bool,
+        report_before: Option<&[(Handle, EntityType)]>,
+        author_tables: bool,
+    ) {
         // A solve can name an entity it then leaves untouched — a neighbour
         // that already satisfied the relation, or the datum the solver
         // anchors. When the caller says its list is speculative, keep the
@@ -1193,7 +1291,9 @@ impl Scene {
         };
         // A cell rewritten over a field (typed text, a copied cell, a removed
         // row or column) no longer shows it; the field objects go with it.
-        self.prune_table_fields(changes);
+        if author_tables {
+            self.prune_table_fields(changes);
+        }
         if self
             .session
             .document
@@ -1253,7 +1353,7 @@ impl Scene {
         // (moved, restyled, opened from a file) are never redrawn: the block
         // may hold authored content the redraw does not reproduce.
         // Its cell formulas are worked out again into that block.
-        if !appearance_only {
+        if !appearance_only && author_tables {
             let mut rebuilt = false;
             for (handle, kind) in &changes {
                 if !matches!(kind, ChangeKind::Removed)
@@ -1269,14 +1369,14 @@ impl Scene {
                         Some(EntityType::Table(t)) => t.block_name.clone(),
                         _ => String::new(),
                     };
-                    let from_cells = !name.is_empty();
+                    let from_cells = matches!(kind, ChangeKind::Modified) || !name.is_empty();
                     let named = self
                         .session.document
                         .block_records
                         .get(&name)
-                        .filter(|_| from_cells)
+                        .filter(|_| !name.is_empty())
                         .map(|record| record.handle);
-                    let shared = from_cells
+                    let shared = !name.is_empty()
                         && self.session.document.entities().any(|e| {
                             e.common().handle != *handle
                                 && matches!(e, EntityType::Table(o)
@@ -1293,7 +1393,9 @@ impl Scene {
                     if name.is_empty() || shared {
                         self.session.poison_undo_recording();
                     }
-                    rebuilt |= self.session.document.refresh_table_block(*handle);
+                    rebuilt |= crate::entities::table::picture::refresh_table_picture(
+                        &mut self.session.document, *handle, from_cells,
+                    );
                     rebuilt |= !crate::entities::field::refresh_table_formulas(
                         &mut self.session.document,
                         *handle,

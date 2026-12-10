@@ -307,7 +307,11 @@
 /// plugin lists under the `context_menu` key of its declarations. A v52
 /// runner cannot decode the frames, so the host sends them only to plugins
 /// declaring v53.
-pub const API_VERSION: u32 = 53;
+/// v54 appends `DialogControl::Tabs` (with its `DialogTab` pages): a tab
+/// strip that groups a dialog's or panel's controls into pages whose values
+/// are collected as if they sat outside the tabs. A v53 host cannot decode
+/// it, so a plugin that sends it declares v54.
+pub const API_VERSION: u32 = 54;
 
 /// Oldest plugin API major the current host still loads. This keeps previously
 /// compiled cdylibs usable as long as their vtable layout is a prefix of the

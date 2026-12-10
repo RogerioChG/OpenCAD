@@ -11,7 +11,7 @@ const HASH_MARKER: &str = "\nreport-source-sha256:";
 /// Version of the shared worker wire format (`ocs_save`); the `?v=` on the
 /// worker URL cache-busts to match. v5 adds the `serialize` action.
 const PROTOCOL_VERSION: u16 = ocs_save::PROTOCOL_VERSION;
-const WORKER_URL: &str = "ocs-parse-worker.js?v=7";
+const WORKER_URL: &str = "ocs-parse-worker.js?v=8";
 
 type ParseResult = Result<(document::ReadOutcome, Option<String>), super::OpenLoadError>;
 type ParseSender = iced_runtime::futures::futures::channel::oneshot::Sender<ParseResult>;

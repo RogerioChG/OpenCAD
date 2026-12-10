@@ -478,6 +478,7 @@ pub fn load_bytes(name: &str, bytes: Vec<u8>) -> Result<Document, String> {
             let mut doc = DwgReader::from_stream_with_options(Cursor::new(bytes), options)
                 .read()
                 .map_err(|e| ocs_save::dwg_read_error_message(&e, file_len))?;
+            ocs_save::restore_legacy_dwg_units(&mut doc)?;
             fix_viewport_status_flags(&mut doc);
             fix_double_placed_dimension_pictures(&mut doc);
             fix_current_style_names(&mut doc);
@@ -819,6 +820,9 @@ pub fn finalize_loaded_outcome(
     mut outcome: document::ReadOutcome,
 ) -> Result<document::ReadOutcome, String> {
     let doc = &mut outcome.document;
+    if outcome.stats.source_format == Some(document::SourceFormat::Dwg) {
+        ocs_save::restore_legacy_dwg_units(doc)?;
+    }
     normalize_block_origins(doc);
     crate::entities::center_native::import(doc);
     materialize_missing_block_markers(doc);
@@ -1633,6 +1637,12 @@ impl From<String> for OpenAttemptFailure {
 
 #[cfg(test)]
 mod mtext_save_loss_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod legacy_dwg_units_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod table_background_dxf_tests;
 
 mod backup;
 pub use backup::{backup_folder, set_backup_folder, write_backup};
@@ -2449,6 +2459,7 @@ where
         // Records with no DWG bytes of this version cannot be written; the
         // Save As warning already told the user they are dropped (#4379).
         ocs_save::prune_unwritable_dwg_records(&mut doc, version);
+        ocs_save::prepare_legacy_dwg_units(&mut doc).map_err(SaveFailure::other)?;
     }
     let result = match ext.as_str() {
         "dxf" => DxfWriter::new(&doc)

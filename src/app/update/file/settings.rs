@@ -2,6 +2,9 @@ use super::*;
 use super::super::util::*;
 use crate::ui::messages::PluginMsg;
 
+#[cfg(test)]
+mod header_representation_tests;
+
 impl OpenCADStudio {
     pub(in crate::app) fn sync_solid_models_for_save(&mut self, i: usize) {
         use document::EntityType;
@@ -73,10 +76,12 @@ impl OpenCADStudio {
         write: impl FnOnce(&mut document::document::HeaderVariables),
     ) {
         let i = self.active_tab;
-        if let Some(tab) = self.tabs.get_mut(i) {
+        let changed = if let Some(tab) = self.tabs.get_mut(i) {
+            let before = tab.scene.session.document.header.clone();
             write(&mut tab.scene.session.document.header);
-            tab.dirty = true;
-        }
+            before != tab.scene.session.document.header
+        } else { false };
+        if changed { self.note_unrecorded_persistent_content(i); }
     }
 
     /// Re-tessellate active-drawing solids after an ISOLINES change.
@@ -185,6 +190,9 @@ impl OpenCADStudio {
 
     /// Apply restored preferences to live state.
     pub(in crate::app) fn apply_settings(&mut self, s: &crate::app::settings::UserSettings) {
+        let previous_osmode = crate::app::settings::osmode_from_snaps(
+            self.snapper.enabled.iter(), self.snapper.snap_enabled,
+        );
         let language_in_use = self.prefs.language;
         *self.prefs = s.clone();
         self.set_dyn_input(s.dyn_input);
@@ -346,6 +354,23 @@ impl OpenCADStudio {
         let (modes, snap_enabled) = crate::app::settings::snaps_from_osmode(s.osmode);
         self.snapper.enabled = modes.into_iter().collect();
         self.snapper.snap_enabled = snap_enabled;
+        // Restoring application preferences is not a drawing-variable write.
+        // Keep a separate runtime baseline for an already adopted drawing,
+        // without changing its adoption pair. Control may have written
+        // 8 then 0 since adoption: equality with the original 0 is not evidence
+        // that the preference now owns that persistent value.
+        let restored_osmode = crate::app::settings::osmode_from_snaps(
+            self.snapper.enabled.iter(), self.snapper.snap_enabled,
+        );
+        if previous_osmode != restored_osmode
+            && self.tabs.get(self.active_tab).is_some_and(|tab| {
+                !tab.is_start && tab.header_osmode_sync.is_some_and(|(generation, _, _)| {
+                    generation == tab.document_generation
+                })
+            })
+        {
+            self.tabs[self.active_tab].header_osmode_preference = Some(restored_osmode);
+        }
         self.prefs.quick_dimension_snap_priority = s.quick_dimension_snap_priority.min(1);
         self.prefs.dimension_continue_mode = s.dimension_continue_mode.clamp(0, 1);
         self.prefs.delete_objects = s.delete_objects.clamp(0, 3);
@@ -549,6 +574,23 @@ impl OpenCADStudio {
             self.snapper.enabled = modes.into_iter().collect();
             self.snapper.snap_enabled = snap_enabled;
         }
+        self.remember_header_osmode(i);
+    }
+
+    /// Call after adopting the installed document's state, never to bless an
+    /// edited image as saved. This only remembers the representation/runtime
+    /// pair; it changes no header, history, dirty bit or content token.
+    pub(in crate::app) fn remember_header_osmode(&mut self, i: usize) {
+        if i != self.active_tab || self.tabs[i].is_start {
+            return;
+        }
+        let effective = crate::app::settings::osmode_from_snaps(
+            self.snapper.enabled.iter(), self.snapper.snap_enabled,
+        );
+        let tab = &mut self.tabs[i];
+        tab.header_osmode_sync = Some((tab.document_generation,
+            tab.scene.session.document.header.object_snap_mode, effective));
+        tab.header_osmode_preference = None;
     }
 
     /// Stamp the live per-drawing sysvars (Ortho, running OSNAP) onto tab `i`'s
@@ -562,9 +604,32 @@ impl OpenCADStudio {
             self.snapper.enabled.iter(),
             self.snapper.snap_enabled,
         );
+        let tab = &self.tabs[i];
+        let stored = tab.scene.session.document.header.object_snap_mode;
+        let can_sync_osmode = i == self.active_tab && match tab.header_osmode_sync {
+            Some((generation, _, _)) => generation == tab.document_generation,
+            // Only a genuinely fresh untitled drawing inherits the app's
+            // initial running set here. An installed drawing needs adoption.
+            None => tab.current_path.is_none() && tab.scene.session.document.source_path.is_none(),
+        };
+        let preserve_osmode = !can_sync_osmode
+            || tab.header_osmode_sync.is_some_and(|(_, original, adopted)| {
+                stored != original || osmode == tab.header_osmode_preference.unwrap_or(adopted)
+            });
         let h = &mut self.tabs[i].scene.session.document.header;
-        h.ortho_mode = self.drafting_settings.ortho_mode;
-        h.object_snap_mode = osmode;
+        // The global drafting controls belong to the active drawing only.
+        // SAVEALL/autosave may prepare an inactive drawing without switching
+        // controls; its stored ORTHOMODE must remain authoritative there.
+        if i == self.active_tab {
+            h.ortho_mode = self.drafting_settings.ortho_mode;
+        }
+        // Keep an unchanged adopted value, including a stored zero whose
+        // effective running snaps came from application defaults. Also keep
+        // a value changed by a persistent producer/history since adoption.
+        // Never stamp another tab with this tab's global running snaps.
+        if !preserve_osmode {
+            h.object_snap_mode = osmode;
+        }
         // The header's dimension variables are the current style with its
         // overrides, so the overrides stay with the drawing.
         let scene = &mut self.tabs[i].scene;
@@ -572,6 +637,9 @@ impl OpenCADStudio {
             &mut scene.session.document,
             scene.annotation_edits.dim_overrides.as_ref(),
         );
+        if can_sync_osmode {
+            self.remember_header_osmode(i);
+        }
     }
 
     /// Apply persisted viewport display defaults to tab `idx`.
@@ -811,6 +879,7 @@ impl OpenCADStudio {
             settings: self.current_settings(),
             theme: self.theme.ui_theme.clone(),
             recent: crate::app::config::RecentConfig {
+                electrical_projects:self.palettes.electrical.project.recents.clone(),
                 files: self
                     .recent.recent_files
                     .iter()
@@ -896,6 +965,7 @@ impl OpenCADStudio {
             .map(crate::app::config::rgb_to_hex)
             .unwrap_or_default();
         self.sync_model_space_theme(false);
+        self.palettes.electrical.project.recents=cfg.recent.electrical_projects.clone();
         self.recent.recent_files = cfg
             .recent
             .files

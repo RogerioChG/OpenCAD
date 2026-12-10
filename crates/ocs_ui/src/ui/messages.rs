@@ -390,9 +390,30 @@ pub enum RecentView {
     Preview,
 }
 
+/// Native intent captured before deferral. A dialog callback identifies one
+/// presentation, while request_id and the document identity survive retries.
+#[derive(Debug, Clone)]
+#[cfg(not(target_arch = "wasm32"))]
+pub struct NativeSaveRequest {
+    pub request_id: u64,
+    pub callback_id: u64,
+    pub close_request_id: Option<u64>,
+    pub tab_id: u64,
+    pub document_generation: u64,
+    pub source_path: Option<PathBuf>,
+    pub path: PathBuf,
+    pub version: document::DxfVersion,
+    pub purpose: SavePurpose,
+    pub continuation: SaveContinuation,
+    pub set_current_path: bool,
+    pub check_external_change: bool,
+    pub allow_conversion_loss: bool,
+}
+
 #[derive(Debug, Clone)]
 #[cfg(not(target_arch = "wasm32"))]
 pub struct SaveOutcome {
+    pub request: NativeSaveRequest,
     pub job_id: u64,
     pub tab_id: u64,
     pub epoch: u64,
@@ -1246,13 +1267,13 @@ pub enum SaveMsg {
     Finished(SaveOutcome),
     /// Retry the failed save after the other application releases the file.
     #[cfg(not(target_arch = "wasm32"))]
-    FileInUseRetry,
+    FileInUseRetry(u64),
     /// Choose a different destination for the failed save.
     #[cfg(not(target_arch = "wasm32"))]
-    FileInUseSaveAs,
+    FileInUseSaveAs(u64),
     /// Cancel the failed save and any pending close/quit continuation.
     #[cfg(not(target_arch = "wasm32"))]
-    FileInUseCancel,
+    FileInUseCancel(u64),
 }
 
 /// The recovery prompt for a damaged drawing: the messages it sends the application.
@@ -1701,16 +1722,16 @@ pub enum StyleRenameMsg {
 pub enum ExternalChangeMsg {
     /// Reload the externally changed drawing and discard local edits.
     #[cfg(not(target_arch = "wasm32"))]
-    Reload,
+    Reload(u64),
     /// Keep local edits but choose a different destination.
     #[cfg(not(target_arch = "wasm32"))]
-    SaveAs,
+    SaveAs(u64),
     /// Replace the externally changed disk copy with the local drawing.
     #[cfg(not(target_arch = "wasm32"))]
-    Overwrite,
+    Overwrite(u64),
     /// Cancel the conflicted save and any pending close/quit continuation.
     #[cfg(not(target_arch = "wasm32"))]
-    Cancel,
+    Cancel(u64),
 }
 
 /// The geometric tolerance dialog: the messages it sends the application.
@@ -1988,10 +2009,19 @@ pub enum SaveWarningMsg {
     /// Go back to the Save dialog from the AEC-drop warning.
     AecDropBack,
     /// Save with the converter anyway, accepting the listed losses.
+    #[cfg(target_arch = "wasm32")]
     ConversionLossProceed,
+    #[cfg(not(target_arch = "wasm32"))]
+    ConversionLossProceed(u64),
+    #[cfg(target_arch = "wasm32")]
     IfccadAlphaProceed,
+    #[cfg(not(target_arch = "wasm32"))]
+    IfccadAlphaProceed(u64),
     /// Drop the held-back save from the conversion-loss warning.
+    #[cfg(target_arch = "wasm32")]
     ConversionLossBack,
+    #[cfg(not(target_arch = "wasm32"))]
+    ConversionLossBack(u64),
 }
 
 /// The unsaved-changes dialog: the messages it sends the application.

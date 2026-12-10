@@ -164,6 +164,15 @@ pub(super) struct DocumentTab {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) disk_fingerprint: Option<crate::io::edit_lock::FileFingerprint>,
     pub(super) dirty: bool,
+    /// Stable baseline/captures across BEDIT's local/main history swaps.
+    pub(super) saved_content: super::history::checkpoint::SavedContent,
+    /// Header representation and effective OSNAP observed together on adoption.
+    /// Runtime defaults are not proof that the drawing's stored value changed.
+    pub(super) header_osmode_sync: Option<(u64, i32, i32)>,
+    /// Runtime-only preference restored after adoption. Valid only together
+    /// with header_osmode_sync's current document generation; never a header
+    /// write or saved-content identity.
+    pub(super) header_osmode_preference: Option<i32>,
     /// USERS1..USERS5: the drawing's string registers. Like the reference
     /// application they live with the open drawing and are not saved.
     pub(super) user_strings: [String; 5],
@@ -446,6 +455,9 @@ pub(super) struct DocumentTab {
     pub(super) last_crossing_window: Option<([f64; 2], [f64; 2])>,
     /// Colours picked in this drawing this session, newest first. Not saved.
     pub(super) recent_colors: Vec<document::types::Color>,
+    /// The Electrical tab's requests queued in this drawing and the undo
+    /// step of the one being carried out.
+    pub(super) electrical: super::electrical::TabState,
 }
 
 impl DocumentTab {
@@ -579,29 +591,18 @@ impl DocumentTab {
         let anchor = self.plugin_dirty_epoch;
         let replay = self.scene.replay_since(anchor);
         let (legacy_entities, records) = self.take_plugin_dirty();
-        let (mut added, mut modified, mut deleted) = (Vec::new(), Vec::new(), Vec::new());
         let mut full_refresh_required = snapshot_failed;
-        match replay {
-            Some(changes) => {
-                for (handle, kind) in changes {
-                    match kind {
-                        crate::scene::ChangeKind::Added => added.push(handle),
-                        crate::scene::ChangeKind::Modified => modified.push(handle),
-                        crate::scene::ChangeKind::Removed => deleted.push(handle),
-                    }
-                }
-                // Deterministic wire shape: ascending handles, deduplicated
-                // (the replay already coalesces per handle; the sort fixes
-                // only the map-iteration order).
-                for list in [&mut added, &mut modified, &mut deleted] {
-                    list.sort_unstable();
-                    list.dedup();
-                }
-            }
+        // Deterministic wire shape: ascending handles, deduplicated (the
+        // replay already coalesces per handle; the sort fixes only the
+        // map-iteration order). The post-commit hook classifies through the
+        // same function.
+        let (added, modified, deleted) = match replay {
+            Some(changes) => super::history::commit_hook::split_changes(changes),
             None => {
                 full_refresh_required = true;
+                (Vec::new(), Vec::new(), Vec::new())
             }
-        }
+        };
         crate::plugin::v4_support::DocumentBoundary {
             added,
             modified,
@@ -939,6 +940,9 @@ impl DocumentTab {
             id: NEXT_DOCUMENT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             scene,
             current_path: None,
+            saved_content: Default::default(),
+            header_osmode_sync: None,
+            header_osmode_preference: None,
             #[cfg(not(target_arch = "wasm32"))]
             edit_lease: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1052,6 +1056,7 @@ impl DocumentTab {
             transparent_resume: false,
             last_crossing_window: None,
             recent_colors: Vec::new(),
+            electrical: Default::default(),
             layer_walk: None,
             layer_walk_rows: Vec::new(),
             layer_walk_picking: false,
@@ -1080,6 +1085,13 @@ impl DocumentTab {
         crate::modules::draw::draw::attdef::session().forget_place_of(self.id);
         crate::modules::annotate::text::forget_place_of(self.id);
         self.document_generation = self.document_generation.wrapping_add(1);
+        self.header_osmode_sync = None;
+        self.header_osmode_preference = None;
+        // A new resident document cannot replay or certify the old one.
+        // Actual load callers adopt persisted/blank content explicitly;
+        // repaired drawings and templates keep their dirty state.
+        self.history = HistoryState::default();
+        self.saved_content = Default::default();
         self.ifccad_session = ifccad_session;
         self.document_opened_pending = true;
     }
@@ -1089,6 +1101,8 @@ impl DocumentTab {
     /// cleared drawing sees the new generation and drops its result.
     pub(super) fn note_drawing_cleared(&mut self) {
         self.document_generation = self.document_generation.wrapping_add(1);
+        self.header_osmode_sync = None;
+        self.header_osmode_preference = None;
     }
 
     pub(super) fn tab_display_name(&self) -> String {
@@ -1239,6 +1253,13 @@ impl HistorySnapshot {
         }
     }
 
+    /// Object hiding/isolation and the selection are session state: such a
+    /// step never changes the drawing's content, so recording or replaying it
+    /// leaves the tab's modified flag as it was.
+    pub(super) fn keeps_modified_state(&self) -> bool {
+        matches!(self, Self::ObjectVisibility(_))
+    }
+
     #[cfg(all(test, feature = "performance-audit"))]
     pub(super) fn performance_audit_legacy_bytes(&self) -> usize {
         match self {
@@ -1368,6 +1389,7 @@ impl HistorySnapshot {
                 .saturating_add(v.label.estimated_bytes()),
         };
         bytes.saturating_add(std::mem::size_of::<Self>())
+            .saturating_add(std::mem::size_of::<super::history::checkpoint::Transition>())
     }
 }
 
@@ -1554,6 +1576,7 @@ pub(super) struct ReferenceDesignationDelta {
 
 #[derive(Default)]
 pub(super) struct HistoryState {
+    pub(super) checkpoint: super::history::checkpoint::Checkpoint,
     pub(super) undo_stack: super::history::memory::HistoryStack,
     pub(super) redo_stack: super::history::memory::HistoryStack,
     pub(super) budget: Option<super::history::memory::HistoryBudget>,
@@ -1566,6 +1589,9 @@ pub(super) struct HistoryState {
     /// The command that the open run belongs to, from the first entry made
     /// in the run.
     pub(super) command_run_name: Option<&'static str>,
+    /// Closed-step deltas waiting for the post-commit observers
+    /// (`history::commit_hook`).
+    pub(super) commit_hook: super::history::commit_hook::CommitQueue,
 }
 
 pub(super) struct PendingHistorySnapshot {

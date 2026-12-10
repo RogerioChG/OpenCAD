@@ -185,6 +185,8 @@ pub fn parse_theme_name(s: &str) -> Option<iced::Theme> {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecentConfig {
+    /// Native .ocep paths or durable OPFS project locations, separate from DWGs.
+    pub electrical_projects: Vec<String>,
     /// Recently opened file paths, newest first.
     pub files: Vec<String>,
     /// How many of `files`, from the top, are pinned. Pinned files stay at
@@ -199,6 +201,7 @@ pub struct RecentConfig {
 impl Default for RecentConfig {
     fn default() -> Self {
         Self {
+            electrical_projects: Vec::new(),
             files: Vec::new(),
             pinned: 0,
             limit: RECENT_DEFAULT,

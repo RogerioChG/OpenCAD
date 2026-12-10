@@ -210,11 +210,46 @@ pub enum PanelId {
     ParcelLayoutParameters,
     /// Dynamic plugin dockable side panel / palette (identified by unique numeric ID).
     Plugin(u32),
+    /// A native pallet of the Electrical tab. Appended after `Plugin` so the
+    /// order of the older pallets (and of saved layouts) is unchanged;
+    /// written as `{"electrical": "<kind>"}` in a layout and as
+    /// `"electrical:<kind>"` as a settings key.
+    Electrical(ElectricalPanelKind),
+}
+
+/// Which native pallet of the Electrical tab a [`PanelId::Electrical`] is.
+/// Each kind is one pallet with its own place in the layout; new kinds
+/// (wires, messages, terminals, ...) are appended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElectricalPanelKind {
+    /// The drawing's electrical components, as a tree by installation and
+    /// location or by family over a list (AECOMPONENTVIEW).
+    Components,
+    Project,
+}
+
+impl ElectricalPanelKind {
+    /// Every kind, in the order the pallet menu lists them.
+    pub const ALL: [ElectricalPanelKind; 2] = [ElectricalPanelKind::Components,ElectricalPanelKind::Project];
+
+    /// The kind's name in a layout key (`electrical:<key>`).
+    pub fn key(self) -> &'static str {
+        match self {
+            ElectricalPanelKind::Components => "components",
+            ElectricalPanelKind::Project => "project",
+        }
+    }
+
+    /// The kind named `key` (see [`Self::key`]).
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.key() == key)
+    }
 }
 
 impl PanelId {
     /// Every panel, in the order the pallet menu lists them.
-    pub const ALL: [PanelId; 25] = [
+    pub const ALL: [PanelId; 27] = [
         PanelId::Properties,
         PanelId::GraphicAttributes,
         PanelId::BlockPalette,
@@ -240,6 +275,8 @@ impl PanelId {
         PanelId::TraverseEditor,
         PanelId::ParcelLayoutTools,
         PanelId::ParcelLayoutParameters,
+        PanelId::Electrical(ElectricalPanelKind::Components),
+        PanelId::Electrical(ElectricalPanelKind::Project),
     ];
 
     /// Localized-friendly display name used by the collapsed/edge chrome.
@@ -271,6 +308,8 @@ impl PanelId {
             PanelId::ParcelLayoutTools => "Parcel Layout Tools",
             PanelId::ParcelLayoutParameters => "Parcel Layout Parameters",
             PanelId::Plugin(_) => "Plugin",
+            PanelId::Electrical(ElectricalPanelKind::Components) => "Electrical Components",
+            PanelId::Electrical(ElectricalPanelKind::Project) => "Electrical Project Manager",
         }
     }
 
@@ -307,6 +346,10 @@ impl PanelId {
             PanelId::ParcelLayoutTools => include_bytes!("../../../../assets/icons/civil/parcel.svg"),
             PanelId::ParcelLayoutParameters => include_bytes!("../../../../assets/icons/civil/parcel/subeditor.svg"),
             PanelId::Plugin(_) => crate::ui::icons::PLUGIN_PANEL,
+            PanelId::Electrical(ElectricalPanelKind::Components) => {
+                include_bytes!("../../../../assets/icons/electrical/component_view.svg")
+            }
+            PanelId::Electrical(ElectricalPanelKind::Project) => include_bytes!("../../../../assets/icons/electrical-project.svg"),
         }
     }
 
@@ -339,6 +382,7 @@ impl PanelId {
             PanelId::ParcelLayoutTools => 640.0,
             PanelId::ParcelLayoutParameters => 300.0,
             PanelId::Plugin(_) => 280.0,
+            PanelId::Electrical(_) => 300.0,
         }
     }
 
@@ -685,6 +729,7 @@ mod panel_keyed {
     fn key(id: PanelId) -> String {
         match id {
             PanelId::Plugin(n) => format!("plugin:{n}"),
+            PanelId::Electrical(kind) => format!("electrical:{}", kind.key()),
             _ => serde_json::to_value(id).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
         }
     }
@@ -700,6 +745,9 @@ mod panel_keyed {
             .filter_map(|(k, v)| {
                 let id = match k.strip_prefix("plugin:") {
                     Some(n) => PanelId::Plugin(n.parse().ok()?),
+                    None if k.starts_with("electrical:") => {
+                        PanelId::Electrical(super::ElectricalPanelKind::from_key(&k["electrical:".len()..])?)
+                    }
                     None => {
                         let de: serde::de::value::StrDeserializer<serde::de::value::Error> = k.as_str().into_deserializer();
                         PanelId::deserialize(de).ok()?
@@ -2365,6 +2413,34 @@ mod tests {
         assert!(json.contains("\"plugin:7\"") && json.contains("\"count\""));
         let back: DockState = serde_json::from_str(&json).unwrap();
         assert!(back.panels.contains_key(&PanelId::Plugin(7)) && back.panels.contains_key(&PanelId::Count));
+    }
+
+    #[test]
+    fn electrical_pallet_round_trips_in_layouts_and_settings() {
+        let id = PanelId::Electrical(ElectricalPanelKind::Components);
+        let mut state = DockState::default();
+        state.dock(id, DockSide::Right, 0);
+        state.panels.insert(id, DockPanel::for_id(id));
+        state.float(FloatPanel::new(PanelId::Count, 1.0, 2.0, 300.0, 400.0));
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(json.contains("\"electrical:components\""), "{json}");
+        assert!(json.contains("{\"electrical\":\"components\"}"), "{json}");
+        let back: DockState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, state);
+        assert!(back.panels.contains_key(&id));
+        assert_eq!(back.location(id).map(|(side, _)| side), Some(DockSide::Right));
+        // A layout saved before the pallet existed still loads unchanged.
+        let old = r#"{"left":["properties"],"right":[{"panels":["block_palette","count"],"weights":[1.0,2.0]}],"panels":{"count":{"width":280.0},"plugin:3":{"width":200.0}}}"#;
+        let old_state: DockState = serde_json::from_str(old).unwrap();
+        assert_eq!(old_state.right[0].panels, vec![PanelId::BlockPalette, PanelId::Count]);
+        assert!(old_state.panels.contains_key(&PanelId::Plugin(3)));
+        assert!(old_state.location(id).is_none());
+        // A settings key of a kind this build does not know is dropped,
+        // not a reason to lose the whole file.
+        let future = r#"{"panels":{"electrical:wires":{"width":200.0},"count":{"width":280.0}}}"#;
+        let future_state: DockState = serde_json::from_str(future).unwrap();
+        assert_eq!(future_state.panels.len(), 1);
+        assert_eq!(ElectricalPanelKind::from_key("components"), Some(ElectricalPanelKind::Components));
     }
 
     #[test]

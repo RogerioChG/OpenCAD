@@ -4529,7 +4529,7 @@ bg={bg_ms:.1}ms n={view_count}"
                     modal_underlay,
                     self.modal_title(),
                     content,
-                    Message::CloseModal,
+                    self.save_modal_cancel_message(),
                     self.modal_frame.modal_offset,
                     modal_options,
                 )

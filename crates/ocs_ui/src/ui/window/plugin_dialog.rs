@@ -10,8 +10,8 @@ use iced::widget::{
 };
 use iced::{Element, Fill, Length, Theme};
 use ocs_plugin_api::dialog::{
-    ButtonStyle, DialogControl, DialogDef, DialogResponse, DialogValue, HorizontalAlign, TextStyle,
-    VerticalAlign,
+    ButtonStyle, DialogControl, DialogDef, DialogResponse, DialogTab, DialogValue, HorizontalAlign,
+    TextStyle, VerticalAlign,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -87,6 +87,7 @@ pub fn pick_target(controls: &[DialogControl], id: &str) -> Option<PickTarget> {
         DialogControl::Fields { controls, .. }
         | DialogControl::Row { controls, .. }
         | DialogControl::Column { controls, .. } => pick_target(controls, id),
+        DialogControl::Tabs { tabs, .. } => tabs.iter().find_map(|tab| pick_target(&tab.controls, id)),
         _ => None,
     })
 }
@@ -244,6 +245,18 @@ pub fn find_choice_option_in_controls(
             {
                 return options.get(idx).cloned();
             }
+            // A tab strip's "options" are its page titles (API v54).
+            DialogControl::Tabs { id, tabs, .. } if id == control_id => {
+                return tabs.get(idx).map(|tab| tab.title.clone());
+            }
+            DialogControl::Tabs { tabs, .. } => {
+                for tab in tabs {
+                    if let Some(found) = find_choice_option_in_controls(&tab.controls, control_id, idx)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
             DialogControl::Row { controls: sub, .. }
             | DialogControl::Column { controls: sub, .. }
             | DialogControl::Fields { controls: sub, .. } => {
@@ -268,6 +281,14 @@ pub fn is_listbox_multi_select(controls: &[DialogControl], control_id: &str) -> 
             | DialogControl::Column { controls: sub, .. }
             | DialogControl::Fields { controls: sub, .. } => {
                 if is_listbox_multi_select(sub, control_id) {
+                    return true;
+                }
+            }
+            DialogControl::Tabs { tabs, .. } => {
+                if tabs
+                    .iter()
+                    .any(|tab| is_listbox_multi_select(&tab.controls, control_id))
+                {
                     return true;
                 }
             }
@@ -363,6 +384,26 @@ impl PluginDialogState {
                 }
                 DialogControl::Row { controls, .. } | DialogControl::Column { controls, .. } => {
                     for c in controls {
+                        init_control(
+                            c,
+                            text_values,
+                            bool_values,
+                            choice_values,
+                            multi_choice_values,
+                            color_values,
+                            file_values,
+                            table_values,
+                            collapsed_sections,
+                        );
+                    }
+                }
+                DialogControl::Tabs {
+                    id,
+                    tabs,
+                    default_index,
+                } => {
+                    choice_values.insert(id.clone(), *default_index);
+                    for c in tabs.iter().flat_map(|tab| tab.controls.iter()) {
                         init_control(
                             c,
                             text_values,
@@ -655,6 +696,15 @@ impl PluginDialogState {
                 self.collect_controls_into(controls, &mut field_map);
                 Some((id.clone(), DialogValue::Fields(field_map)))
             }
+            DialogControl::Tabs {
+                id,
+                tabs,
+                default_index,
+            } => {
+                let index = active_tab_index(&self.choice_values, id, tabs, *default_index);
+                let text = tabs.get(index).map(|t| t.title.clone()).unwrap_or_default();
+                Some((id.clone(), DialogValue::Choice { index, text }))
+            }
         }
     }
 
@@ -668,6 +718,16 @@ impl PluginDialogState {
                 DialogControl::Row { controls, .. }
                 | DialogControl::Column { controls, .. } => {
                     self.collect_controls_into(controls, map);
+                }
+                // The pages' controls are collected flat, as if they sat
+                // outside the tabs, next to the strip's active page.
+                DialogControl::Tabs { tabs, .. } => {
+                    if let Some((id, val)) = self.collect_control_value(control) {
+                        map.insert(id, val);
+                    }
+                    for tab in tabs {
+                        self.collect_controls_into(&tab.controls, map);
+                    }
                 }
                 _ => {
                     if let Some((id, val)) = self.collect_control_value(control) {
@@ -703,6 +763,11 @@ impl PluginDialogState {
                             return Some(n);
                         }
                     }
+                    DialogControl::Tabs { tabs, .. } => {
+                        if let Some(n) = tabs.iter().find_map(|t| find_cols(&t.controls, tid)) {
+                            return Some(n);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -723,6 +788,7 @@ impl PluginDialogState {
                 DialogControl::Fields { controls, .. }
                 | DialogControl::Row { controls, .. }
                 | DialogControl::Column { controls, .. } => check_ctrls(controls),
+                DialogControl::Tabs { tabs, .. } => tabs.iter().any(|t| check_ctrls(&t.controls)),
                 _ => false,
             })
         }
@@ -2178,8 +2244,146 @@ impl<'a> FormControlView<'a> {
                     .into(),
                 }
             }
+            DialogControl::Tabs {
+                id,
+                tabs,
+                default_index,
+            } => self.view_tabs(id, tabs, *default_index, is_disabled),
         }
     }
+
+    /// A [`DialogControl::Tabs`] strip (API v54) over its active page.
+    fn view_tabs(
+        &self,
+        id: &'a str,
+        tabs: &'a [DialogTab],
+        default_index: usize,
+        is_disabled: bool,
+    ) -> Element<'a, Message> {
+        let active = active_tab_index(self.choice_values, id, tabs, default_index);
+        let mut page = column![].spacing(8).width(Fill);
+        if let Some(tab) = tabs.get(active) {
+            for c in &tab.controls {
+                if c.id().is_some_and(|cid| self.hidden_controls.contains(cid)) {
+                    continue;
+                }
+                page = page.push(self.view_control_inner(c, is_disabled));
+            }
+        }
+        tabs_view(self.panel_id, id, tabs, active, page.into())
+    }
+}
+
+/// A [`DialogControl::Tabs`] strip (API v54) of a dialog (`panel_id`
+/// `None`) or a dock panel, drawn as the palettes' segmented tabs over the
+/// active page. A tab click selects it as a choice does (`ChoiceSelect`), so
+/// the dialog and panel state machines need nothing new; switching pages
+/// stays possible when the strip is disabled, its controls do not.
+pub fn tabs_view<'a>(
+    panel_id: Option<&str>,
+    id: &str,
+    tabs: &[DialogTab],
+    active: usize,
+    page: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let items = tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| {
+            let msg = match panel_id {
+                Some(p) => Message::PluginPanel(PluginPanelMsg::ChoiceSelect(
+                    p.to_string(),
+                    id.to_string(),
+                    index,
+                    tab.title.clone(),
+                )),
+                None => Message::PluginDialog(PluginDialogMsg::ChoiceSelect(id.to_string(), index)),
+            };
+            (tab.title.clone(), msg)
+        })
+        .collect();
+    let page = isolated_tab_page(id, active, container(page).padding([4, 0]).width(Fill).into());
+    column![
+        crate::ui::kit::tabs(items, active),
+        page,
+    ]
+    .spacing(4)
+    .width(Fill)
+    .into()
+}
+
+/// Preserve a page's widget state on redraw and discard it on identity changes.
+/// The definition owns values; focus/cursor state must not cross page boundaries.
+pub(crate) fn isolated_tab_page<'a>(id: &str, index: usize, content: Element<'a, Message>) -> Element<'a, Message> {
+    tab_page::view(id, index, content)
+}
+
+/// Isolate the widget state of a page while values stay in the form maps.
+/// iced's keyed Column only searches keys when child counts differ; replacing
+/// one page by one page otherwise transfers focus/cursor state by position.
+mod tab_page {
+    use crate::ui::message::Message;
+    use iced::advanced::{layout, mouse, overlay, renderer, widget, Layout, Shell};
+    use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct Identity { id: String, index: usize }
+    struct Page<'a> { identity: Identity, content: Element<'a, Message> }
+
+    pub(super) fn view<'a>(id: &str, index: usize, content: Element<'a, Message>) -> Element<'a, Message> {
+        Element::new(Page { identity: Identity { id: id.to_string(), index }, content })
+    }
+
+    impl widget::Widget<Message, Theme, Renderer> for Page<'_> {
+        fn tag(&self) -> widget::tree::Tag { widget::tree::Tag::of::<Identity>() }
+        fn state(&self) -> widget::tree::State { widget::tree::State::new(self.identity.clone()) }
+        fn diff(&mut self, tree: &mut widget::Tree) {
+            let identity = tree.state.downcast_mut::<Identity>();
+            if *identity != self.identity {
+                *identity = self.identity.clone();
+                tree.children.clear();
+            }
+            tree.diff_children(std::slice::from_mut(&mut self.content.as_widget_mut()));
+        }
+        fn size(&self) -> Size<Length> { self.content.as_widget().size() }
+        fn layout(&mut self, tree: &mut widget::Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+            self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+        }
+        fn draw(&self, tree: &widget::Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style,
+                layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        }
+        fn operate(&mut self, tree: &mut widget::Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn widget::Operation) {
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        }
+        fn update(&mut self, tree: &mut widget::Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor,
+                  renderer: &Renderer, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+            self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, shell, viewport);
+        }
+        fn mouse_interaction(&self, tree: &widget::Tree, layout: Layout<'_>, cursor: mouse::Cursor,
+                             viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+            self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        }
+        fn overlay<'b>(&'b mut self, tree: &'b mut widget::Tree, layout: Layout<'b>, renderer: &Renderer,
+                       viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+            self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        }
+    }
+}
+
+/// The page a [`DialogControl::Tabs`] strip shows: the chosen one held in
+/// `choice_values`, else the declared default, clamped to the pages there are.
+pub fn active_tab_index(
+    choice_values: &HashMap<String, usize>,
+    id: &str,
+    tabs: &[DialogTab],
+    default_index: usize,
+) -> usize {
+    choice_values
+        .get(id)
+        .copied()
+        .unwrap_or(default_index)
+        .min(tabs.len().saturating_sub(1))
 }
 
 /// Formats a slider value cleanly (omitting `.0` for exact integers).
@@ -2210,6 +2414,11 @@ pub fn collect_svg_handles(
             DialogControl::Fields { controls, .. }
             | DialogControl::Row { controls, .. }
             | DialogControl::Column { controls, .. } => collect_svg_handles(controls, out),
+            DialogControl::Tabs { tabs, .. } => {
+                for tab in tabs {
+                    collect_svg_handles(&tab.controls, out);
+                }
+            }
             _ => {}
         }
     }
@@ -2615,6 +2824,284 @@ mod tests {
                 "{messages:?}"
             );
         }
+    }
+
+    fn tabs_dialog() -> DialogDef {
+        use ocs_plugin_api::dialog::DialogTab;
+        DialogDef::new("Component").with_control(DialogControl::Tabs {
+            id: "pages".to_string(),
+            tabs: vec![
+                DialogTab::new(
+                    "General",
+                    vec![DialogControl::Text {
+                        id: "tag".to_string(),
+                        label: "Tag".to_string(),
+                        default: "K1".to_string(),
+                    }],
+                ),
+                DialogTab::new(
+                    "Catalog",
+                    vec![DialogControl::row(vec![
+                        DialogControl::Checkbox {
+                            id: "spare".to_string(),
+                            label: "Spare".to_string(),
+                            default: true,
+                        },
+                        DialogControl::Choice {
+                            id: "maker".to_string(),
+                            label: "Maker".to_string(),
+                            options: vec!["AB".to_string(), "SE".to_string()],
+                            default_index: 1,
+                        },
+                    ])],
+                ),
+            ],
+            default_index: 0,
+        })
+    }
+
+    /// API v54: the controls of every tab page are collected flat, as if
+    /// they sat outside the tabs, whichever page shows; the strip reports
+    /// its page as a choice.
+    #[test]
+    fn tab_page_values_are_collected_like_any_other() {
+        let mut state = PluginDialogState::new(tabs_dialog());
+        let map = state.collect_response_map();
+        assert_eq!(map.get("tag"), Some(&DialogValue::Text("K1".to_string())));
+        assert_eq!(map.get("spare"), Some(&DialogValue::Bool(true)));
+        assert_eq!(
+            map.get("maker"),
+            Some(&DialogValue::Choice {
+                index: 1,
+                text: "SE".to_string()
+            })
+        );
+        assert_eq!(
+            map.get("pages"),
+            Some(&DialogValue::Choice {
+                index: 0,
+                text: "General".to_string()
+            })
+        );
+        // Edits on a hidden page are kept and collected.
+        let _ = state.edit(PluginDialogMsg::BoolToggle("spare".to_string(), false));
+        // Switching pages is a choice of the strip, reported as a change.
+        let event = state
+            .edit(PluginDialogMsg::ChoiceSelect("pages".to_string(), 1))
+            .expect("a dialog edit");
+        assert_eq!(
+            event,
+            Some((
+                "pages".to_string(),
+                "change",
+                Some(DialogValue::Choice {
+                    index: 1,
+                    text: "Catalog".to_string()
+                })
+            ))
+        );
+        let map = state.collect_response_map();
+        assert_eq!(map.get("spare"), Some(&DialogValue::Bool(false)));
+        assert_eq!(map.get("tag"), Some(&DialogValue::Text("K1".to_string())));
+        // A plugin's value update switches the page too, and an index past
+        // the pages shows the last one.
+        let mut values = HashMap::new();
+        values.insert(
+            "pages".to_string(),
+            DialogValue::Choice {
+                index: 9,
+                text: String::new(),
+            },
+        );
+        state.update_values(values);
+        assert_eq!(
+            state.collect_response_map().get("pages"),
+            Some(&DialogValue::Choice {
+                index: 1,
+                text: "Catalog".to_string()
+            })
+        );
+        // A reset goes back to the declared page and defaults.
+        state.reset_values();
+        assert_eq!(state.collect_response_map().get("spare"), Some(&DialogValue::Bool(true)));
+    }
+
+    /// API v54: the strip draws the active page only, and a click on
+    /// another tab selects it (as a dialog choice, or a panel choice).
+    #[test]
+    fn tabs_render_the_active_page_and_switch_on_click() {
+        use iced_test::simulator::Simulator;
+        let mut state = PluginDialogState::new(tabs_dialog());
+        let mut ui = Simulator::with_size(iced::Settings::default(), (700.0, 400.0), state.view());
+        ui.find("General").expect("the first tab");
+        ui.find("Catalog").expect("the second tab");
+        ui.find("K1").expect("the page's field");
+        assert!(ui.find("Spare").is_err(), "the other page is not drawn");
+        ui.click("Catalog").expect("the tab");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::PluginDialog(PluginDialogMsg::ChoiceSelect(id, 1)) if id == "pages"
+            )),
+            "{messages:?}"
+        );
+        let _ = state.edit(PluginDialogMsg::ChoiceSelect("pages".to_string(), 1));
+        let mut ui = Simulator::with_size(iced::Settings::default(), (700.0, 400.0), state.view());
+        ui.find("Spare").expect("the second page");
+        // An empty strip and an out-of-range default draw without a panic.
+        let empty = PluginDialogState::new(DialogDef::new("Empty").with_control(
+            DialogControl::Tabs {
+                id: "none".to_string(),
+                tabs: Vec::new(),
+                default_index: 3,
+            },
+        ));
+        let _ = Simulator::with_size(iced::Settings::default(), (400.0, 200.0), empty.view());
+        assert_eq!(
+            empty.collect_response_map().get("none"),
+            Some(&DialogValue::Choice {
+                index: 0,
+                text: String::new()
+            })
+        );
+        // In a form panel the tab click names the panel.
+        let panel = crate::ui::window::plugin_panel::PluginPanelState::from_def(
+            ocs_plugin_api::dialog::PanelDef::new("p", "P")
+                .with_style(ocs_plugin_api::dialog::PanelStyle::Form)
+                .with_control(tabs_dialog().rows[0].controls[0].clone()),
+        );
+        let mut ui = Simulator::with_size(
+            iced::Settings::default(),
+            (400.0, 400.0),
+            panel.view(1, 360.0, crate::ui::dock::Chrome::default()),
+        );
+        ui.click("Catalog").expect("the panel tab");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(
+            messages.iter().any(|m| matches!(
+                m,
+                Message::PluginPanel(PluginPanelMsg::ChoiceSelect(p, id, 1, title))
+                    if p == "p" && id == "pages" && title == "Catalog"
+            )),
+            "{messages:?}"
+        );
+    }
+
+    /// A plugin can switch pages while an input has focus (without a mouse
+    /// click blurring it). Reconcile the same tree as the running application;
+    /// rebuilding a fresh Simulator for each page would miss focus transfer.
+    #[test]
+    fn changing_tab_pages_does_not_transfer_input_focus() {
+        use iced::advanced::widget::{Tree, tree};
+        use ocs_plugin_api::dialog::{PanelDef, PanelStyle};
+        type InputState = iced::widget::text_input::State<
+            <iced::Renderer as iced::advanced::text::Renderer>::Paragraph,
+        >;
+        fn input(tree: &mut Tree) -> Option<&mut InputState> {
+            if tree.tag == tree::Tag::of::<InputState>() {
+                return Some(tree.state.downcast_mut::<InputState>());
+            }
+            tree.children.iter_mut().find_map(input)
+        }
+        let tabs = DialogControl::tabs("pages", vec![
+            DialogTab::new("First", vec![DialogControl::Text {
+                id: "first".into(), label: "First value".into(), default: "A".into(),
+            }]),
+            DialogTab::new("Second", vec![DialogControl::Text {
+                id: "second".into(), label: "Second value".into(), default: "B".into(),
+            }]),
+        ]);
+        let mut transferred = Vec::new();
+        for style in [None, Some(PanelStyle::Form), Some(PanelStyle::Palette)] {
+            let mut dialog = PluginDialogState::new(DialogDef::new("Focus").with_control(tabs.clone()));
+            let mut panel = crate::ui::window::plugin_panel::PluginPanelState::from_def(
+                PanelDef::new("focus", "Focus").with_control(tabs.clone())
+                    .with_style(style.unwrap_or(PanelStyle::Form)),
+            );
+            let mut element = match style {
+                None => dialog.view(),
+                Some(_) => panel.view(1, 400.0, crate::ui::dock::Chrome::default()),
+            };
+            let mut tree = Tree::new(element.as_widget());
+            tree.diff(element.as_widget_mut());
+            drop(element);
+            input(&mut tree).expect("first page input").focus();
+            let mut element = match style {
+                None => dialog.view(),
+                Some(_) => panel.view(1, 400.0, crate::ui::dock::Chrome::default()),
+            };
+            tree.diff(element.as_widget_mut());
+            assert!(input(&mut tree).unwrap().is_focused(), "ordinary redraw keeps focus");
+            drop(element);
+            dialog.choice_values.insert("pages".into(), 1);
+            panel.choice_values.insert("pages".into(), 1);
+            let mut element = match style {
+                None => dialog.view(),
+                Some(_) => panel.view(1, 400.0, crate::ui::dock::Chrome::default()),
+            };
+            tree.diff(element.as_widget_mut());
+            if input(&mut tree).unwrap().is_focused() {
+                transferred.push(format!("{style:?}"));
+            }
+        }
+        assert!(transferred.is_empty(), "focus crossed pages: {transferred:?}");
+    }
+
+    /// Hidden pages and collapsed fields retain their values across repeated
+    /// switches, including path fields reached through the recursive picker.
+    #[test]
+    fn hidden_tab_fields_keep_edits_and_picker_targets_across_switches() {
+        use ocs_plugin_api::dialog::DialogTab;
+        let def = DialogDef::new("Hidden fields").with_control(DialogControl::tabs(
+            "pages",
+            vec![
+                DialogTab::new("Visible", vec![]),
+                DialogTab::new("Hidden", vec![DialogControl::Fields {
+                    id: "group".into(),
+                    title: None,
+                    collapsed: true,
+                    controls: vec![DialogControl::row(vec![
+                        DialogControl::Text { id: "tag".into(), label: "Tag".into(), default: "K1".into() },
+                        DialogControl::FolderPicker { id: "out".into(), label: "Output".into(), default_path: "/plots".into() },
+                    ])],
+                }]),
+            ],
+        ));
+        let mut state = PluginDialogState::new(def);
+        let controls = &state.def.rows[0].controls;
+        assert_eq!(pick_target(controls, "out"), Some(PickTarget::Folder));
+        let _ = state.edit(PluginDialogMsg::TextChange("tag".into(), "K99".into()));
+        let _ = state.edit(PluginDialogMsg::FileTextChange("out".into(), "/plots/edited".into()));
+        for page in [1, 0, 1, 0] {
+            let _ = state.edit(PluginDialogMsg::ChoiceSelect("pages".into(), page));
+            let map = state.collect_response_map();
+            let Some(DialogValue::Fields(fields)) = map.get("group") else { panic!("{map:?}") };
+            assert_eq!(fields.get("tag"), Some(&DialogValue::Text("K99".into())));
+            assert_eq!(fields.get("out"), Some(&DialogValue::FilePath("/plots/edited".into())));
+        }
+        state.reset_values();
+        let map = state.collect_response_map();
+        let Some(DialogValue::Fields(fields)) = map.get("group") else { panic!("{map:?}") };
+        assert_eq!(fields.get("tag"), Some(&DialogValue::Text("K1".into())));
+        assert_eq!(fields.get("out"), Some(&DialogValue::FilePath("/plots".into())));
+    }
+
+    /// Look-ups by id find the controls of every tab page.
+    #[test]
+    fn lookups_descend_into_tab_pages() {
+        let def = tabs_dialog();
+        let controls = &def.rows[0].controls;
+        assert_eq!(
+            find_choice_option_in_controls(controls, "maker", 0),
+            Some("AB".to_string())
+        );
+        assert_eq!(
+            find_choice_option_in_controls(controls, "pages", 1),
+            Some("Catalog".to_string())
+        );
+        let state = PluginDialogState::new(def);
+        assert_eq!(state.choice_option_text("pages", 0), "General");
     }
 
     /// A `Fields` section containing nested `Row`/`Column` containers must collect

@@ -70,6 +70,14 @@ pub fn layout_glyph_quads(
     )
 }
 
+/// How far a glyph quad reaches past the glyph's ink on every side, in
+/// drawing units, for text of `height`: the atlas plane's distance-field
+/// spread at the quad scale (`height / 9` per glyph unit). It depends on
+/// the height only, never on which characters are drawn.
+pub fn atlas_plane_pad(height: f64) -> f64 {
+    height * f64::from(crate::text::sdf_atlas::SPREAD_UNITS) / 9.0
+}
+
 /// [`layout_glyph_quads`] on the process-wide atlas, for text laid out on
 /// many threads at once (tessellation): glyphs come from the thread's copy
 /// of the atlas entries ([`crate::text::sdf_atlas::shared_entry`]), and the

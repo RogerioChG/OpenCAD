@@ -372,6 +372,9 @@ pub enum Message {
     /// A click or search in the Point Cloud Manager.
     PcManager(crate::ui::window::pc_manager::PcManagerMsg),
     Count(crate::ui::window::count_palette::CountMsg),
+    /// A native pallet of the Electrical tab (AECOMPONENTVIEW).
+    ElectricalPanel(crate::ui::window::electrical_panel::ElectricalPanelMsg),
+    ElectricalProject(crate::ui::window::electrical_project::ProjectMsg),
     /// The Geometry Cleanup palette.
     GeometryCleanup(crate::ui::window::geometry_cleanup::GeometryCleanupMsg),
     /// The Selection Sets palette (NAMEDSELOPEN).

@@ -8,10 +8,17 @@
 
 mod commands;
 mod drawing;
+mod ids;
+mod live;
+#[cfg(test)]
+mod ui_gate_demo_tests;
+pub(in crate::app) mod panel;
+#[cfg(feature="electrical-project")]
+pub(in crate::app) mod project;
 mod signals;
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use document::entities::{Insert, Line};
 use document::types::Vector3;
@@ -52,24 +59,98 @@ pub(super) enum Request {
     ZoomTo(u64),
 }
 
-static QUEUE: Mutex<VecDeque<Request>> = Mutex::new(VecDeque::new());
-
-/// Queue `r` and return the result that runs it.
-pub(super) fn queue(r: Request) -> crate::command::CmdResult {
-    if let Ok(mut q) = QUEUE.lock() {
-        q.push_back(r);
-    }
-    crate::command::CmdResult::Dispatch("_AEAPPLY".into())
+/// A request waiting in a document's [`DocQueue`].
+#[derive(Debug)]
+enum Job {
+    Electrical(Request),
+    Signal(signals::SigRequest),
 }
 
-fn take_all() -> Vec<Request> {
-    QUEUE.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+#[derive(Debug)]
+struct Queued {
+    job: Job,
+    /// The change continues the command that queued it (the dots of the
+    /// wires AEWIRE drew): it joins that command's undo step.
+    follows: bool,
 }
 
-fn start_apply(app: &mut OpenCADStudio, _text: &str, i: usize) -> Option<Task<Message>> {
-    for r in take_all() {
-        app.electrical(i, r);
+/// The requests a document's electrical commands queued, waiting for the
+/// hidden `_AEAPPLY`/`_AESIGAPPLY`. Each document tab owns one; a command
+/// keeps a clone of the queue of the document it was started in, so what
+/// it asks is carried out on that document, whichever tab is current when
+/// the dispatch runs.
+#[derive(Clone, Default)]
+pub(in crate::app) struct DocQueue(Arc<Mutex<VecDeque<Queued>>>);
+
+impl DocQueue {
+    fn put(&self, job: Job, follows: bool) {
+        if let Ok(mut q) = self.0.lock() {
+            q.push_back(Queued { job, follows });
+        }
     }
+
+    /// Queue `r` and return the result that runs it.
+    pub(super) fn push(&self, r: Request) -> crate::command::CmdResult {
+        self.put(Job::Electrical(r), false);
+        crate::command::CmdResult::Dispatch("_AEAPPLY".into())
+    }
+
+    /// [`Self::push`] for the last change of a command that already changed
+    /// the drawing: one UNDO takes both back.
+    pub(super) fn push_following(&self, r: Request) -> crate::command::CmdResult {
+        self.put(Job::Electrical(r), true);
+        crate::command::CmdResult::Dispatch("_AEAPPLY".into())
+    }
+
+    /// Queue a signal request and return the result that runs it.
+    pub(super) fn push_signal(&self, r: signals::SigRequest) -> crate::command::CmdResult {
+        self.put(Job::Signal(r), false);
+        crate::command::CmdResult::Dispatch("_AESIGAPPLY".into())
+    }
+
+    fn take(&self) -> Vec<Queued> {
+        self.0.lock().map(|mut q| q.drain(..).collect()).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().map(|q| q.len()).unwrap_or_default()
+    }
+}
+
+/// The Electrical tab's state of one document tab.
+#[derive(Default)]
+pub(in crate::app) struct TabState {
+    queue: DocQueue,
+    /// Nesting depth of the request being carried out.
+    depth: u32,
+    /// The request being carried out has opened its undo step.
+    step_open: bool,
+    /// The Electrical Components pallet's state of this drawing.
+    pub(in crate::app) panel: panel::PanelTab,
+}
+
+/// Carry out what every document queued, each on its own document: the tab
+/// the dispatch arrives on need not be the one that queued.
+pub(super) fn apply_queued(app: &mut OpenCADStudio) {
+    for j in 0..app.tabs.len() {
+        for q in app.tabs[j].electrical.queue.take() {
+            // The run of the command's last change, still on top.
+            let run = if q.follows { app.tabs[j].history.undo_stack.top_run() } else { None };
+            match q.job {
+                Job::Electrical(r) => app.electrical(j, r),
+                Job::Signal(r) => app.signal(j, r),
+            }
+            if let Some(run) = run {
+                app.finish_pending_history(j);
+                app.tabs[j].history.join_run(run);
+            }
+        }
+    }
+}
+
+fn start_apply(app: &mut OpenCADStudio, _text: &str, _i: usize) -> Option<Task<Message>> {
+    apply_queued(app);
     Some(Task::none())
 }
 
@@ -84,6 +165,39 @@ fn v3(q: P2) -> Vector3 {
 }
 
 impl OpenCADStudio {
+    /// The request queue of document tab `i`, for a command started there.
+    pub(in crate::app::electrical) fn el_queue(&self, i: usize) -> DocQueue {
+        self.tabs[i].electrical.queue.clone()
+    }
+
+    /// Run `f` as one electrical request on tab `i`: however many changes it
+    /// makes, also through nested requests, they are one undo step.
+    fn el_request(&mut self, i: usize, f: impl FnOnce(&mut Self)) {
+        let outer = self.tabs[i].electrical.depth == 0;
+        if outer {
+            self.tabs[i].electrical.step_open = false;
+        }
+        self.tabs[i].electrical.depth += 1;
+        f(self);
+        // `f` may have closed the tab.
+        if let Some(tab) = self.tabs.get_mut(i) {
+            tab.electrical.depth = tab.electrical.depth.saturating_sub(1);
+            if outer {
+                tab.electrical.step_open = false;
+            }
+        }
+    }
+
+    /// Open the undo step of the request being carried out, named `label`,
+    /// unless an earlier change of the request already opened it.
+    pub(in crate::app::electrical) fn el_undo(&mut self, i: usize, label: &'static str) {
+        if self.tabs[i].electrical.step_open && self.tabs[i].history.pending.is_some() {
+            return;
+        }
+        self.push_undo_snapshot(i, label);
+        self.tabs[i].electrical.step_open = true;
+    }
+
     pub(in crate::app::electrical) fn electrical_snapshot(&self, i: usize) -> drawing::Snapshot {
         drawing::read(&self.tabs[i].scene.session.document)
     }
@@ -97,10 +211,12 @@ impl OpenCADStudio {
         drawing::ensure_annotation_blocks(&mut self.tabs[i].scene, text_h);
     }
 
-    fn el_add(&mut self, i: usize, entities: Vec<EntityType>) -> Vec<Handle> {
+    fn el_add(&mut self, i: usize, mut entities: Vec<EntityType>) -> Vec<Handle> {
         if entities.is_empty() {
             return Vec::new();
         }
+        // Every electrical object is born with its stable id (F0.2).
+        entities.iter_mut().for_each(drawing::stamp_added);
         self.tabs[i].dirty = true;
         self.tabs[i].scene.add_entities(entities)
     }
@@ -133,11 +249,15 @@ impl OpenCADStudio {
         self.command_line.push_error(text.as_ref());
     }
 
-    /// Carry out one request.
+    /// Carry out one request: one undo step.
     pub(super) fn electrical(&mut self, i: usize, r: Request) {
+        self.el_request(i, |app| app.electrical_one(i, r));
+    }
+
+    fn electrical_one(&mut self, i: usize, r: Request) {
         match r {
             Request::Settings(s) => {
-                self.push_undo_snapshot(i, "AEPROPERTIES");
+                self.el_undo(i, "AEPROPERTIES");
                 self.electrical_prepare(i);
                 let snap = self.electrical_snapshot(i);
                 let e = drawing::settings_insert(&self.tabs[i].scene.session.document, snap.settings_insert, &s);
@@ -151,20 +271,20 @@ impl OpenCADStudio {
             Request::InsertLadder(l) => self.el_insert_ladder(i, l),
             Request::ComponentDialog { symbol, at } => {
                 let snap = self.electrical_snapshot(i);
-                let cmd = commands::ComponentDialog::insert(&snap, &symbol, at);
+                let cmd = commands::ComponentDialog::insert(self.el_queue(i), &snap, &symbol, at);
                 self.set_active_command(i, Box::new(cmd));
             }
             Request::InsertComponent { symbol, at, values } => self.el_insert_component(i, &symbol, at, values),
             Request::EditDialog(key) => {
                 let snap = self.electrical_snapshot(i);
-                match commands::ComponentDialog::edit(&snap, key) {
+                match commands::ComponentDialog::edit(self.el_queue(i), &snap, key) {
                     Some(cmd) => self.set_active_command(i, Box::new(cmd)),
                     None => self.el_error(crate::t!("That is not an electrical component.")),
                 }
             }
             Request::EditComponent { key, values } => {
                 let Some(mut ins) = self.el_insert(i, key) else { return };
-                self.push_undo_snapshot(i, "AEEDITCOMPONENT");
+                self.el_undo(i, "AEEDITCOMPONENT");
                 // A fixed tag keeps its attribute name (TAG1F).
                 let fixed = ins.attributes.iter().any(|a| a.tag.eq_ignore_ascii_case("TAG1F"));
                 let vals: Vec<(&str, String)> =
@@ -183,7 +303,7 @@ impl OpenCADStudio {
                     self.el_error(crate::t!("Only a parent component's tag can be fixed."));
                     return;
                 };
-                self.push_undo_snapshot(i, "AEFIXTAG");
+                self.el_undo(i, "AEFIXTAG");
                 let fixed = a.tag.eq_ignore_ascii_case("TAG1");
                 a.tag = if fixed { "TAG1F".into() } else { "TAG1".into() };
                 let tag = a.value.clone();
@@ -191,7 +311,7 @@ impl OpenCADStudio {
                 self.el_say(if fixed { crate::t!("%{tag}: tag fixed; retagging keeps it.", tag = tag) } else { crate::t!("%{tag}: tag released.", tag = tag) });
             }
             Request::Xref => {
-                self.push_undo_snapshot(i, "AEXREF");
+                self.el_undo(i, "AEXREF");
                 let n = self.el_update_xrefs(i);
                 self.el_say(crate::t!("Cross-references updated on %{count} component(s).", count = n));
             }
@@ -203,13 +323,13 @@ impl OpenCADStudio {
             Request::EditWireNumberDialog(key) => {
                 let snap = self.electrical_snapshot(i);
                 match snap.wire_numbers.iter().find(|n| n.handle.value() == key) {
-                    Some(n) => self.set_active_command(i, Box::new(commands::WireNumberDialog::new(key, &n.text, n.fixed))),
+                    Some(n) => self.set_active_command(i, Box::new(commands::WireNumberDialog::new(self.el_queue(i), key, &n.text, n.fixed))),
                     None => self.el_error(crate::t!("That is not a wire number.")),
                 }
             }
             Request::EditWireNumber { key, text, fixed } => {
                 let Some(mut ins) = self.el_insert(i, key) else { return };
-                self.push_undo_snapshot(i, "AEEDITWIRENO");
+                self.el_undo(i, "AEEDITWIRENO");
                 self.electrical_prepare(i);
                 drawing::set_attributes(&mut ins, &[("WIRENO", text)]);
                 ins.common.layer = if fixed { "WIREFIXED".into() } else { "WIRENO".into() };
@@ -227,7 +347,7 @@ impl OpenCADStudio {
                     self.el_say(crate::t!("No wire numbers to erase."));
                     return;
                 }
-                self.push_undo_snapshot(i, "AEERASEWIRENUM");
+                self.el_undo(i, "AEERASEWIRENUM");
                 self.el_erase(i, &handles);
                 self.el_say(crate::t!("%{count} wire number(s) erased.", count = handles.len()));
             }
@@ -237,7 +357,7 @@ impl OpenCADStudio {
                     self.el_error(crate::t!("That is not a wire number."));
                     return;
                 }
-                self.push_undo_snapshot(i, "AEFIXWIRENO");
+                self.el_undo(i, "AEFIXWIRENO");
                 self.electrical_prepare(i);
                 let fixed = !ins.common.layer.eq_ignore_ascii_case("WIREFIXED");
                 ins.common.layer = if fixed { "WIREFIXED".into() } else { "WIRENO".into() };
@@ -255,13 +375,13 @@ impl OpenCADStudio {
                         Err(e) => self.el_error(format!("{path}: {e}")),
                     }
                 }
-                self.set_active_command(i, Box::new(commands::ReportView::report(&report)));
+                self.set_active_command(i, Box::new(commands::ReportView::report(self.el_queue(i), &report)));
             }
             Request::Audit => {
                 let snap = self.electrical_snapshot(i);
                 let issues = el::audit::run(&snap.schematic);
                 self.el_say(crate::t!("Electrical audit: %{count} issue(s).", count = issues.len()));
-                self.set_active_command(i, Box::new(commands::ReportView::audit(&issues)));
+                self.set_active_command(i, Box::new(commands::ReportView::audit(self.el_queue(i), &issues)));
             }
             Request::ZoomTo(key) => {
                 let scene = &mut self.tabs[i].scene;
@@ -278,10 +398,11 @@ impl OpenCADStudio {
             self.el_say(crate::t!("Reference %{reference} is already used by another ladder; the new ladder starts at %{next}.", reference = r, next = next));
             l.first_ref = next;
         }
-        self.push_undo_snapshot(i, "AELADDER");
+        self.el_undo(i, "AELADDER");
         self.electrical_prepare(i);
+        // A GUID identifies the ladder; its short name is for people.
         let id = el::record::next_id("L", snap.ladder_ids.iter().map(String::as_str));
-        let rec = l.to_record(&id);
+        let rec = l.to_record(&drawing::new_guid().to_string()).with(el::record::NAME, id.clone());
         let text_h = snap.schematic.settings.text_height;
         let ents: Vec<EntityType> = l
             .geometry(text_h)
@@ -310,7 +431,7 @@ impl OpenCADStudio {
         let snap = self.electrical_snapshot(i);
         let scale = snap.schematic.settings.symbol_scale;
         let o = sym.oriented(vertical);
-        self.push_undo_snapshot(i, "AECOMPONENT");
+        self.el_undo(i, "AECOMPONENT");
         self.electrical_prepare(i);
         drawing::ensure_symbol_block(&mut self.tabs[i].scene, &o);
         // Break the wire the symbol sits on.
@@ -321,13 +442,18 @@ impl OpenCADStudio {
             snap.wire_numbers.iter().filter(|n| !n.fixed && el::geom::on_segment(n.at, p1, p2, 0.05)).map(|n| n.handle).collect();
         self.el_erase(i, &covered);
         if let Some((key, pieces, layer)) = drawing::break_wire(&snap.schematic, p1, p2) {
+            // The first piece keeps the broken wire's identity.
+            let mut rec = self.tabs[i].scene.session.document.get_entity(h(key)).and_then(drawing::record_of);
             self.el_erase(i, &[h(key)]);
             let lines: Vec<EntityType> = pieces
                 .into_iter()
                 .map(|(a, b)| {
-                    let mut l = Line::from_points(v3(a), v3(b));
-                    l.common.layer = layer.clone();
-                    EntityType::Line(l)
+                    let mut l = EntityType::Line(Line::from_points(v3(a), v3(b)));
+                    l.common_mut().layer = layer.clone();
+                    if let Some(r) = rec.take() {
+                        drawing::set_record(&mut l, &r);
+                    }
+                    l
                 })
                 .collect();
             self.el_add(i, lines);
@@ -348,7 +474,7 @@ impl OpenCADStudio {
             self.el_say(crate::t!("No components selected."));
             return;
         }
-        self.push_undo_snapshot(i, "AEERASECOMP");
+        self.el_undo(i, "AEERASECOMP");
         let mut erase: Vec<Handle> = comps.iter().map(|c| h(c.key)).collect();
         let mut add = Vec::new();
         // Heal the wire each removed component broke.
@@ -358,7 +484,12 @@ impl OpenCADStudio {
                 erase.push(h(w1));
                 erase.push(h(w2));
                 s.wires.retain(|w| w.key != w1 && w.key != w2);
-                add.push(EntityType::Line(line));
+                // The healed wire keeps the first piece's identity.
+                let mut line = EntityType::Line(line);
+                if let Some(r) = self.tabs[i].scene.session.document.get_entity(h(w1)).and_then(drawing::record_of) {
+                    drawing::set_record(&mut line, &r);
+                }
+                add.push(line);
             }
         }
         let n = comps.len();
@@ -398,7 +529,7 @@ impl OpenCADStudio {
             self.el_say(crate::t!("Every tag is already in order."));
             return;
         }
-        self.push_undo_snapshot(i, "AERETAG");
+        self.el_undo(i, "AERETAG");
         for (key, old, new) in &renames {
             if let Some(mut ins) = self.el_insert(i, *key) {
                 drawing::set_attributes(&mut ins, &[("TAG1", new.clone())]);
@@ -437,11 +568,12 @@ impl OpenCADStudio {
             return;
         };
         let o = other.oriented(vertical);
-        self.push_undo_snapshot(i, "AETOGGLENONC");
+        self.el_undo(i, "AETOGGLENONC");
         drawing::ensure_symbol_block(&mut self.tabs[i].scene, &o);
         let values: HashMap<String, String> = ins.attributes.iter().map(|a| (a.tag.to_ascii_uppercase(), a.value.clone())).collect();
         let mut new = drawing::make_insert(&self.tabs[i].scene.session.document, &o.block, p(ins.insert_point.x, ins.insert_point.y), ins.x_scale(), &ins.common.layer, &values);
         new.common.handle = ins.common.handle;
+        new.common.extended_data = ins.common.extended_data.clone();
         self.el_update(i, EntityType::Insert(new));
         self.el_say(if target == el::symbols::Contact::No { crate::t!("Contact changed to NO.") } else { crate::t!("Contact changed to NC.") });
         self.el_update_xrefs(i);
@@ -516,7 +648,7 @@ impl OpenCADStudio {
             self.el_say(crate::t!("Every wire network already has its number."));
             return;
         }
-        self.push_undo_snapshot(i, "AEWIRENO");
+        self.el_undo(i, "AEWIRENO");
         self.electrical_prepare(i);
         let _ = text_h;
         self.el_erase(i, &erase);
@@ -546,7 +678,7 @@ impl OpenCADStudio {
             self.el_say(crate::t!("That rung is already drawn."));
             return;
         }
-        self.push_undo_snapshot(i, "AERUNG");
+        self.el_undo(i, "AERUNG");
         self.electrical_prepare(i);
         let mut line = Line::from_points(Vector3::new(x0, y, 0.0), Vector3::new(x1, y, 0.0));
         line.common.layer = "WIRES".into();
@@ -567,7 +699,7 @@ impl OpenCADStudio {
             }
             return;
         }
-        self.push_undo_snapshot(i, "AEDOTTEE");
+        self.el_undo(i, "AEDOTTEE");
         self.electrical_prepare(i);
         self.el_erase(i, &stale);
         let none = HashMap::new();
