@@ -88,7 +88,7 @@ estão nos metadados, no [relatório I/O](F0_PERSISTENCIA.md) e no manifesto da 
 Codec fixado: `opencaddocument@78f2bc0290c30343117badc47340607285927048`,
 `acadrust@0ae3e9a9abe616487665b7fa60facb9a36aac916`.
 
-No cofre `/home/rogerio/GDrive/Obsidian Nuvem/Desenvolvimento/OpenCADStudio/`:
+Nas notas do projeto, mantidas fora do repositório:
 
 - Nota `53 Mecânica - F0 implementação e validações`: aceite, histórico e limites.
 - `anexos/validacoes/2026-12-09-mecanica-f0-composta-1750/`: execução composta,

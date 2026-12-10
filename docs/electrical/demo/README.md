@@ -11,11 +11,11 @@ Não são prova de GUI, browser nem aceite integral F0/F1.
 escritos a partir dos valores e referências especificados, sem copiar saída da implementação.
 Incluem UTF-8 e uma descrição com vírgula para exercitar o escape CSV.
 
-No checkpoint compilável, em cópia de fontes e target isolados sob `/home`:
+No checkpoint compilável, em cópia de fontes e target isolados (escolha diretórios próprios):
 
 ```sh
-OCS_UI_GATE_DEMO_DIR=/home/rogerio/.cache/opencad-ui-gate-demo \
-CARGO_TARGET_DIR=/home/rogerio/.cache/opencad-ui-gate-host-target \
+OCS_UI_GATE_DEMO_DIR="$HOME/.cache/opencad-ui-gate-demo" \
+CARGO_TARGET_DIR="$HOME/.cache/opencad-ui-gate-host-target" \
 RUST_MIN_STACK=67108864 ICED_TEST_BACKEND=tiny-skia \
 cargo test --locked -p OpenCADStudio --lib -- \
 ui_gate_demo_tests --test-threads=1 --nocapture
@@ -55,5 +55,5 @@ descrições e prefixos `?[12]`/`+[1]`. Importar deve exigir os desenhos reais o
 explicitamente sua ausência. WDP não representa todas as identidades/propriedades nativas:
 o exportador deve apresentar as perdas e conservar o projeto nativo.
 
-O roteiro completo de GUI e a matriz F0/F1 ficam no relatório de validação da sessão em
-`/home/rogerio/Desenvolvimento/OpenCAD/.validacoes/f0-eletrica-gate-20261209/ui-report.md`.
+O roteiro completo de GUI e a matriz F0/F1 ficam no relatório de validação da sessão
+`f0-eletrica-gate-20261209/ui-report.md`, mantido fora do repositório com as notas do projeto.
