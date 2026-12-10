@@ -456,3 +456,38 @@ fn a_signal_dialog_after_tab_reordering_only_answers_its_owner() {
         assert!(app.plugins.plugin_dialog_state.is_none());
     }
 }
+
+/// AEWIRENO places a number on every network the engine numbers, a wire not
+/// yet connected to any component included (the reports list it), and says
+/// why when nothing is placed: no network to number at all is not "every
+/// network already has its number".
+#[test]
+fn wire_numbers_reach_loose_wires_and_say_why_nothing_was_placed() {
+    let last = |app: &OpenCADStudio| app.command_line.history.last().map(|e| e.text.clone()).unwrap_or_default();
+    let (mut app, i) = app();
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    assert_eq!(last(&app), crate::t!("No wire network to number: draw the wires on a wire layer first.").to_string());
+    // Rails and empty rungs take no number either.
+    app.electrical(i, Request::InsertLadder(ladder()));
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    assert!(app.electrical_snapshot(i).wire_numbers.is_empty());
+    assert_eq!(last(&app), crate::t!("No wire network to number: draw the wires on a wire layer first.").to_string());
+
+    // A wire away from the ladder, connected to nothing.
+    let mut l = Line::from_points(v3(p(0.0, 100.0)), v3(p(60.0, 100.0)));
+    l.common.layer = "WIRES".into();
+    app.el_add(i, vec![EntityType::Line(l)]);
+    let snap = app.electrical_snapshot(i);
+    let nets = snap.schematic.networks();
+    let engine = snap.schematic.wire_numbers(&nets);
+    let loose = nets.iter().position(|n| n.pins.is_empty() && snap.schematic.numbered(n)).expect("the loose wire is a numbered network");
+    let want = engine[loose].clone().unwrap();
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    let placed: Vec<String> = app.electrical_snapshot(i).wire_numbers.iter().map(|n| n.text.clone()).collect();
+    assert_eq!(placed, vec![want], "the loose wire carries the engine's number");
+    assert_eq!(last(&app), crate::t!("%{count} wire number(s) placed.", count = 1).to_string());
+
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    assert_eq!(app.electrical_snapshot(i).wire_numbers.len(), 1, "new-only numbering adds nothing twice");
+    assert_eq!(last(&app), crate::t!("Every wire network already has its number.").to_string());
+}

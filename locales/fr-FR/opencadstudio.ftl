@@ -12375,6 +12375,7 @@ electrical-cmd =
     .contact-changed-nc = Contact changé en NF.
     .wires-numbered = Chaque réseau de fils a déjà son numéro.
     .wire-numbers-placed = __ocs_arg_count__ numéro(s) de fil placé(s).
+    .no-wire-networks = Aucun réseau de fils à numéroter : dessinez d’abord les fils sur un calque de fils.
     .pick-inside-ladder = Désignez un point à l'intérieur d'une échelle.
     .rung-already-drawn = Cet échelon est déjà dessiné.
     .rung-drawn = Échelon __ocs_arg_reference__ dessiné.

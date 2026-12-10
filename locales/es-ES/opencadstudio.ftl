@@ -12375,6 +12375,7 @@ electrical-cmd =
     .contact-changed-nc = Contacto cambiado a NC.
     .wires-numbered = Todas las redes de cables ya tienen su número.
     .wire-numbers-placed = __ocs_arg_count__ número(s) de cable colocado(s).
+    .no-wire-networks = No hay ninguna red de cables que numerar: dibuje primero los cables en una capa de cables.
     .pick-inside-ladder = Designe un punto dentro de una escalera.
     .rung-already-drawn = Ese peldaño ya está dibujado.
     .rung-drawn = Peldaño __ocs_arg_reference__ dibujado.

@@ -30,8 +30,10 @@ pub(super) enum SigRequest {
     /// Open the signal code dialog for an arrow on the wire end `at`.
     Dialog { kind: SignalKind, at: P2, side: u8 },
     Insert { kind: SignalKind, at: P2, side: u8, code: String, desc: String },
-    /// Refresh every arrow's `XREF` and `WIRENO`.
-    Update,
+    /// Refresh every arrow's `XREF` and `WIRENO`. `report` says so when
+    /// nothing changes; a refresh that follows another command (AEWIRENO)
+    /// stays quiet then, leaving that command's own message last.
+    Update { report: bool },
 }
 
 fn start_apply(app: &mut OpenCADStudio, _text: &str, _i: usize) -> Option<Task<Message>> {
@@ -443,7 +445,7 @@ fn start_multibus(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Me
 fn start_update(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
     #[cfg(feature="electrical-project")]
     if let Some(task)=app.project_references(){return Some(task);}
-    app.signal(i, SigRequest::Update);
+    app.signal(i, SigRequest::Update { report: true });
     Some(Task::none())
 }
 
@@ -474,14 +476,18 @@ impl OpenCADStudio {
                 self.set_active_command(i, Box::new(SignalDialog::new(self.el_queue(i), &arrows, kind, at, side)));
             }
             SigRequest::Insert { kind, at, side, code, desc } => self.signal_insert(i, kind, at, side, code.trim(), &desc),
-            SigRequest::Update => {
+            SigRequest::Update { report } => {
                 if read_arrows(&self.tabs[i].scene.session.document).is_empty() {
-                    self.el_say(crate::t!("No signal arrows in this drawing."));
+                    if report {
+                        self.el_say(crate::t!("No signal arrows in this drawing."));
+                    }
                     return;
                 }
                 let changes = self.signal_changes(i);
                 if changes.is_empty() {
-                    self.el_say(crate::t!("Signal references are up to date."));
+                    if report {
+                        self.el_say(crate::t!("Signal references are up to date."));
+                    }
                     return;
                 }
                 self.el_undo(i, "AEUPDATESIGREF");
@@ -641,7 +647,7 @@ mod tests {
 
         let labels = app.tabs[i].history.undo_stack.step_labels(None).len();
         // Up to date: AEUPDATESIGREF changes nothing.
-        app.signal(i, SigRequest::Update);
+        app.signal(i, SigRequest::Update { report: true });
         assert_eq!(app.tabs[i].history.undo_stack.step_labels(None).len(), labels);
     }
 

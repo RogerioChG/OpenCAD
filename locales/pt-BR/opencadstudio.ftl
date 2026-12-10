@@ -12377,6 +12377,7 @@ electrical-cmd =
     .contact-changed-nc = Contato alterado para NF.
     .wires-numbered = Todas as redes de fios já têm seu número.
     .wire-numbers-placed = __ocs_arg_count__ número(s) de fio inserido(s).
+    .no-wire-networks = Nenhuma rede de fios para numerar: desenhe primeiro os fios em uma camada de fios.
     .pick-inside-ladder = Selecione um ponto dentro de uma escada.
     .rung-already-drawn = Esse degrau já está desenhado.
     .rung-drawn = Degrau __ocs_arg_reference__ desenhado.

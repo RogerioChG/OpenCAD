@@ -12378,6 +12378,7 @@ electrical-cmd =
     .contact-changed-nc = Contact changed to NC.
     .wires-numbered = Every wire network already has its number.
     .wire-numbers-placed = __ocs_arg_count__ wire number(s) placed.
+    .no-wire-networks = No wire network to number: draw the wires on a wire layer first.
     .pick-inside-ladder = Pick inside a ladder.
     .rung-already-drawn = That rung is already drawn.
     .rung-drawn = Rung __ocs_arg_reference__ drawn.

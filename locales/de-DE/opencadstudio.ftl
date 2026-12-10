@@ -12373,6 +12373,7 @@ electrical-cmd =
     .contact-changed-nc = Kontakt in Öffner geändert.
     .wires-numbered = Jedes Drahtnetz hat bereits seine Nummer.
     .wire-numbers-placed = __ocs_arg_count__ Drahtnummer(n) platziert.
+    .no-wire-networks = Kein Drahtnetz zu nummerieren: zeichnen Sie die Drähte zuerst auf einem Drahtlayer.
     .pick-inside-ladder = Klicken Sie in eine Leiter.
     .rung-already-drawn = Diese Sprosse ist bereits gezeichnet.
     .rung-drawn = Sprosse __ocs_arg_reference__ gezeichnet.

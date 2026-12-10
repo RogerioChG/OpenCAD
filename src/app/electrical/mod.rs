@@ -318,7 +318,7 @@ impl OpenCADStudio {
             Request::WireNumbers { all, fixed } => {
                 self.el_wire_numbers(i, all, fixed);
                 // Signal arrows show the wire number they carry.
-                self.signal(i, signals::SigRequest::Update);
+                self.signal(i, signals::SigRequest::Update { report: false });
             }
             Request::EditWireNumberDialog(key) => {
                 let snap = self.electrical_snapshot(i);
@@ -622,12 +622,15 @@ impl OpenCADStudio {
         let mut erase: Vec<Handle> = if all { snap.wire_numbers.iter().filter(|n| !n.fixed).map(|n| n.handle).collect() } else { Vec::new() };
         let mut add = Vec::new();
         let text_h = s.settings.text_height;
+        // The engine decides which networks take a number
+        // (`Schematic::numbered`): not rails nor empty rungs, but a wire not
+        // yet connected to a component does. Every one of them is placed,
+        // so the drawing shows the numbers the reports list and the
+        // sequence has no gaps.
+        let mut numberable = 0;
         for (net, number) in nets.iter().zip(&numbers) {
             let Some(number) = number else { continue };
-            // A network of rails alone (no component pins) gets no number.
-            if net.pins.is_empty() {
-                continue;
-            }
+            numberable += 1;
             let existing = numbered(net);
             let is_fixed = snap.wire_numbers.iter().any(|n| existing.contains(&n.handle) && n.fixed);
             if is_fixed || (!all && !existing.is_empty()) {
@@ -645,7 +648,11 @@ impl OpenCADStudio {
             add.push((block, mid, number.clone()));
         }
         if add.is_empty() && erase.is_empty() {
-            self.el_say(crate::t!("Every wire network already has its number."));
+            if numberable == 0 {
+                self.el_say(crate::t!("No wire network to number: draw the wires on a wire layer first."));
+            } else {
+                self.el_say(crate::t!("Every wire network already has its number."));
+            }
             return;
         }
         self.el_undo(i, "AEWIRENO");

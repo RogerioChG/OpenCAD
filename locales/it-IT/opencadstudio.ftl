@@ -12374,6 +12374,7 @@ electrical-cmd =
     .contact-changed-nc = Contatto cambiato in NC.
     .wires-numbered = Ogni rete di fili ha già il suo numero.
     .wire-numbers-placed = __ocs_arg_count__ numero/i di filo inserito/i.
+    .no-wire-networks = Nessuna rete di fili da numerare: disegna prima i fili su un layer di fili.
     .pick-inside-ladder = Selezionare un punto all'interno di un ladder.
     .rung-already-drawn = Quel ramo è già disegnato.
     .rung-drawn = Ramo __ocs_arg_reference__ disegnato.

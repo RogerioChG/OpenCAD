@@ -9629,6 +9629,7 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Contact changed to NC." => Some(("electrical-cmd", "contact-changed-nc")),
         "Every wire network already has its number." => Some(("electrical-cmd", "wires-numbered")),
         "%{count} wire number(s) placed." => Some(("electrical-cmd", "wire-numbers-placed")),
+        "No wire network to number: draw the wires on a wire layer first." => Some(("electrical-cmd", "no-wire-networks")),
         "Pick inside a ladder." => Some(("electrical-cmd", "pick-inside-ladder")),
         "That rung is already drawn." => Some(("electrical-cmd", "rung-already-drawn")),
         "Rung %{reference} drawn." => Some(("electrical-cmd", "rung-drawn")),
