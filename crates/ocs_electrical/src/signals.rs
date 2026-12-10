@@ -326,7 +326,7 @@ mod tests {
     }
 
     fn wire(key: u64, ax: f64, ay: f64, bx: f64, by: f64) -> Wire {
-        Wire { key, a: p(ax, ay), b: p(bx, by), rail: false, fixed: None, layer: "WIRES".into() }
+        Wire { key, a: p(ax, ay), b: p(bx, by), rail: false, fixed: None, label: None, layer: "WIRES".into() }
     }
 
     #[test]

@@ -148,6 +148,7 @@ pub(super) fn read(doc: &document::Document) -> Snapshot {
                     b: pt(&l.end),
                     rail: rec.as_ref().is_some_and(|r| r.kind == "LADDER"),
                     fixed: None,
+                    label: None,
                     layer: l.common.layer.clone(),
                 });
             }
@@ -196,11 +197,15 @@ pub(super) fn read(doc: &document::Document) -> Snapshot {
     snap.ladder_ids = ladders.iter().filter_map(|(name, _, _)| name.clone()).collect();
     snap.schematic.ladders = ladders.into_iter().map(|(_, _, l)| l).collect();
     snap.schematic.settings = settings;
-    // A fixed wire number pins its wire's network.
+    // A fixed wire number pins its wire's network; an unpinned one is the
+    // number the network carries until it is renumbered.
     for n in &snap.wire_numbers {
-        if n.fixed {
-            if let Some(w) = snap.schematic.wire_near(n.at, el::model::TOL * 10.0) {
-                snap.schematic.wires[w].fixed = Some(n.text.clone());
+        if let Some(w) = snap.schematic.wire_near(n.at, el::model::TOL * 10.0) {
+            let wire = &mut snap.schematic.wires[w];
+            if n.fixed {
+                wire.fixed = Some(n.text.clone());
+            } else if !n.text.is_empty() && wire.label.is_none() {
+                wire.label = Some(n.text.clone());
             }
         }
     }

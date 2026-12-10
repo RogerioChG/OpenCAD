@@ -12588,6 +12588,7 @@ electrical-cmd =
     .audit-zero-wire = Draht der Länge null
     .audit-mixed-wireno = Ein Drahtnetz trägt mehrere fixierte Nummern: __ocs_arg_numbers__
     .audit-dup-wireno = Drahtnummer __ocs_arg_number__ ist in __ocs_arg_count__ Netzen fixiert
+    .audit-dup-wireno-drawn = Drahtnummer __ocs_arg_number__ steht in __ocs_arg_count__ Netzen
     .set-positive = __ocs_arg_key__: eine positive Zahl wird erwartet, erhalten '__ocs_arg_value__'
     .set-whole = __ocs_arg_key__: eine ganze Zahl wird erwartet, erhalten '__ocs_arg_value__'
     .set-standard = __ocs_arg_key__: IEC oder JIC

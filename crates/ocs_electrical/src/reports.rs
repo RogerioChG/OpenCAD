@@ -172,7 +172,7 @@ fn components(s: &Schematic) -> Report {
 
 fn wires(s: &Schematic) -> Report {
     let nets = s.networks();
-    let numbers = s.wire_numbers(&nets);
+    let numbers = s.current_wire_numbers(&nets);
     let mut rows = Vec::new();
     for (k, net) in nets.iter().enumerate() {
         let names = net_ends(s, net);
@@ -209,7 +209,7 @@ fn net_ends(s: &Schematic, net: &Network) -> Vec<String> {
 
 fn terminals(s: &Schematic) -> Report {
     let nets = s.networks();
-    let numbers = s.wire_numbers(&nets);
+    let numbers = s.current_wire_numbers(&nets);
     let mut rows = Vec::new();
     for (ci, c) in s.components.iter().enumerate().filter(|(_, c)| c.is_terminal()) {
         let wire_of = |pin: usize| nets.iter().position(|n| n.pins.contains(&(ci, pin)));

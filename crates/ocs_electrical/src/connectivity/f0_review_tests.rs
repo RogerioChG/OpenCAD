@@ -3,7 +3,7 @@ use super::*;
 use crate::geom::p;
 
 fn wire(key: u64, a: P2, b: P2, rail: bool) -> Wire {
-    Wire { key, a, b, rail, fixed: None, layer: "WIRES".into() }
+    Wire { key, a, b, rail, fixed: None, label: None, layer: "WIRES".into() }
 }
 
 fn assert_reference(live: &LiveSchematic) {

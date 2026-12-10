@@ -94,9 +94,11 @@ pub fn run(s: &Schematic) -> Vec<Issue> {
             out.push(Issue { severity: Severity::Warning, code: "ZERO_WIRE", message: "Zero-length wire".into(), at: Some(w.a), key: Some(w.key) });
         }
     }
-    // Duplicate wire numbers (pinned numbers repeated).
+    // Duplicate wire numbers: a number pinned, or drawn unpinned, on
+    // several networks.
     let nets = s.networks();
-    let mut fixed: HashMap<String, usize> = HashMap::new();
+    // Number → (networks carrying it, whether every one has it pinned).
+    let mut used: HashMap<String, (usize, bool)> = HashMap::new();
     for n in &nets {
         let mut nums: Vec<String> = n.wires.iter().filter_map(|w| s.wires[*w].fixed.clone()).map(|f| f.to_ascii_uppercase()).collect();
         nums.sort();
@@ -105,13 +107,23 @@ pub fn run(s: &Schematic) -> Vec<Issue> {
             let at = s.wires[n.wires[0]].a;
             out.push(Issue { severity: Severity::Error, code: "MIXED_WIRENO", message: format!("One wire network carries several fixed numbers: {}", nums.join(", ")), at: Some(at), key: None });
         }
+        let pinned = !nums.is_empty();
+        if !pinned {
+            // An unpinned network carries the number drawn on it.
+            nums.extend(n.wires.iter().find_map(|w| s.wires[*w].label.as_ref()).map(|l| l.to_ascii_uppercase()));
+        }
         for f in nums {
-            *fixed.entry(f).or_default() += 1;
+            let e = used.entry(f).or_insert((0, true));
+            e.0 += 1;
+            e.1 &= pinned;
         }
     }
-    for (f, count) in fixed {
+    let mut used: Vec<_> = used.into_iter().collect();
+    used.sort();
+    for (f, (count, all_pinned)) in used {
         if count > 1 {
-            out.push(Issue { severity: Severity::Error, code: "DUP_WIRENO", message: format!("Wire number {f} is fixed on {count} networks"), at: None, key: None });
+            let message = if all_pinned { format!("Wire number {f} is fixed on {count} networks") } else { format!("Wire number {f} is on {count} networks") };
+            out.push(Issue { severity: Severity::Error, code: "DUP_WIRENO", message, at: None, key: None });
         }
     }
     out.sort_by(|a, b| a.severity.cmp(&b.severity).then(a.code.cmp(b.code)));
@@ -167,7 +179,7 @@ mod tests {
     fn finds_duplicates_and_orphans() {
         let s = Schematic {
             components: vec![comp(1, "K1", Role::Parent), comp(2, "K1", Role::Parent), comp(3, "K9", Role::Child)],
-            wires: vec![Wire { key: 50, a: p(0.0, 50.0), b: p(10.0, 50.0), rail: false, fixed: None, layer: "WIRES".into() }],
+            wires: vec![Wire { key: 50, a: p(0.0, 50.0), b: p(10.0, 50.0), rail: false, fixed: None, label: None, layer: "WIRES".into() }],
             ..Default::default()
         };
         let codes: Vec<&str> = run(&s).iter().map(|i| i.code).collect();
@@ -175,6 +187,29 @@ mod tests {
         assert!(codes.contains(&"NO_PARENT"));
         assert!(codes.contains(&"DANGLING_WIRE"));
         assert!(codes.contains(&"OPEN_PIN"));
+    }
+
+    #[test]
+    fn a_number_on_two_networks_is_a_duplicate_pinned_or_not() {
+        let w = |key: u64, y: f64, fixed: Option<&str>, label: Option<&str>| Wire {
+            key,
+            a: p(0.0, y),
+            b: p(10.0, y),
+            rail: false,
+            fixed: fixed.map(str::to_string),
+            label: label.map(str::to_string),
+            layer: "WIRES".into(),
+        };
+        let dups = |wires: Vec<Wire>| -> Vec<String> {
+            let s = Schematic { wires, ..Default::default() };
+            run(&s).into_iter().filter(|i| i.code == "DUP_WIRENO").map(|i| i.message).collect()
+        };
+        assert_eq!(dups(vec![w(1, 0.0, Some("7"), None), w(2, 20.0, Some("7"), None)]), ["Wire number 7 is fixed on 2 networks"]);
+        assert_eq!(dups(vec![w(1, 0.0, None, Some("7")), w(2, 20.0, Some("7"), None)]), ["Wire number 7 is on 2 networks"]);
+        assert_eq!(dups(vec![w(1, 0.0, None, Some("7")), w(2, 20.0, None, Some("7"))]), ["Wire number 7 is on 2 networks"]);
+        assert!(dups(vec![w(1, 0.0, None, Some("7")), w(2, 20.0, None, Some("8"))]).is_empty());
+        // A pinned network's own drawn label is not a second number.
+        assert!(dups(vec![w(1, 0.0, Some("7"), Some("7"))]).is_empty());
     }
 
     fn lib_comp(key: u64, symbol: &str, family: &str, tag: &str) -> Component {

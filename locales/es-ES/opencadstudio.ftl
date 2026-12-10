@@ -12590,6 +12590,7 @@ electrical-cmd =
     .audit-zero-wire = Cable de longitud cero
     .audit-mixed-wireno = Una red de cables tiene varios números fijos: __ocs_arg_numbers__
     .audit-dup-wireno = El número de cable __ocs_arg_number__ está fijado en __ocs_arg_count__ redes
+    .audit-dup-wireno-drawn = El número de cable __ocs_arg_number__ está en __ocs_arg_count__ redes
     .set-positive = __ocs_arg_key__: se esperaba un número positivo, se obtuvo '__ocs_arg_value__'
     .set-whole = __ocs_arg_key__: se esperaba un número entero, se obtuvo '__ocs_arg_value__'
     .set-standard = __ocs_arg_key__: IEC o JIC

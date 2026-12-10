@@ -12592,6 +12592,7 @@ electrical-cmd =
     .audit-zero-wire = Fio de comprimento zero
     .audit-mixed-wireno = Uma rede de fios tem vários números fixos: __ocs_arg_numbers__
     .audit-dup-wireno = O número de fio __ocs_arg_number__ está fixado em __ocs_arg_count__ redes
+    .audit-dup-wireno-drawn = O número de fio __ocs_arg_number__ está em __ocs_arg_count__ redes
     .set-positive = __ocs_arg_key__: esperava-se um número positivo, recebido '__ocs_arg_value__'
     .set-whole = __ocs_arg_key__: esperava-se um número inteiro, recebido '__ocs_arg_value__'
     .set-standard = __ocs_arg_key__: IEC ou JIC

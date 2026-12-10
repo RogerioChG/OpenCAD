@@ -67,6 +67,9 @@ pub struct Wire {
     pub rail: bool,
     /// A wire number the user pinned (`EL_WIRENO FIX`).
     pub fixed: Option<String>,
+    /// The unpinned wire number drawn on this wire, if any: new-only
+    /// numbering keeps it and the reports list it until a renumber.
+    pub label: Option<String>,
     pub layer: String,
 }
 
@@ -262,9 +265,22 @@ impl Schematic {
     }
 
     /// A wire number for every network (`None` for one without wires, a
-    /// rail or an empty rung; see [`Schematic::numbered`]).
-    /// Pinned numbers are kept and never reused.
+    /// rail or an empty rung; see [`Schematic::numbered`]): what numbering
+    /// every wire afresh gives. Pinned numbers are kept and never reused;
+    /// unpinned numbers already drawn are replaced.
     pub fn wire_numbers(&self, nets: &[Network]) -> Vec<Option<String>> {
+        self.assign_wire_numbers(nets, false)
+    }
+
+    /// The wire number each network carries now: its pinned number, else
+    /// the unpinned one drawn on it, else the number new-only numbering
+    /// gives it, never one already drawn on another network. This is what
+    /// the drawing shows and the reports list.
+    pub fn current_wire_numbers(&self, nets: &[Network]) -> Vec<Option<String>> {
+        self.assign_wire_numbers(nets, true)
+    }
+
+    fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool) -> Vec<Option<String>> {
         let s = &self.settings;
         let mut taken: HashSet<String> = HashSet::new();
         let mut out: Vec<Option<String>> = vec![None; nets.len()];
@@ -272,6 +288,17 @@ impl Schematic {
             if let Some(f) = net.wires.iter().find_map(|w| self.wires[*w].fixed.clone()) {
                 taken.insert(f.to_ascii_uppercase());
                 out[k] = Some(f);
+            }
+        }
+        if keep_drawn {
+            for (k, net) in nets.iter().enumerate() {
+                if out[k].is_some() {
+                    continue;
+                }
+                if let Some(l) = net.wires.iter().find_map(|w| self.wires[*w].label.clone()) {
+                    taken.insert(l.to_ascii_uppercase());
+                    out[k] = Some(l);
+                }
             }
         }
         let mut order: Vec<usize> = (0..nets.len()).filter(|k| out[*k].is_none() && self.numbered(&nets[*k])).collect();
@@ -416,7 +443,7 @@ mod tests {
     use crate::geom::p;
 
     fn wire(key: u64, ax: f64, ay: f64, bx: f64, by: f64) -> Wire {
-        Wire { key, a: p(ax, ay), b: p(bx, by), rail: false, fixed: None, layer: "WIRES".into() }
+        Wire { key, a: p(ax, ay), b: p(bx, by), rail: false, fixed: None, label: None, layer: "WIRES".into() }
     }
 
     fn comp(key: u64, tag: &str, pins: [P2; 2], pass: bool) -> Component {
@@ -488,6 +515,22 @@ mod tests {
         s.wires[2].fixed = Some("2".into());
         let nets = s.networks();
         assert_eq!(s.wire_numbers(&nets), vec![Some("1".into()), Some("3".into()), Some("2".into())]);
+    }
+
+    #[test]
+    fn current_numbers_keep_drawn_ones_and_never_reuse_them() {
+        let mut s = Schematic {
+            wires: vec![wire(1, 0.0, 100.0, 10.0, 100.0), wire(2, 0.0, 90.0, 10.0, 90.0), wire(3, 0.0, 80.0, 10.0, 80.0)],
+            ..Default::default()
+        };
+        s.settings.set("WIRE_MODE", "S").unwrap();
+        // The lowest network was numbered 1 before the others were drawn.
+        s.wires[2].label = Some("1".into());
+        s.wires[1].fixed = Some("2".into());
+        let nets = s.networks();
+        assert_eq!(s.current_wire_numbers(&nets), vec![Some("3".into()), Some("2".into()), Some("1".into())]);
+        // Numbering afresh replaces the unpinned number and keeps the pinned one.
+        assert_eq!(s.wire_numbers(&nets), vec![Some("1".into()), Some("2".into()), Some("3".into())]);
     }
 
     fn rail(key: u64, x: f64) -> Wire {

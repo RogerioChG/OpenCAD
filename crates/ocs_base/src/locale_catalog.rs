@@ -9765,6 +9765,7 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Finish or cancel the open dialog first." => Some(("electrical-panel", "dialog-open")),
         "One wire network carries several fixed numbers: %{numbers}" => Some(("electrical-cmd", "audit-mixed-wireno")),
         "Wire number %{number} is fixed on %{count} networks" => Some(("electrical-cmd", "audit-dup-wireno")),
+        "Wire number %{number} is on %{count} networks" => Some(("electrical-cmd", "audit-dup-wireno-drawn")),
         "%{key}: a positive number is expected, got '%{value}'" => Some(("electrical-cmd", "set-positive")),
         "%{key}: a whole number is expected, got '%{value}'" => Some(("electrical-cmd", "set-whole")),
         "%{key}: IEC or JIC" => Some(("electrical-cmd", "set-standard")),

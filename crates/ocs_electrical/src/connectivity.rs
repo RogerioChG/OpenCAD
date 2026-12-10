@@ -622,7 +622,7 @@ mod tests {
     use crate::symbols::Role;
 
     fn wire(key: u64, a: P2, b: P2, rail: bool) -> Wire {
-        Wire { key, a, b, rail, fixed: None, layer: "WIRES".into() }
+        Wire { key, a, b, rail, fixed: None, label: None, layer: "WIRES".into() }
     }
 
     fn comp(key: u64, pins: [P2; 2], passthrough: bool) -> Component {

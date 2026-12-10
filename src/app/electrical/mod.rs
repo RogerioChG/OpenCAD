@@ -476,25 +476,43 @@ impl OpenCADStudio {
         }
         self.el_undo(i, "AEERASECOMP");
         let mut erase: Vec<Handle> = comps.iter().map(|c| h(c.key)).collect();
-        let mut add = Vec::new();
+        // Healed wires not yet in the drawing, under stand-in keys above
+        // every handle: the next component of the same run heals onto them,
+        // so a series of erased components leaves one continuous wire.
+        let mut add: Vec<(u64, EntityType)> = Vec::new();
+        let mut next_pending = u64::MAX;
         // Heal the wire each removed component broke.
         let mut s = snap.schematic.clone();
         for c in &comps {
             if let Some((w1, w2, line)) = drawing::heal_wire(&s, &c.pins) {
-                erase.push(h(w1));
-                erase.push(h(w2));
-                s.wires.retain(|w| w.key != w1 && w.key != w2);
                 // The healed wire keeps the first piece's identity.
+                let record = match add.iter().find(|(k, _)| *k == w1) {
+                    Some((_, pending)) => drawing::record_of(pending),
+                    None => self.tabs[i].scene.session.document.get_entity(h(w1)).and_then(drawing::record_of),
+                };
+                for w in [w1, w2] {
+                    if let Some(at) = add.iter().position(|(k, _)| *k == w) {
+                        add.remove(at);
+                    } else {
+                        erase.push(h(w));
+                    }
+                }
+                let layer = s.wires.iter().find(|w| w.key == w1).map(|w| w.layer.clone()).unwrap_or_default();
+                s.wires.retain(|w| w.key != w1 && w.key != w2);
+                let key = next_pending;
+                next_pending -= 1;
+                let (a, b) = (P2 { x: line.start.x, y: line.start.y }, P2 { x: line.end.x, y: line.end.y });
+                s.wires.push(el::model::Wire { key, a, b, rail: false, fixed: None, label: None, layer });
                 let mut line = EntityType::Line(line);
-                if let Some(r) = self.tabs[i].scene.session.document.get_entity(h(w1)).and_then(drawing::record_of) {
+                if let Some(r) = record {
                     drawing::set_record(&mut line, &r);
                 }
-                add.push(line);
+                add.push((key, line));
             }
         }
         let n = comps.len();
         self.el_erase(i, &erase);
-        self.el_add(i, add);
+        self.el_add(i, add.into_iter().map(|(_, line)| line).collect());
         self.el_say(crate::t!("%{count} component(s) erased.", count = n));
         self.el_update_xrefs(i);
     }
@@ -608,7 +626,10 @@ impl OpenCADStudio {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
         let nets = s.networks();
-        let numbers = s.wire_numbers(&nets);
+        // Renumbering everything gives fresh numbers; new-only numbering
+        // keeps every number already drawn and never hands one of them to
+        // another network.
+        let numbers = if all { s.wire_numbers(&nets) } else { s.current_wire_numbers(&nets) };
         // Networks that already carry a number keep it unless `all`.
         let numbered = |net: &el::model::Network| -> Vec<Handle> {
             snap.wire_numbers

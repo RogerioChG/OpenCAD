@@ -12589,6 +12589,7 @@ electrical-cmd =
     .audit-zero-wire = Filo di lunghezza zero
     .audit-mixed-wireno = Una rete di fili ha più numeri fissi: __ocs_arg_numbers__
     .audit-dup-wireno = Il numero di filo __ocs_arg_number__ è fissato su __ocs_arg_count__ reti
+    .audit-dup-wireno-drawn = Il numero di filo __ocs_arg_number__ è su __ocs_arg_count__ reti
     .set-positive = __ocs_arg_key__: è atteso un numero positivo, ricevuto '__ocs_arg_value__'
     .set-whole = __ocs_arg_key__: è atteso un numero intero, ricevuto '__ocs_arg_value__'
     .set-standard = __ocs_arg_key__: IEC o JIC

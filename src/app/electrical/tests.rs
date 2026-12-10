@@ -491,3 +491,94 @@ fn wire_numbers_reach_loose_wires_and_say_why_nothing_was_placed() {
     assert_eq!(app.electrical_snapshot(i).wire_numbers.len(), 1, "new-only numbering adds nothing twice");
     assert_eq!(last(&app), crate::t!("Every wire network already has its number.").to_string());
 }
+
+fn wire_at(app: &mut OpenCADStudio, i: usize, a: P2, b: P2) {
+    app.electrical_prepare(i);
+    let mut wire = Line::from_points(v3(a), v3(b));
+    wire.common.layer = "WIRES".into();
+    app.el_add(i, vec![EntityType::Line(wire)]);
+}
+
+/// Erasing several components of one series run in one request heals the
+/// wire across every gap: one continuous network, and UNDO/REDO take the
+/// whole erase back and bring it back (audit ELE-AUD-20261210-01).
+#[test]
+fn erasing_series_components_together_heals_the_whole_wire() {
+    let (mut app, i) = app();
+    wire_at(&mut app, i, p(0.0, 0.0), p(200.0, 0.0));
+    for (x, tag) in [(60.0, "K1"), (140.0, "K2")] {
+        app.electrical(i, Request::InsertComponent { symbol: "HCR1".into(), at: p(x, 0.0), values: values("TAG1", tag) });
+    }
+    let s = app.electrical_snapshot(i);
+    assert_eq!((s.schematic.components.len(), s.schematic.wires.len()), (2, 3));
+    app.finish_all_pending_history();
+    app.electrical(i, Request::EraseComponents(s.schematic.components.iter().map(|c| c.key).collect()));
+    app.finish_all_pending_history();
+    let s = app.electrical_snapshot(i);
+    assert!(s.schematic.components.is_empty());
+    assert_eq!(s.schematic.networks().len(), 1, "{:?}", s.schematic.wires);
+    for x in [0.0, 60.0, 100.0, 140.0, 145.0, 200.0] {
+        assert!(!s.schematic.wires_at(p(x, 0.0)).is_empty(), "wire healed at x={x}: {:?}", s.schematic.wires);
+    }
+    app.undo_steps(1);
+    assert_eq!(app.electrical_snapshot(i).schematic.components.len(), 2);
+    app.redo_steps(1);
+    let s = app.electrical_snapshot(i);
+    assert!(s.schematic.components.is_empty());
+    assert_eq!(s.schematic.networks().len(), 1);
+}
+
+/// "New wires only" keeps the numbers already on the drawing, pinned or
+/// not, and never gives one of them to another network; the audit reports
+/// a number repeated on two networks (audit ELE-AUD-20261210-02).
+#[test]
+fn new_only_numbering_never_reuses_a_number_already_drawn() {
+    let (mut app, i) = app();
+    wire_at(&mut app, i, p(100.0, 0.0), p(200.0, 0.0));
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    let old = app.electrical_snapshot(i).wire_numbers[0].text.clone();
+    wire_at(&mut app, i, p(0.0, 0.0), p(50.0, 0.0));
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    let s = app.electrical_snapshot(i);
+    let mut labels: Vec<String> = s.wire_numbers.iter().map(|n| n.text.clone()).collect();
+    assert!(labels.contains(&old), "the first number stays: {labels:?}");
+    labels.sort();
+    labels.dedup();
+    assert_eq!(labels.len(), 2, "two networks, two numbers: {:?}", s.wire_numbers);
+    // The report lists what the drawing shows.
+    let report = el::reports::Report::build(el::reports::ReportKind::WireFromTo, &s.schematic);
+    let mut listed: Vec<String> = report.rows.iter().map(|r| r[0].clone()).collect();
+    listed.sort();
+    assert_eq!(listed, labels);
+
+    // A repeated (non-fixed) number is an audit error.
+    let n = s.wire_numbers.iter().find(|n| n.text != old).unwrap().clone();
+    app.electrical(i, Request::EditWireNumber { key: n.handle.value(), text: old.clone(), fixed: false });
+    let s = app.electrical_snapshot(i);
+    let issues = el::audit::run(&s.schematic);
+    assert!(issues.iter().any(|x| x.code == "DUP_WIRENO"), "{issues:?}");
+}
+
+/// A number the user typed (not pinned) is what the wire From/To report
+/// lists, until a renumber-all replaces it (audit ELE-AUD-20261210-03).
+#[test]
+fn the_wire_report_lists_an_edited_unpinned_number() {
+    let (mut app, i) = app();
+    wire_at(&mut app, i, p(0.0, 0.0), p(200.0, 0.0));
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    let n = app.electrical_snapshot(i).wire_numbers[0].clone();
+    app.electrical(i, Request::EditWireNumber { key: n.handle.value(), text: "USER-77".into(), fixed: false });
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    let s = app.electrical_snapshot(i);
+    assert_eq!(s.wire_numbers.iter().map(|n| n.text.as_str()).collect::<Vec<_>>(), ["USER-77"]);
+    let report = el::reports::Report::build(el::reports::ReportKind::WireFromTo, &s.schematic);
+    assert_eq!(report.rows[0][0], "USER-77", "{}", report.to_csv());
+
+    // Renumbering everything replaces an unpinned number.
+    app.electrical(i, Request::WireNumbers { all: true, fixed: false });
+    let s = app.electrical_snapshot(i);
+    assert_eq!(s.wire_numbers.len(), 1);
+    assert_ne!(s.wire_numbers[0].text, "USER-77");
+    let report = el::reports::Report::build(el::reports::ReportKind::WireFromTo, &s.schematic);
+    assert_eq!(report.rows[0][0], s.wire_numbers[0].text);
+}
