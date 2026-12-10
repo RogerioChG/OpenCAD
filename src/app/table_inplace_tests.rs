@@ -817,7 +817,15 @@ fn copy_mismatches(
             },
         ));
     }
-    let (glyphs_a, glyphs_b) = (drawn_glyphs(source_doc, a), drawn_glyphs(copy_doc, b));
+    // The vertices carry atlas UVs: compare both sides from one atlas
+    // generation, not across a reset by a test running in parallel.
+    let (glyphs_a, glyphs_b) = loop {
+        let generation = crate::scene::text::sdf_atlas::generation();
+        let both = (drawn_glyphs(source_doc, a), drawn_glyphs(copy_doc, b));
+        if crate::scene::text::sdf_atlas::generation() == generation {
+            break both;
+        }
+    };
     if glyphs_a.len() != glyphs_b.len() {
         out.push(format!(
             "draws {} text vertices, the source {}",
