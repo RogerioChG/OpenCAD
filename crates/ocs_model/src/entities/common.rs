@@ -247,15 +247,15 @@ fn format_signed_length(value: f64) -> String {
 
 /// `value` at `precision` decimals, a tie rounding away from zero as the
 /// drawing's own readouts do (878.90625 → 878.9063); plain `{:.4}` rounds a
-/// tie to even.
+/// tie to even. A decimal tie stored a hair off (1.005 → 1.01) is settled
+/// the way the dimension text settles it.
 fn fixed(value: f64, precision: usize) -> String {
     let scale = 10f64.powi(precision as i32);
-    let rounded = (value * scale).round() / scale;
-    format!(
-        "{:.*}",
-        precision,
-        if rounded.is_finite() { rounded } else { value }
-    )
+    if (value * scale).is_finite() {
+        crate::entities::dimension::decimal_text(value, precision)
+    } else {
+        format!("{:.*}", precision, value)
+    }
 }
 
 /// Drop the trailing zeros of a decimal (and a bare point) when DIMZIN asks
@@ -515,6 +515,16 @@ pub fn parse_typed_angle(text: &str) -> Option<f64> {
     super::entry::parse_entry(text, super::entry::EntryKind::Angle).ok()
 }
 
+/// Read an angle typed in a box labelled in degrees, in degrees: a plain
+/// number stays degrees whatever the drawing's angle unit, arithmetic works
+/// (`=90/2`), and an angle unit name converts (`50g`).
+pub fn parse_typed_degrees(text: &str) -> Option<f64> {
+    super::entry::parse_entry(text, super::entry::EntryKind::Scalar)
+        .ok()
+        .or_else(|| parse_typed_angle(text).map(f64::to_degrees))
+        .filter(|value| value.is_finite())
+}
+
 // ── Directions ─────────────────────────────────────────────────────────────
 //
 // A direction is not an angular size. Which way something points is measured
@@ -672,7 +682,7 @@ pub fn edit_angle_prop(label: &str, field: &'static str, value_deg: f64) -> Prop
     Property {
         label: label.into(),
         field,
-        value: PropValue::EditText(format_angle(value_deg.to_radians())),
+        value: PropValue::EditNumber(format_angle(value_deg.to_radians()), PropKind::Angle),
     }
 }
 
@@ -680,7 +690,7 @@ pub fn edit_prop(label: &str, field: &'static str, value: f64) -> Property {
     Property {
         label: label.into(),
         field,
-        value: PropValue::EditText(format_length(value)),
+        value: PropValue::EditNumber(format_length(value), PropKind::Length),
     }
 }
 
@@ -691,7 +701,7 @@ pub fn edit_factor_prop(label: &str, field: &'static str, value: f64) -> Propert
     Property {
         label: label.into(),
         field,
-        value: PropValue::EditText(format_decimal(value)),
+        value: PropValue::EditNumber(format_decimal(value), PropKind::Factor),
     }
 }
 
@@ -701,7 +711,7 @@ pub fn edit_scalar_prop(label: &str, field: &'static str, value: f64) -> Propert
     Property {
         label: label.into(),
         field,
-        value: PropValue::EditText(value.to_string()),
+        value: PropValue::EditNumber(value.to_string(), PropKind::Factor),
     }
 }
 
@@ -813,6 +823,17 @@ pub enum PropKind {
     Factor,
 }
 
+impl PropKind {
+    /// The typed-entry kind that reads a row of this kind.
+    pub fn entry_kind(self) -> super::entry::EntryKind {
+        match self {
+            PropKind::Length => super::entry::LENGTH,
+            PropKind::Angle => super::entry::EntryKind::Angle,
+            PropKind::Factor => super::entry::EntryKind::Scalar,
+        }
+    }
+}
+
 /// A value typed in a Properties row, read with the row's kind. An angle
 /// comes back in degrees, as the rows hold it.
 pub fn parse_prop(value: &str, kind: PropKind) -> Option<f64> {
@@ -823,11 +844,12 @@ pub fn parse_prop(value: &str, kind: PropKind) -> Option<f64> {
     }
 }
 
-pub fn parse_f64(value: &str) -> Option<f64> {
+/// A number as the Properties panel shows it, whatever its row: a length in
+/// the LUNITS form or an angle in the AUNITS form, in degrees. FILTER and
+/// QSELECT compare shown values with it. A typed value reads with its row's
+/// kind instead ([`parse_prop`]).
+pub fn parse_shown_number(value: &str) -> Option<f64> {
     let t = value.trim();
-    // Length rows display via LUNITS and angle rows via AUNITS. Accept both
-    // representations back so a value shown by Properties can always be
-    // committed unchanged.
     t.parse::<f64>()
         .ok()
         .or_else(|| parse_length(t))
@@ -1456,7 +1478,7 @@ mod typed_range_tests {
         for text in ["inf", "-inf", "nan", "1e400", "1e308"] {
             assert_eq!(parse_length(text), None, "length {text}");
             assert_eq!(parse_angle(text), None, "angle {text}");
-            assert_eq!(parse_f64(text), None, "property {text}");
+            assert_eq!(parse_shown_number(text), None, "property {text}");
             assert_eq!(parse_angle_deg(text), None, "angle degrees {text}");
         }
         assert_eq!(parse_length("1e16"), None);
@@ -1511,6 +1533,27 @@ mod length_format_tests {
         assert_eq!(with_units(3, 1, 23.99), "2'-0.0\"");
         assert_eq!(with_units(3, 2, 11.999), "1'-0.00\"");
         assert_eq!(with_units(3, 1, 66.5), "5'-6.5\"");
+    }
+
+    /// A decimal halfway between two shown values reads the way it was
+    /// typed. The double nearest 1.005 lies a hair below it, so a length
+    /// drawn as 1.005 read 1.00 at LUPREC 2 while its dimension text read
+    /// 1.01.
+    #[test]
+    fn a_typed_decimal_tie_rounds_away_from_zero() {
+        assert_eq!(with_units(2, 2, 1.005), "1.01");
+        assert_eq!(with_units(2, 2, -1.005), "-1.01");
+        assert_eq!(with_units(2, 2, 0.285), "0.29");
+        for value in [1.005, 0.285, 8.575] {
+            assert_eq!(
+                with_units(2, 2, value),
+                crate::entities::dimension::decimal_text(value, 2)
+            );
+        }
+        assert_eq!(format_area(8.575), "8.58");
+        // Values that are not ties keep their reading.
+        assert_eq!(with_units(2, 2, 1.0049), "1.00");
+        assert_eq!(with_units(2, 4, 1.005), "1.0050");
     }
 
     #[test]

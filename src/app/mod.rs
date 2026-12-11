@@ -164,6 +164,7 @@ pub mod plugin_host;
 /// the web runtime has no plugin host, so the store stays empty there and
 /// panels render exactly their legacy bodies.
 pub mod panel_surfaces;
+mod ifc_inspection;
 mod presspull_ops;
 pub(crate) mod properties;
 #[doc(hidden)]
@@ -634,6 +635,8 @@ pub(super) struct OpenCADStudio {
     pub(crate) hatch_ui: HatchUi,
     /// The External References palette and attach (`XrefUi`).
     pub(crate) xref_ui: Box<XrefUi>,
+    pub(crate) ifc_review_scope: Option<(u64,u64,u64)>,
+    ifc_inspections:ifc_inspection::InspectionQueue<(u64,u64,u64,crate::ui::window::xref_manager::XrefRowId)>,
     /// What Clean Screen hid, to show it again (`CleanScreenSaved`).
     pub(crate) clean_screen_saved: CleanScreenSaved,
     /// The layout list, its manager and renames (`LayoutUi`).
@@ -984,6 +987,7 @@ pub(crate) struct Palettes {
     pub(crate) count_palette: crate::ui::window::count_palette::CountPalette,
     /// The Geometry Cleanup palette (GEOMETRYCLEANUPOPEN).
     pub(crate) geometry_cleanup: crate::ui::window::geometry_cleanup::GeometryCleanupPalette,
+    pub(crate) quick_profile: crate::ui::window::quick_profile::QuickProfilePalette,
     /// The Selection Sets palette (NAMEDSELOPEN).
     pub(crate) named_selections: crate::ui::window::named_selections::NamedSelectionsPalette,
     pub(crate) bricscad_visibility: crate::ui::window::bricscad_visibility::VisibilityPanel,
@@ -1406,6 +1410,10 @@ pub(crate) struct ClipboardState {
     /// The document (tab id) the clipboard was copied from: only a paste back
     /// into it can give a pasted associative array an array of its own.
     clipboard_source_tab: Option<u64>,
+    /// The text the last copy put on the system clipboard, hashed. Text
+    /// there that differs was copied in another program since, so Ctrl+V
+    /// pastes that text rather than the drawing's own copy (#4687).
+    system_clipboard_hash: Option<u64>,
 }
 
 
@@ -2855,6 +2863,7 @@ impl OpenCADStudio {
                 pc_manager: Default::default(),
                 count_palette: Default::default(),
                 geometry_cleanup: Default::default(),
+                quick_profile: Default::default(),
                 named_selections: Default::default(),
                 bricscad_visibility: Default::default(),
                 files_palette: Default::default(),
@@ -3050,6 +3059,7 @@ impl OpenCADStudio {
                 clipboard_base: glam::DVec3::ZERO,
                 clipboard_deps: ClipboardDeps::default(),
                 clipboard_source_tab: None,
+                system_clipboard_hash: None,
             },
             plugin_ui: PluginUi {
                 suppress_plugin_dispatch: false,
@@ -3272,9 +3282,13 @@ impl OpenCADStudio {
                 hatch_panel_shown: false,
                 hatch_boundary_warning: None,
             },
+            ifc_review_scope: None,
+            ifc_inspections:Default::default(),
             xref_ui: Box::new(XrefUi {
                 xref_attach: None,
+                xref_attach_defaults: None,
                 xref_manager: Default::default(),
+                ifc_method_review: None,
                 xref_col_drag: None,
                 xref_col_last: None,
                 xref_split_drag: false,
@@ -3599,7 +3613,7 @@ impl OpenCADStudio {
             tab_counter: 0,
             ribbon: Box::new(Ribbon::with_modules(crate::plugin::all_ribbon_modules())),
             recent_thumbs: std::collections::HashMap::new(),
-            command_line: CommandLine::new(),
+            command_line: CommandLine::new().with_command_names(commands::command_names()),
             collapsed_property_sections: rustc_hash::FxHashSet::default(),
             status_bar: StatusBar::new(),
             cursor_pos: Point::ORIGIN,
@@ -3759,8 +3773,15 @@ impl OpenCADStudio {
                                 def.title
                             );
                         }
-                        // Rows, columns, field groups and tab pages.
-                        container => stack.extend(container.child_controls()),
+                        ocs_plugin_api::dialog::DialogControl::Row { controls, .. }
+                        | ocs_plugin_api::dialog::DialogControl::Column { controls, .. }
+                        | ocs_plugin_api::dialog::DialogControl::Fields { controls, .. }
+                        | ocs_plugin_api::dialog::DialogControl::Tabs {
+                            pages: controls, ..
+                        } => {
+                            stack.extend(controls.iter());
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -4145,6 +4166,22 @@ impl OpenCADStudio {
         crate::ui::title_bar::drawn()
     }
 
+    /// The startup command script (`--script`): if files were passed to
+    /// open, its lines wait until the document finishes opening; otherwise
+    /// they run on the new drawing tab. Native only, as [`Self::boot`].
+    #[cfg(not(target_arch = "wasm32"))]
+    fn startup_script(&mut self, lines: Vec<String>, has_files: bool) -> Task<Message> {
+        if lines.is_empty() || self.refuse_internal_script_rows(&lines) {
+            Task::none()
+        } else if has_files {
+            self.pending.pending_startup_script_lines = lines;
+            Task::none()
+        } else {
+            self.scripts.script_queue.extend(lines);
+            Task::done(Message::Script(ScriptMsg::Pump))
+        }
+    }
+
     /// Boot function for `iced::daemon`: returns initial state plus a task that
     /// opens the primary application window. Native only — the web build uses
     /// [`Self::boot_web`].
@@ -4238,19 +4275,8 @@ impl OpenCADStudio {
         } else {
             Task::none()
         };
-        // Startup command script: if files were passed to open, defer the
-        // script lines until the document finishes opening. Otherwise, dispatch
-        // them on the newly created drawing tab.
         let has_script = !cfg.script_lines.is_empty();
-        let script: Task<Message> = if cfg.script_lines.is_empty() {
-            Task::none()
-        } else if has_files {
-            s.pending.pending_startup_script_lines = cfg.script_lines;
-            Task::none()
-        } else {
-            s.scripts.script_queue.extend(cfg.script_lines);
-            Task::done(Message::Script(ScriptMsg::Pump))
-        };
+        let script = s.startup_script(cfg.script_lines, has_files);
         // Unsaved drawings a crashed session left behind.
         #[cfg(not(target_arch = "wasm32"))]
         s.recover_ended_session_autosaves();

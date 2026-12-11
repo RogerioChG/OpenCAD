@@ -271,6 +271,9 @@ pub struct UserSettings {
     pub polar: bool,
     pub polar_increment_deg: f32,
     pub zoom_wheel_reversed: bool,
+    /// MBUTTONPAN: the middle button pans (on) or a middle click opens the
+    /// snap override menu at the cursor (off).
+    pub mbutton_pan: bool,
     pub navigation_style: NavigationStyle,
     /// UCSDETECT: a command's first point on a planar solid face sets the
     /// UCS to that face until the command ends.
@@ -347,6 +350,10 @@ pub struct UserSettings {
     /// How long after a key the command line waits before it lists the
     /// matching commands, in milliseconds (INPUTSEARCHDELAY, 100..=10000).
     pub input_search_delay_ms: u64,
+    /// Whether typing at the command line lists the matching commands and
+    /// drawing names (AUTOCOMPLETEMODE). Off, a typed name or alias runs as
+    /// typed; a running command's own suggestions still show.
+    pub autocomplete: bool,
     /// Whether the Quad cursor menu exists at all (F12, the status-bar QUAD
     /// field, `SETVAR QUAD`). Off by default: with a target present the quad
     /// takes over the right-click, so existing users keep their habit until
@@ -764,6 +771,9 @@ pub struct UserSettings {
     /// Blocks palette: library folders or drawings, last used first.
     #[serde(default)]
     pub block_libraries: Vec<String>,
+    /// The Attach External Reference dialog's choices at its last Apply.
+    #[serde(default)]
+    pub xref_attach: Option<crate::ui::window::xref_attach::XrefAttachDefaults>,
     /// Blocks palette view: 0 extra large, 1 large, 2 medium, 3 small icons,
     /// 4 details, 5 list.
     #[serde(default = "default_block_view")]
@@ -977,6 +987,7 @@ impl Default for UserSettings {
             polar: false,
             polar_increment_deg: 45.0,
             zoom_wheel_reversed: false,
+            mbutton_pan: true,
             navigation_style: NavigationStyle::Cad,
             dynamic_ucs: true,
             // A Mac's built-in trackpad is the common case there.
@@ -1022,6 +1033,7 @@ impl Default for UserSettings {
             right_click_mode: RightClickMode::ShortcutMenu,
             right_click_hold_ms: 250,
             input_search_delay_ms: 300,
+            autocomplete: true,
             // The quad is opt-in in v1 (see the run of `quad_*` fields); when
             // it is on, every trigger except command-launch ships enabled,
             // and the layout matches the commercial default of 6 columns.
@@ -1164,6 +1176,7 @@ impl Default for UserSettings {
             block_recent: Vec::new(),
             block_favorites: Vec::new(),
             block_libraries: Vec::new(),
+            xref_attach: None,
             block_palette_view: 1,
             block_palette_tab: 0,
             block_library_folder: String::new(),

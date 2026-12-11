@@ -1440,7 +1440,7 @@ macro_rules! menu {
         fn $f(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
             start_component_in(app, i, Some(el::symbols::Category::$cat))
         }
-        inventory::submit!(crate::app::commands::AppCommandStart { names: &[$name], start: $f });
+        inventory::submit!(crate::app::commands::AppCommandStart::new(&[$name], $f));
     };
 }
 
@@ -1456,7 +1456,7 @@ macro_rules! picks {
         fn $f(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
             pick(app, i, PickFor::$what)
         }
-        inventory::submit!(crate::app::commands::AppCommandStart { names: &[$name], start: $f });
+        inventory::submit!(crate::app::commands::AppCommandStart::new(&[$name], $f));
     };
 }
 
@@ -1474,7 +1474,7 @@ macro_rules! now {
             app.electrical(i, $req);
             Some(Task::none())
         }
-        inventory::submit!(crate::app::commands::AppCommandStart { names: &[$name], start: $f });
+        inventory::submit!(crate::app::commands::AppCommandStart::new(&[$name], $f));
     };
 }
 
@@ -1484,7 +1484,7 @@ fn start_xref(app:&mut OpenCADStudio,_t:&str,i:usize)->Option<Task<Message>> {
     if let Some(task)=app.project_references(){return Some(task);}
     app.electrical(i,Request::Xref);Some(Task::none())
 }
-inventory::submit!(crate::app::commands::AppCommandStart {names:&["AEXREF"],start:start_xref});
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEXREF"], start_xref));
 now!(start_dots, "AEDOTTEE", Request::DotTees);
 now!(start_audit, "AEAUDIT", Request::Audit);
 
@@ -1513,11 +1513,11 @@ fn start_missing_cat(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task
     start_with(app, i, Box::new(Dialog::new(q, ReportOptions(Some(el::reports::ReportKind::MissingCatalog)))))
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEPROPERTIES"], start: start_properties });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AELADDER"], start: start_ladder });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AECOMPONENT"], start: start_component });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEWIRE"], start: start_wire });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AERUNG"], start: start_rung });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEWIRENO"], start: start_wireno });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AESCHEMATICREPORT"], start: start_report });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEMISSINGCATREPORT"], start: start_missing_cat });
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEPROPERTIES"], start_properties));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AELADDER"], start_ladder));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AECOMPONENT"], start_component));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRE"], start_wire));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AERUNG"], start_rung));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRENO"], start_wireno));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AESCHEMATICREPORT"], start_report));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEMISSINGCATREPORT"], start_missing_cat));

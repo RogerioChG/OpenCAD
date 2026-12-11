@@ -954,7 +954,8 @@ impl Scene {
                                 }
                                 PropValue::ReadOnly(ref value)
                                 | PropValue::ReadOnlyWithTooltip { ref value, .. }
-                                | PropValue::EditText(ref value) => {
+                                | PropValue::EditText(ref value)
+                                | PropValue::EditNumber(ref value, _) => {
                                     let field = prop.field.to_ascii_lowercase();
                                     let textual = [
                                         "name",
@@ -974,7 +975,8 @@ impl Scene {
                                     .iter()
                                     .any(|part| field.contains(part));
                                     if !textual
-                                        && crate::entities::common::parse_f64(value).is_some()
+                                        && crate::entities::common::parse_shown_number(value)
+                                            .is_some()
                                     {
                                         QSelectValueEditor::Number
                                     } else {
@@ -1222,6 +1224,7 @@ impl Scene {
                     PropValue::ReadOnly(s)
                     | PropValue::ReadOnlyWithTooltip { value: s, .. }
                     | PropValue::EditText(s)
+                    | PropValue::EditNumber(s, _)
                     | PropValue::PlainText(s)
                     | PropValue::Hyperlink(s) => s,
                     PropValue::LayerChoice(s) => s,

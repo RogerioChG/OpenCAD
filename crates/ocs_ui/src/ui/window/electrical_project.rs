@@ -56,7 +56,7 @@ fn stored_project_picker<'a>(epoch:u64,state:&'a State,projects:Vec<(String,Stri
   let row=iced::widget::button(column![kit::name_text(title),kit::footer_text(path.clone())].spacing(2))
     .width(Length::Fill).padding(6).style(kit::text_button_style(false))
     .on_press_maybe(ready.then(||msg(ProjectMsg::Recent{epoch,path:path.clone()})));
-  rows=rows.push(super::plugin_dialog::isolated_tab_page(&path,0,row.into()));
+  rows=rows.push(isolated_tab_page(&path,0,row.into()));
  }
  let content=if empty{kit::empty_state(crate::t!("No stored projects. Create a project or import a project package.").into_owned())}
    else if shown==0{kit::empty_state(crate::t!("No projects match the filter.").into_owned())}
@@ -65,7 +65,7 @@ fn stored_project_picker<'a>(epoch:u64,state:&'a State,projects:Vec<(String,Stri
    container(content).height(Length::Fill),
    kit::toolbar(vec![kit::text_button(crate::t!("Cancel").into_owned(),ready.then(||msg(ProjectMsg::Cancel{epoch})),false)])]
    .height(Length::Fill);
- super::plugin_dialog::isolated_tab_page(&format!("electrical-project-picker:{epoch}"),0,picker.into())
+ isolated_tab_page(&format!("electrical-project-picker:{epoch}"),0,picker.into())
 }
 
 pub fn view<'a>(epoch:u64,state:&'a State,model:Model,width:f32,chrome:Chrome)->Element<'a,Message>{
@@ -89,7 +89,7 @@ pub fn view<'a>(epoch:u64,state:&'a State,model:Model,width:f32,chrome:Chrome)->
      fields=fields.push(kit::row_view(kit::name_text(crate::t!(field.label.as_str()).into_owned()),kit::search_field("",&field.value,move|value|msg(ProjectMsg::Field{epoch,index,value})).into(),false,None));
    }
    let page_id=format!("electrical-project:{epoch}:{}",form.command);
-   let fields=super::plugin_dialog::isolated_tab_page(&page_id,form.page,fields.into());
+   let fields=isolated_tab_page(&page_id,form.page,fields.into());
    body=body.push(kit::scroll_area(fields)).push(kit::toolbar(vec![kit::text_button(crate::t!("Apply").into_owned(),ready.then(||msg(ProjectMsg::Submit{epoch})),true),kit::text_button(crate::t!("Cancel").into_owned(),ready.then(||msg(ProjectMsg::Cancel{epoch})),false)]));
    return kit::palette(title,body,width);
  }
@@ -145,3 +145,62 @@ mod picker_tests;
 #[cfg(test)]
 #[path = "electrical_project_wdp_tests.rs"]
 mod wdp_import_tests;
+
+/// Preserve a page's widget state on redraw and discard it on identity changes.
+/// The definition owns values; focus/cursor state must not cross page boundaries.
+fn isolated_tab_page<'a>(id: &str, index: usize, content: Element<'a, Message>) -> Element<'a, Message> {
+    tab_page::view(id, index, content)
+}
+
+/// Isolate the widget state of a page while values stay in the form maps.
+/// iced's keyed Column only searches keys when child counts differ; replacing
+/// one page by one page otherwise transfers focus/cursor state by position.
+mod tab_page {
+    use crate::ui::message::Message;
+    use iced::advanced::{layout, mouse, overlay, renderer, widget, Layout, Shell};
+    use iced::{Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+
+    #[derive(Clone, PartialEq, Eq)]
+    struct Identity { id: String, index: usize }
+    struct Page<'a> { identity: Identity, content: Element<'a, Message> }
+
+    pub(super) fn view<'a>(id: &str, index: usize, content: Element<'a, Message>) -> Element<'a, Message> {
+        Element::new(Page { identity: Identity { id: id.to_string(), index }, content })
+    }
+
+    impl widget::Widget<Message, Theme, Renderer> for Page<'_> {
+        fn tag(&self) -> widget::tree::Tag { widget::tree::Tag::of::<Identity>() }
+        fn state(&self) -> widget::tree::State { widget::tree::State::new(self.identity.clone()) }
+        fn diff(&mut self, tree: &mut widget::Tree) {
+            let identity = tree.state.downcast_mut::<Identity>();
+            if *identity != self.identity {
+                *identity = self.identity.clone();
+                tree.children.clear();
+            }
+            tree.diff_children(std::slice::from_mut(&mut self.content.as_widget_mut()));
+        }
+        fn size(&self) -> Size<Length> { self.content.as_widget().size() }
+        fn layout(&mut self, tree: &mut widget::Tree, renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+            self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+        }
+        fn draw(&self, tree: &widget::Tree, renderer: &mut Renderer, theme: &Theme, style: &renderer::Style,
+                layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+        }
+        fn operate(&mut self, tree: &mut widget::Tree, layout: Layout<'_>, renderer: &Renderer, operation: &mut dyn widget::Operation) {
+            self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+        }
+        fn update(&mut self, tree: &mut widget::Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor,
+                  renderer: &Renderer, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+            self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, shell, viewport);
+        }
+        fn mouse_interaction(&self, tree: &widget::Tree, layout: Layout<'_>, cursor: mouse::Cursor,
+                             viewport: &Rectangle, renderer: &Renderer) -> mouse::Interaction {
+            self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+        }
+        fn overlay<'b>(&'b mut self, tree: &'b mut widget::Tree, layout: Layout<'b>, renderer: &Renderer,
+                       viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, Renderer>> {
+            self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+        }
+    }
+}

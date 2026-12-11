@@ -754,6 +754,7 @@ pub fn rewrite_reference(doc: &mut Document, dependency: &Dependency, packaged: 
                 if let document::objects::ObjectType::Layout(layout) = object {
                     if same_reference(&layout.plot_style_sheet, dependency) {
                         layout.plot_style_sheet = packaged.to_owned();
+                        layout.raw_plot_settings_codes = None;
                     }
                 }
             }

@@ -306,12 +306,68 @@
 /// `HostRequest::ContextMenu` frame, for the right-click menu entries a
 /// plugin lists under the `context_menu` key of its declarations. A v52
 /// runner cannot decode the frames, so the host sends them only to plugins
-/// declaring v53.
-/// v54 appends `DialogControl::Tabs` (with its `DialogTab` pages): a tab
-/// strip that groups a dialog's or panel's controls into pages whose values
-/// are collected as if they sat outside the tabs. A v53 host cannot decode
-/// it, so a plugin that sends it declares v54.
-pub const API_VERSION: u32 = 54;
+/// declaring v53. It also appends `HostNotification::EntityActivated` and
+/// `TableOperation::LayoutSetPlotSettings` (a layout's page setup from its
+/// PLOTSETTINGS groups).
+///
+/// v54 (stage S04) appends the recipe dialect one declared command of the
+/// new `DeclaredCommandKind::Recipe` carries (the manifest additions are
+/// gated on the new major): the commands' declarations read the `recipe`
+/// key, whose source the host parses and validates at spawn — the dialect's
+/// own limits, the kinds and the `entity.write.<kind>@1` capabilities beside
+/// it, and every path the steps name against the host's field catalog, which
+/// the load passes beside the kind check a v47 declaration already ran. A
+/// v53 plugin's declarations carry no `recipe` key, so nothing of its own
+/// changes; the host refuses a recipe command at spawn with the major it
+/// waits for.
+///
+/// v55 appends `DialogControl::TypedTable` (wire tag 24): a table whose
+/// columns are free text, read-only or a choice of fixed values, with a
+/// right-click that fills a column from one cell. A v54 host cannot decode
+/// it, so a plugin that sends it declares v55.
+///
+/// v56 appends `disabled` and `placeholders` to `DialogDef` and `PanelDef`:
+/// the controls that open disabled and the hint an empty text-entry control
+/// shows. Both trail the definition, so an older plugin's payload decodes
+/// with neither; a plugin that relies on them declares v56.
+///
+/// v57 appends `DialogControl::Tabs` (wire tag 25): tab buttons over pages,
+/// the selected tab's page shown. A v56 host cannot decode it, so a plugin
+/// that sends it declares v57.
+///
+/// v58 reports a press on a `Table` or `TypedTable` row: `"select"`, and
+/// `"activate"` for a double click, with the row's index in the rows the
+/// plugin sent. The wire is unchanged; a plugin that waits for these
+/// actions declares v58.
+///
+/// v59 appends `tooltips` to `DialogDef` and `PanelDef`: the tip a control
+/// shows under a resting pointer, by control id. It trails the definition,
+/// so an older plugin's payload decodes without it; a plugin that relies on
+/// it declares v59. A table header also shows its full text as a tip.
+///
+/// v60 appends `searchable` to `DialogDef` and `PanelDef`: the `Choice`
+/// controls whose list the user filters by typing. It trails the definition
+/// like `tooltips`; a plugin that relies on it declares v60.
+///
+/// v61 appends the host pickers at the control wire tail: `HostPicker`
+/// (a layer, linetype or text style name from the drawing) and
+/// `CadColorPicker` (a by-layer, by-block, index or true colour), and the
+/// `CadColor` value at the value wire tail. A plugin that sends them
+/// declares v61.
+///
+/// v62 appends `TextArea`, a text field of several lines, at the control
+/// wire tail (tag 28); a plugin that sends it declares v62.
+///
+/// v63 appends `column_widths` and `sortable_tables` to `DialogDef` and
+/// `PanelDef`: relative table column widths, and the tables the user sorts
+/// by a header click, for display only. They trail the definition like
+/// `searchable`; a plugin that relies on them declares v63.
+///
+/// v64 appends `Sketch`, a small drawing of lines, polylines, arcs and text
+/// the host draws from the list alone, at the control wire tail (tag 29),
+/// and its `Sketch` update at the value tail (tag 13). A plugin that sends
+/// them declares v64.
+pub const API_VERSION: u32 = 64;
 
 /// Oldest plugin API major the current host still loads. This keeps previously
 /// compiled cdylibs usable as long as their vtable layout is a prefix of the

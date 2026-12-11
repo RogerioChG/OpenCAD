@@ -257,6 +257,12 @@ impl OpenCADStudio {
                 self.persist_settings_if_changed();
                 Task::none()
             }
+            OptionsMsg::AutocompleteChanged(on) => {
+                self.prefs.autocomplete = on;
+                self.command_line.set_suggest_commands(on);
+                self.persist_settings_if_changed();
+                Task::none()
+            }
             OptionsMsg::ClipromptLinesChanged(lines) => {
                 let lines = crate::app::settings::clamp_clipromptlines(lines);
                 self.prefs.cliprompt_lines = lines;
@@ -296,8 +302,15 @@ impl OpenCADStudio {
             }
             OptionsMsg::ZoomFactorInputChanged(value) => {
                 self.options_dialog.zoom_factor_input = value;
-                if let Ok(factor) = self.options_dialog.zoom_factor_input.trim().parse::<i32>() {
-                    self.prefs.zoom_factor = crate::app::settings::clamp_zoom_factor(factor);
+                // A whole number of percent; arithmetic works (`=5*12`).
+                let factor = crate::entities::entry::parse_entry(
+                    &self.options_dialog.zoom_factor_input,
+                    crate::entities::entry::EntryKind::Count,
+                )
+                .ok()
+                .filter(|n| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n));
+                if let Some(factor) = factor {
+                    self.prefs.zoom_factor = crate::app::settings::clamp_zoom_factor(factor as i32);
                     self.persist_settings_if_changed();
                 }
                 Task::none()
@@ -416,6 +429,7 @@ impl OpenCADStudio {
                 self.theme.model_space.selection_window_color = 0;
                 self.theme.model_space.selection_crossing_color = 0;
                 self.theme.model_space.selection_highlight_color = 0;
+                self.theme.model_space.hover_highlight_color = 0;
                 self.theme.model_space.selection_highlight_opacity = 100;
                 self.theme.model_space.selection_highlight_widen = 0;
                 self.theme.model_space.selection_halo_width = 8;

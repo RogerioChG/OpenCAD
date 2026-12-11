@@ -107,7 +107,7 @@ fn body(w: &mut DwgMergedWriter, ratio: f64, x: f64, y: f64) {
 /// and state word 0x64, as in 129 of the caps' 546 attached records. The
 /// moved/flipped forms (non-zero anchor runs, state 0x65, Survey-5B's
 /// placed labels) are not written.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "public API: grouping the arguments into a struct would break callers")]
 pub fn add_parcel_segment_label(
     doc: &mut CadDocument,
     labeled: Handle,
@@ -188,19 +188,20 @@ mod tests {
     use crate::classes::civil::SegmentLabelKind;
     use crate::io::dwg::{dwg_stream_readers::object_reader::DwgObjectReader, DwgReader, DwgWriter};
     use crate::types::{DxfVersion, Vector2};
+    use std::fmt::Write as _;
 
     /// The class body's opening: the family head's six bit-coded words.
     fn head_bits() -> String {
         let bl = |v: u32, s: &mut String| match v {
             0 => s.push_str("10"),
-            v if v < 256 => {
+            _ if v < 256 => {
                 s.push_str("01");
-                s.push_str(&format!("{v:08b}"));
+                write!(s, "{v:08b}").unwrap();
             }
-            v => {
+            _ => {
                 s.push_str("00");
                 for b in v.to_le_bytes() {
-                    s.push_str(&format!("{b:08b}"));
+                    write!(s, "{b:08b}").unwrap();
                 }
             }
         };
@@ -219,7 +220,7 @@ mod tests {
     /// The body's expected bit string (the write order of [`body`], as bits).
     fn expected_body(ratio: f64, x: f64, y: f64) -> String {
         let mut s = head_bits();
-        s.push_str(&format!("01{STATE:08b}"));
+        write!(s, "01{STATE:08b}").unwrap();
         s.push_str(&"0".repeat(127));
         s.push_str(CONST_ANCHOR_TAIL);
         for (i, value) in [ratio, x, y].into_iter().enumerate() {
@@ -228,7 +229,7 @@ mod tests {
             }
             s.push_str("00");
             for b in value.to_le_bytes() {
-                s.push_str(&format!("{b:08b}"));
+                write!(s, "{b:08b}").unwrap();
             }
         }
         s.push_str(CONST_TAIL);
@@ -363,19 +364,19 @@ mod tests {
     fn refusals() {
         let (mut doc, lot, style, alt) = setup();
         // a fraction outside [0, 1)
-        assert!(add_parcel_segment_label(&mut doc, lot, style, alt, 0, 1.0, (0.0, 0.0), None).is_err());
-        assert!(add_parcel_segment_label(&mut doc, lot, style, alt, 0, -0.25, (0.0, 0.0), None).is_err());
+        add_parcel_segment_label(&mut doc, lot, style, alt, 0, 1.0, (0.0, 0.0), None).unwrap_err();
+        add_parcel_segment_label(&mut doc, lot, style, alt, 0, -0.25, (0.0, 0.0), None).unwrap_err();
         // a non-lot-line labeled entity (the style is not one)
-        assert!(add_parcel_segment_label(&mut doc, style, style, alt, 0, 0.5, (0.0, 0.0), None).is_err());
+        add_parcel_segment_label(&mut doc, style, style, alt, 0, 0.5, (0.0, 0.0), None).unwrap_err();
         // a labeled entity that does not exist
-        assert!(add_parcel_segment_label(&mut doc, Handle::new(0xDEAD), style, alt, 0, 0.5, (0.0, 0.0), None).is_err());
+        add_parcel_segment_label(&mut doc, Handle::new(0xDEAD), style, alt, 0, 0.5, (0.0, 0.0), None).unwrap_err();
         // styles that are not collector styles (the lot line is an entity)
-        assert!(add_parcel_segment_label(&mut doc, lot, lot, alt, 0, 0.5, (0.0, 0.0), None).is_err());
-        assert!(add_parcel_segment_label(&mut doc, lot, style, lot, 0, 0.5, (0.0, 0.0), None).is_err());
+        add_parcel_segment_label(&mut doc, lot, lot, alt, 0, 0.5, (0.0, 0.0), None).unwrap_err();
+        add_parcel_segment_label(&mut doc, lot, style, lot, 0, 0.5, (0.0, 0.0), None).unwrap_err();
         // a non-finite position
-        assert!(add_parcel_segment_label(&mut doc, lot, style, alt, 0, 0.5, (f64::NAN, 0.0), None).is_err());
+        add_parcel_segment_label(&mut doc, lot, style, alt, 0, 0.5, (f64::NAN, 0.0), None).unwrap_err();
         // a layer that does not exist
-        assert!(add_parcel_segment_label(&mut doc, lot, style, alt, 0, 0.5, (0.0, 0.0), Some("nope")).is_err());
+        add_parcel_segment_label(&mut doc, lot, style, alt, 0, 0.5, (0.0, 0.0), Some("nope")).unwrap_err();
     }
 
     #[test]
@@ -403,7 +404,7 @@ mod tests {
         let raw_bd = |value: f64| {
             let mut s = String::from("00");
             for b in value.to_le_bytes() {
-                s.push_str(&format!("{b:08b}"));
+                write!(s, "{b:08b}").unwrap();
             }
             s
         };

@@ -1231,6 +1231,11 @@ impl OpenCADStudio {
                         .active_cmd
                         .as_ref()
                         .is_some_and(|c| c.tangent_input().is_some_and(|c| c.tangent_to_lines()));
+                    // Deferred TAN / PER only where the step resolves them.
+                    let tangent_input = self.tabs[i].active_cmd.as_ref().and_then(|c| c.tangent_input());
+                    self.snapper.deferred_tangent = tangent_input.is_some();
+                    self.snapper.deferred_perpendicular =
+                        tangent_input.is_some_and(|c| c.deferred_perpendicular());
 
                     let construction_ray = if free_point {
                         None
@@ -1665,6 +1670,16 @@ impl OpenCADStudio {
                                     pick_wcs
                                 }
                             })
+                    } else if self.tabs[i]
+                        .active_cmd
+                        .as_ref()
+                        .is_some_and(|c| c.dimension_input().is_some_and(|c| c.measures_through_viewports()))
+                    {
+                        // A dimension pick measures the part of the object
+                        // under the cursor: a snap that pulled the point onto
+                        // a polyline corner would make the two segments there
+                        // a tie, and the first one won (#4672).
+                        self.cursor_model_point(i, &edit_cam, p, bounds)
                     } else {
                         pick_wcs
                     };

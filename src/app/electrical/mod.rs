@@ -154,7 +154,7 @@ fn start_apply(app: &mut OpenCADStudio, _text: &str, _i: usize) -> Option<Task<M
     Some(Task::none())
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["_AEAPPLY"], start: start_apply });
+inventory::submit!(crate::app::commands::AppCommandStart::internal(&["_AEAPPLY"], start_apply));
 
 fn h(key: u64) -> Handle {
     Handle::new(key)

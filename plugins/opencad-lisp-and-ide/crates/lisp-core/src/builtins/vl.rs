@@ -463,7 +463,8 @@ pub fn register(env: &mut Env) {
         if args.len() != 1 { return Err(LispError::WrongArgCount { expected: "1", actual: args.len() }); }
         match &args[0] {
             Value::Str(s) => {
-                let list: Vec<Value> = s.bytes().map(|b| Value::Int(b as i64)).collect();
+                // One code per character, as ascii and vl-string-elt give it.
+                let list: Vec<Value> = s.chars().map(|c| Value::Int(c as i64)).collect();
                 Ok(Value::from_slice(&list))
             }
             other => Err(LispError::TypeError { expected: "string", actual: other.to_string() }),
@@ -473,16 +474,17 @@ pub fn register(env: &mut Env) {
     env.def_subr("VL-LIST->STRING", |args, _| {
         if args.len() != 1 { return Err(LispError::WrongArgCount { expected: "1", actual: args.len() }); }
         if let Some(items) = args[0].to_vec() {
-            let mut bytes = Vec::new();
+            let mut text = String::new();
             for item in items {
                 match item {
                     // The reference drops a 0 code.
                     Value::Int(0) => {}
-                    Value::Int(n) => bytes.push(n as u8),
+                    // Each code gives the character chr gives for it.
+                    Value::Int(n) => text.push(char::from_u32(n as u32).unwrap_or('\0')),
                     other => return Err(LispError::TypeError { expected: "integer ASCII code", actual: other.to_string() }),
                 }
             }
-            Ok(Value::Str(String::from_utf8_lossy(&bytes).into_owned()))
+            Ok(Value::Str(text))
         } else if args[0].is_nil() {
             Ok(Value::Str(String::new()))
         } else {
@@ -878,6 +880,12 @@ pub fn register(env: &mut Env) {
         let append = args.get(2).is_some_and(|v| v.is_truthy());
         if append {
             use std::io::Write;
+            // Standard CAD LISP: copying a file onto itself fails instead of appending it to itself
+            if let (Ok(s), Ok(d)) = (std::fs::canonicalize(src), std::fs::canonicalize(dst)) {
+                if s == d {
+                    return Ok(Value::Nil);
+                }
+            }
             let Ok(bytes) = std::fs::read(src) else {
                 return Ok(Value::Nil);
             };
@@ -922,6 +930,10 @@ pub fn register(env: &mut Env) {
             Value::Str(s) => s,
             other => return Err(LispError::TypeError { expected: "new filename string", actual: other.to_string() }),
         };
+        // Standard CAD LISP: fail when the target already exists instead of replacing it
+        if Path::new(new_p).exists() {
+            return Ok(Value::Nil);
+        }
         match std::fs::rename(old_p, new_p) {
             Ok(_) => Ok(Value::T),
             Err(_) => Ok(Value::Nil),
@@ -1061,13 +1073,13 @@ pub fn register(env: &mut Env) {
             Value::Str(s) => s,
             other => return Err(LispError::TypeError { expected: "filename string", actual: other.to_string() }),
         };
-        match std::fs::metadata(filename).and_then(|m| m.modified()) {
-            Ok(time) => {
-                let duration = time.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                Ok(Value::Int(duration.as_secs() as i64))
-            }
-            Err(_) => Ok(Value::Nil),
-        }
+        // The reference lists the local time the file was last written:
+        // (year month day-of-week day hours minutes seconds), Monday being 1.
+        Ok(std::fs::metadata(filename)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(local_systime)
+            .map_or(Value::Nil, |time| Value::from_slice(&time.map(Value::Int))))
     });
 
     env.def_subr("VL-DIRECTORY-FILES", |args, _| {
@@ -1640,4 +1652,121 @@ pub(crate) fn stable_sort<T: Clone>(
     out.extend_from_slice(&left[i..]);
     out.extend_from_slice(&right[j..]);
     Ok(out)
+}
+
+/// `time` in the computer's time zone as year, month, day of the week (Sunday
+/// 0, Monday 1), day of the month, hours, minutes and seconds.
+#[cfg(windows)]
+fn local_systime(time: std::time::SystemTime) -> Option<[i64; 7]> {
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn FileTimeToSystemTime(file_time: *const FileTime, system_time: *mut SystemTime) -> i32;
+        fn SystemTimeToTzSpecificLocalTime(
+            time_zone: *const std::ffi::c_void,
+            universal_time: *const SystemTime,
+            local_time: *mut SystemTime,
+        ) -> i32;
+    }
+    // A FILETIME counts 100 ns intervals from 1601-01-01 UTC.
+    const UNIX_EPOCH_TICKS: i128 = 116_444_736_000_000_000;
+    let ticks = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => UNIX_EPOCH_TICKS + (after.as_nanos() / 100) as i128,
+        Err(before) => UNIX_EPOCH_TICKS - (before.duration().as_nanos() / 100) as i128,
+    };
+    let ticks = u64::try_from(ticks).ok()?;
+    let file_time = FileTime {
+        low: ticks as u32,
+        high: (ticks >> 32) as u32,
+    };
+    let (mut utc, mut local) = (SystemTime::default(), SystemTime::default());
+    // SAFETY: the pointers are to live `FILETIME` / `SYSTEMTIME` structs; a null
+    // time zone means the computer's current one.
+    let ok = unsafe {
+        FileTimeToSystemTime(&file_time, &mut utc) != 0
+            && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) != 0
+    };
+    ok.then(|| {
+        [
+            local.year,
+            local.month,
+            local.day_of_week,
+            local.day,
+            local.hour,
+            local.minute,
+            local.second,
+        ]
+        .map(i64::from)
+    })
+}
+
+/// `time` in the computer's time zone as year, month, day of the week (Sunday
+/// 0, Monday 1), day of the month, hours, minutes and seconds.
+#[cfg(unix)]
+fn local_systime(time: std::time::SystemTime) -> Option<[i64; 7]> {
+    use std::os::raw::{c_char, c_int, c_long};
+    #[repr(C)]
+    struct Tm {
+        sec: c_int,
+        min: c_int,
+        hour: c_int,
+        mday: c_int,
+        mon: c_int,
+        year: c_int,
+        wday: c_int,
+        yday: c_int,
+        isdst: c_int,
+        gmtoff: c_long,
+        zone: *const c_char,
+    }
+    extern "C" {
+        fn localtime_r(time: *const c_long, result: *mut Tm) -> *mut Tm;
+    }
+    // Whole seconds (`time_t`), rounded down for a time before 1970.
+    let seconds = match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(after) => after.as_secs() as c_long,
+        Err(before) => {
+            let before = before.duration();
+            -(before.as_secs() as c_long) - c_long::from(before.subsec_nanos() > 0)
+        }
+    };
+    // SAFETY: an all-zero `struct tm` is valid (the zone pointer is null), and
+    // `localtime_r` only writes into the struct it is given.
+    let tm = unsafe {
+        let mut tm: Tm = std::mem::zeroed();
+        if localtime_r(&seconds, &mut tm).is_null() {
+            return None;
+        }
+        tm
+    };
+    Some([
+        i64::from(tm.year) + 1900,
+        i64::from(tm.mon) + 1,
+        tm.wday.into(),
+        tm.mday.into(),
+        tm.hour.into(),
+        tm.min.into(),
+        tm.sec.into(),
+    ])
+}
+
+#[cfg(not(any(windows, unix)))]
+fn local_systime(_time: std::time::SystemTime) -> Option<[i64; 7]> {
+    None
 }

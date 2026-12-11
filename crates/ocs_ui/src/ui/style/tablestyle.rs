@@ -99,10 +99,40 @@ pub struct TableStyleView<'a> {
     pub rename_active: Option<&'a str>,
     pub rename_buf: &'a str,
     pub color_open: Option<&'static str>,
-    /// The cell style's data format with a sample ("General · 845.3479").
+    /// The cell style's data format with a sample ("General · 316.0625").
     pub format_sample: String,
     /// A table of the style uses the cell style Manage Cell Styles shows.
     pub manage_in_use: bool,
+}
+
+/// The previews' own sample table, a short parts list: its title.
+pub fn sample_title() -> String {
+    tr!("table-style-cells", "preview-title")
+}
+
+/// The sample's column heading; columns past the third stay empty.
+pub fn sample_header(column: usize) -> String {
+    match column {
+        0 => tr!("table-style-cells", "preview-mark"),
+        1 => tr!("table-style-cells", "preview-item"),
+        2 => tr!("table-style-cells", "preview-qty"),
+        _ => String::new(),
+    }
+}
+
+/// The sample's data row `row` (from 0), column `column`.
+pub fn sample_data(row: usize, column: usize) -> String {
+    const QUANTITIES: [&str; 3] = ["12", "24", "8"];
+    match column {
+        0 => format!("P-{}", row + 1),
+        1 => match row % 3 {
+            0 => tr!("table-style-cells", "preview-item-1"),
+            1 => tr!("table-style-cells", "preview-item-2"),
+            _ => tr!("table-style-cells", "preview-item-3"),
+        },
+        2 => QUANTITIES[row % 3].to_string(),
+        _ => String::new(),
+    }
 }
 
 /// The name a cell style shows: the three row styles by their role.
@@ -436,8 +466,8 @@ impl canvas::Program<Message> for TablePreviewCanvas {
     }
 }
 
-/// The general page's preview: the starting table, or a title, a header and
-/// three data rows.
+/// The general page's preview: the starting table, or the sample parts list
+/// (a title, a header and three data rows).
 fn table_preview(v: &TableStyleView<'_>, style: &TableStyle) -> PreviewLayout {
     let by_id = |id: i32, fallback: &str| {
         style
@@ -495,13 +525,13 @@ fn table_preview(v: &TableStyleView<'_>, style: &TableStyle) -> PreviewLayout {
     let mut rows = vec![preview(title), preview(header)];
     let mut heights = vec![height(title), height(header)];
     let mut texts = vec![
-        vec![t!("Title").into_owned(), String::new(), String::new()],
-        vec![t!("Header").into_owned(); 3],
+        vec![sample_title(), String::new(), String::new()],
+        (0..3).map(sample_header).collect(),
     ];
-    for _ in 0..3 {
+    for row in 0..3 {
         rows.push(preview(data));
         heights.push(height(data));
-        texts.push(vec![t!("Data").into_owned(); 3]);
+        texts.push((0..3).map(|column| sample_data(row, column)).collect());
     }
     let column = (heights[2] * 4.0).max(1.0);
     PreviewLayout::Table {
@@ -831,13 +861,19 @@ fn fill_card<'a>(v: &TableStyleView<'a>, cell: &NamedTableCellStyle) -> Element<
 
 /// The data format with its sample and Change…, and the cell margins.
 fn format_card<'a>(v: &TableStyleView<'a>) -> Element<'a, Message> {
+    // A margin is a length in the drawing's unit.
     let margin = |field: &'static str, value: &'a str| -> Element<'a, Message> {
-        text_input("1.5", value)
-            .on_input(move |value| Message::TableStyle(TableStyleMsg::CellEdit { field, value }))
-            .style(crate::ui::style::form::field_style)
-            .size(11)
-            .width(80)
-            .into()
+        crate::ui::style::panel_look::number_checked(
+            text_input("1.5", value)
+                .on_input(move |value| {
+                    Message::TableStyle(TableStyleMsg::CellEdit { field, value })
+                })
+                .size(11)
+                .width(80),
+            value,
+            crate::entities::entry::LENGTH,
+            crate::ui::style::form::field_style,
+        )
     };
     crate::ui::window::pdf_dialogs::card(
         t!("Format").into_owned(),
@@ -874,12 +910,23 @@ fn text_card<'a>(v: &TableStyleView<'a>, cell: &NamedTableCellStyle) -> Element<
         .iter()
         .map(|(name, handle)| choice(format!("{:X}", handle.value()), Cow::Owned(name.clone())))
         .collect();
-    let input = |field: &'static str, value: &'a str, placeholder: &'static str| {
-        text_input(placeholder, value)
-            .on_input(move |value| Message::TableStyle(TableStyleMsg::CellEdit { field, value }))
-            .style(crate::ui::style::form::field_style)
-            .size(11)
-            .width(Length::Fill)
+    // The text height is a length; the angle is in degrees.
+    let input = |field: &'static str,
+                 value: &'a str,
+                 placeholder: &'static str,
+                 kind: crate::entities::entry::EntryKind|
+     -> Element<'a, Message> {
+        crate::ui::style::panel_look::number_checked(
+            text_input(placeholder, value)
+                .on_input(move |value| {
+                    Message::TableStyle(TableStyleMsg::CellEdit { field, value })
+                })
+                .size(11)
+                .width(Length::Fill),
+            value,
+            kind,
+            crate::ui::style::form::field_style,
+        )
     };
     crate::ui::window::pdf_dialogs::card(
         t!("Text").into_owned(),
@@ -911,8 +958,24 @@ fn text_card<'a>(v: &TableStyleView<'a>, cell: &NamedTableCellStyle) -> Element<
             .spacing(8)
             .width(Length::Fill),
             column![
-                grid_row(t!("Height"), input("height", v.cell_height, "4.5")),
-                grid_row(t!("Angle"), input("angle", v.cell_angle, "0")),
+                grid_row(
+                    t!("Height"),
+                    input(
+                        "height",
+                        v.cell_height,
+                        "4.5",
+                        crate::entities::entry::LENGTH
+                    )
+                ),
+                grid_row(
+                    t!("Angle"),
+                    input(
+                        "angle",
+                        v.cell_angle,
+                        "0",
+                        crate::entities::entry::EntryKind::Angle
+                    )
+                ),
             ]
             .spacing(8)
             .width(Length::Fill),
@@ -1694,8 +1757,8 @@ fn manage_card<'a>(manage: &ManageCells, style: &TableStyle, in_use: bool) -> El
     crate::ui::style::mleaderstyle::panel(body.into(), 780.0)
 }
 
-/// The Manage Cell Styles preview: the title and header rows, then two
-/// rows of the selected cell style named after it.
+/// The Manage Cell Styles preview: the sample's title and header rows, then
+/// two rows of the selected cell style, its name in the first column.
 fn rows_preview(
     style: &TableStyle,
     selected: Option<&NamedTableCellStyle>,
@@ -1727,10 +1790,10 @@ fn rows_preview(
             preview(selected),
         ],
         texts: vec![
-            vec![t!("Title").into_owned(), String::new(), String::new()],
-            vec![t!("Header").into_owned(); 3],
-            vec![label.to_string(); 3],
-            vec![label.to_string(); 3],
+            vec![sample_title(), String::new(), String::new()],
+            (0..3).map(sample_header).collect(),
+            vec![label.to_string(), sample_data(0, 1), sample_data(0, 2)],
+            vec![label.to_string(), sample_data(1, 1), sample_data(1, 2)],
         ],
         merged: vec![(0, 0, 0, 2)],
         flow_up: false,

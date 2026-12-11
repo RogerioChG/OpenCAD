@@ -1,3 +1,190 @@
+/// The coordinates table whose three columns also write the element each
+/// one reads: `read`, `index` and `write` name the same list field.
+fn editable_coordinates_panel(control_id: &str, grant: &str) -> PanelDef {
+    let mut panel = coordinates_panel(control_id, grant);
+    if let Some(DialogControl::HostPagedTable { columns, .. }) = panel.controls.first_mut() {
+        for column in columns.iter_mut().skip(1) {
+            column.write = Some("/civil/position".to_owned());
+        }
+    }
+    panel
+}
+
+/// The `/civil/position` the drawing stores for the point a table's first
+/// row names.
+fn stored_position(app: &OpenCADStudio, panel: &str, table: &str) -> serde_json::Value {
+    let handle = app
+        .host_table_state(panel, table)
+        .and_then(|state| state.rows.first().map(|row| row.key.to_owned()))
+        .and_then(|key| crate::plugin::reads::parse_handle(&key))
+        .expect("the served row carries a handle");
+    crate::app::civil_values(
+        &app.tabs[0].scene.session.document,
+        handle,
+        "cogo_point",
+        &["/civil/position".to_owned()],
+    )
+    .into_iter()
+    .next()
+    .expect("the point has a position")
+}
+
+/// A commit of a column that reads one element of the position at an index
+/// and writes the field sets that element: the stored list keeps its other
+/// elements, the commit is one undo step, and the served row shows what is
+/// stored afterwards. An empty cell empties the element it names.
+#[test]
+fn an_edit_of_an_element_column_sets_the_element_of_the_stored_list() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(10.5, 20.25, 4.0),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+    }
+    // The host writes a cell under its owner's right to write the kind.
+    let _capable = crate::plugin::writes::install_test_declarations(
+        "acme.points",
+        r#"{"capabilities":["entity.write.cogo_point@1"]}"#,
+    );
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(
+        register(&mut app, "acme.points", editable_coordinates_panel("points", &grant)),
+        "the editable coordinates table registers"
+    );
+    let undo_before = app.tabs[0].history.undo_stack.len();
+    // The easting: the first element.
+    commit_cell(&mut app, "survey", "points", 0, 1, "11.5");
+    assert_eq!(
+        stored_position(&app, "survey", "points"),
+        serde_json::json!([11.5, 20.25, 4.0]),
+        "the easting changed; the northing and the elevation stay"
+    );
+    assert_eq!(
+        app.tabs[0].history.undo_stack.len(),
+        undo_before + 1,
+        "the commit is one undo step"
+    );
+    // The northing: the second element.
+    commit_cell(&mut app, "survey", "points", 0, 2, "-21");
+    assert_eq!(
+        stored_position(&app, "survey", "points"),
+        serde_json::json!([11.5, -21.0, 4.0])
+    );
+    // The elevation: the third, emptied by an empty cell.
+    commit_cell(&mut app, "survey", "points", 0, 3, "");
+    assert_eq!(
+        stored_position(&app, "survey", "points"),
+        serde_json::json!([11.5, -21.0, null]),
+        "an empty cell empties the elevation"
+    );
+    let rows = &app.plugin_panels["survey"].host_tables["points"].rows;
+    assert_eq!(rows[0].cells[1], "11.5", "the table shows what is stored");
+    assert_eq!(rows[0].cells[2], "-21.0");
+    assert_eq!(rows[0].cells[3], "", "the emptied elevation shows as an empty cell");
+}
+
+/// A commit of an element column that is no number writes nothing: the
+/// stored list stays, no undo step opens, and the reason shows in the panel.
+#[test]
+fn an_edit_of_an_element_column_that_is_no_number_writes_nothing() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(10.5, 20.25, 4.0),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+    }
+    // The host writes a cell under its owner's right to write the kind.
+    let _capable = crate::plugin::writes::install_test_declarations(
+        "acme.points",
+        r#"{"capabilities":["entity.write.cogo_point@1"]}"#,
+    );
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(
+        register(&mut app, "acme.points", editable_coordinates_panel("points", &grant)),
+        "the editable coordinates table registers"
+    );
+    let undo_before = app.tabs[0].history.undo_stack.len();
+    let stored = stored_position(&app, "survey", "points");
+    commit_cell(&mut app, "survey", "points", 0, 2, "north");
+    assert_eq!(stored_position(&app, "survey", "points"), stored, "nothing is written");
+    assert_eq!(
+        app.tabs[0].history.undo_stack.len(),
+        undo_before,
+        "the refused commit opens no undo step"
+    );
+}
+
+/// A column that declares a write rule for a list field registers only as an
+/// element column: it reads the same field, and its index names one of the
+/// field's elements. Anything else refuses the registration with the column
+/// named.
+#[test]
+fn a_write_rule_on_a_list_field_needs_the_same_read_path_and_an_element() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    let column = |read: Option<&str>, index: Option<u32>| HostTableColumn {
+        id: "east".to_owned(),
+        label: "East".to_owned(),
+        path: String::new(),
+        format: "number".to_owned(),
+        write: Some("/civil/position".to_owned()),
+        read: read.map(str::to_owned),
+        index,
+        ..Default::default()
+    };
+    let panel = |columns: Vec<HostTableColumn>| PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
+        id: "points".to_owned(),
+        label: None,
+        op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+        args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+        columns,
+        key_column: "ref".to_owned(),
+        tree: false,
+        grant_id: Some(grant.clone()),
+        child: None,
+    });
+    let key = HostTableColumn {
+        id: "ref".to_owned(),
+        label: "Handle".to_owned(),
+        path: "ref".to_owned(),
+        format: "text".to_owned(),
+        ..Default::default()
+    };
+    assert!(
+        register(&mut app, "acme.points", panel(vec![key.clone(), column(Some("/civil/position"), Some(0))])),
+        "the element column registers"
+    );
+    assert!(
+        !register(&mut app, "acme.points", panel(vec![key.clone(), column(Some("/civil/position"), None)])),
+        "without its index the column names no element"
+    );
+    assert!(
+        !register(&mut app, "acme.points", panel(vec![key.clone(), column(Some("/civil/position"), Some(3))])),
+        "an index past the list's elements is refused"
+    );
+    assert!(
+        !register(&mut app, "acme.points", panel(vec![key, column(Some("/civil/description"), Some(0))])),
+        "a cell writing one field while reading another is refused"
+    );
+}
+
 // Tests for the host-paged tables (API v51, stage S08): the binding the
 // host validates at registration, the pages the host serves itself through
 // the real op dispatch, the direct cell commit written as one
@@ -22,14 +209,14 @@ fn points_panel(control_id: &str, with_description: bool, grant: &str) -> PanelD
             label: "Handle".to_owned(),
             path: "ref".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         },
         HostTableColumn {
             id: "kind".to_owned(),
             label: "Kind".to_owned(),
             path: "kind".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         },
     ];
     if with_description {
@@ -39,6 +226,7 @@ fn points_panel(control_id: &str, with_description: bool, grant: &str) -> PanelD
             path: String::new(),
             format: "text".to_owned(),
             write: Some("/civil/description".to_owned()),
+            ..Default::default()
         });
     }
     PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
@@ -245,6 +433,7 @@ fn a_binding_is_checked_at_registration_with_a_reason_per_table() {
         path: path.to_owned(),
         format: "text".to_owned(),
         write: write.map(str::to_owned),
+        ..Default::default()
     };
     let table = |op: &str, args: &str, columns: Vec<HostTableColumn>| {
         let key = columns
@@ -359,6 +548,424 @@ fn a_binding_is_checked_at_registration_with_a_reason_per_table() {
     .contains("does not list it as a /civil field"));
 }
 
+/// The columns of the coordinates table: the row's handle as its key and
+/// the three elements of the `/civil/position` field as read columns, one
+/// element per column.
+fn coordinates_panel(control_id: &str, grant: &str) -> PanelDef {
+    let read = |id: &str, label: &str, index: u32| HostTableColumn {
+        id: id.to_owned(),
+        label: label.to_owned(),
+        path: String::new(),
+        format: "number".to_owned(),
+        read: Some("/civil/position".to_owned()),
+        index: Some(index),
+        ..Default::default()
+    };
+    PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
+        id: control_id.to_owned(),
+        label: Some("Points".to_owned()),
+        op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+        args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+        columns: vec![
+            HostTableColumn {
+                id: "ref".to_owned(),
+                label: "Handle".to_owned(),
+                path: "ref".to_owned(),
+                format: "text".to_owned(),
+                ..Default::default()
+            },
+            read("easting", "Easting (X)", 0),
+            read("northing", "Northing (Y)", 1),
+            read("elevation", "Elevation (Z)", 2),
+        ],
+        key_column: "ref".to_owned(),
+        tree: false,
+        grant_id: Some(grant.to_owned()),
+        child: None,
+    })
+}
+
+/// The appended read columns (API v52) at the registration: a read path
+/// the row kind's catalog does not list refuses the registration, and the
+/// reason names both the kind and the path.
+#[test]
+fn a_read_column_whose_path_the_kind_does_not_list_refuses_the_registration() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    // The reads are budget reads: the owner acquires its grant first, so
+    // the refusal below is the catalog's, not the grant check's.
+    let _grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    let panel =
+        PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
+            id: "points".to_owned(),
+            label: None,
+            op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+            args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+            key_column: "ref".to_owned(),
+            columns: vec![
+                HostTableColumn {
+                    id: "ref".to_owned(),
+                    label: "Handle".to_owned(),
+                    path: "ref".to_owned(),
+                    format: "text".to_owned(),
+                    ..Default::default()
+                },
+                HostTableColumn {
+                    id: "vertex".to_owned(),
+                    label: "Vertex".to_owned(),
+                    path: String::new(),
+                    format: "number".to_owned(),
+                    // A field the tin surface lists and the point does not.
+                    read: Some("/civil/vertices".to_owned()),
+                    index: Some(0),
+                    ..Default::default()
+                },
+            ],
+            tree: false,
+            grant_id: Some("OCSGR1-textual".to_owned()),
+            child: None,
+        });
+    let reason =
+        crate::app::plugin_host::host_tables::validate_host_table_bindings(&panel.controls)
+            .err()
+            .expect("the read column the kind does not list is refused");
+    assert!(reason.contains("cogo_point"), "{reason}");
+    assert!(reason.contains("/civil/vertices"), "{reason}");
+    assert!(
+        !register(&mut app, "acme.points", panel),
+        "the registration refuses the unlisted read path"
+    );
+}
+
+/// A page-source table's columns take no read path at all: the source
+/// names no kind, so nothing can check the path against a catalog — the
+/// registration refuses the column with a reason naming the table and the
+/// path, and a page-source table without read columns behaves as before.
+#[test]
+fn a_page_source_table_refuses_a_column_with_a_read_path() {
+    let panel = PanelDef::new("p", "P").with_control(DialogControl::HostPagedTable {
+        id: "grid".to_owned(),
+        label: None,
+        op: ocs_plugin_api::ops::OP_PAGE.to_owned(),
+        args_json: r#"{"handle":"2A","collection":"/civil/point_numbers"}"#.to_owned(),
+        key_column: "ref".to_owned(),
+        columns: vec![
+            HostTableColumn {
+                id: "ref".to_owned(),
+                label: "Handle".to_owned(),
+                path: "ref".to_owned(),
+                format: "text".to_owned(),
+                ..Default::default()
+            },
+            HostTableColumn {
+                id: "first".to_owned(),
+                label: "First".to_owned(),
+                path: String::new(),
+                format: "number".to_owned(),
+                read: Some("/civil/position".to_owned()),
+                index: Some(0),
+                ..Default::default()
+            },
+        ],
+        tree: false,
+        grant_id: Some("OCSGR1-textual".to_owned()),
+        child: None,
+    });
+    let reason =
+        crate::app::plugin_host::host_tables::validate_host_table_bindings(&panel.controls)
+            .err()
+            .expect("the page source's read column is refused");
+    assert!(reason.contains("grid"), "{reason}");
+    assert!(reason.contains("/civil/position"), "{reason}");
+    // A page source whose columns carry no read path still checks clean.
+    let plain = PanelDef::new("p", "P").with_control(DialogControl::HostPagedTable {
+        id: "grid".to_owned(),
+        label: None,
+        op: ocs_plugin_api::ops::OP_PAGE.to_owned(),
+        args_json: r#"{"handle":"2A","collection":"/civil/point_numbers"}"#.to_owned(),
+        key_column: "ref".to_owned(),
+        columns: vec![HostTableColumn {
+            id: "ref".to_owned(),
+            label: "Handle".to_owned(),
+            path: "ref".to_owned(),
+            format: "text".to_owned(),
+            ..Default::default()
+        }],
+        tree: false,
+        grant_id: Some("OCSGR1-textual".to_owned()),
+        child: None,
+    });
+    assert!(
+        crate::app::plugin_host::host_tables::validate_host_table_bindings(&plain.controls).is_ok(),
+        "a page source without read columns behaves as before"
+    );
+}
+
+/// The appended read columns (API v52) served: the `/civil/position`
+/// field's elements — easting at 0, northing at 1, elevation at 2 — are
+/// one get per page away and show in the columns' `number` format.
+#[test]
+fn a_read_column_serves_the_stored_elements_of_its_list_path() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(10.5, 20.25, 4.0),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(2),
+            document::types::Vector3::new(30.0, 40.5, 6.0),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+    }
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(
+        register(&mut app, "acme.points", coordinates_panel("points", &grant)),
+        "the coordinates table registers"
+    );
+    let rows = &app.plugin_panels["survey"].host_tables["points"].rows;
+    assert_eq!(rows.len(), 2, "both points are served");
+    assert_eq!(rows[0].cells[1], "10.5", "the easting rides index 0");
+    assert_eq!(rows[0].cells[2], "20.25", "the northing rides index 1");
+    assert_eq!(rows[0].cells[3], "4.0", "the elevation rides index 2");
+    assert_eq!(rows[1].cells[1], "30.0");
+    assert_eq!(rows[1].cells[2], "40.5");
+    assert_eq!(rows[1].cells[3], "6.0");
+}
+
+/// A `null` element of a read path shows as an empty cell and never a
+/// panic: a point stored without an elevation reports none of it, and its
+/// elevation column stays empty while the easting and northing still show.
+#[test]
+fn a_null_element_of_a_read_path_shows_as_an_empty_cell() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(7.5, 8.25, document::classes::civil::NO_ELEVATION),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+    }
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(
+        register(&mut app, "acme.points", coordinates_panel("points", &grant)),
+        "the coordinates table registers"
+    );
+    let rows = &app.plugin_panels["survey"].host_tables["points"].rows;
+    assert_eq!(rows.len(), 1, "the point is served");
+    assert_eq!(rows[0].cells[1], "7.5", "the easting shows");
+    assert_eq!(rows[0].cells[2], "8.25", "the northing shows");
+    assert_eq!(
+        rows[0].cells[3], "",
+        "the elevation stored as none shows as an empty cell"
+    );
+    // An index past the list's length shows empty the same way.
+    let wide =
+        PanelDef::new("pastpanel", "Past the end").with_control(DialogControl::HostPagedTable {
+            id: "past".to_owned(),
+            label: None,
+            op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+            args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+            key_column: "first".to_owned(),
+            columns: vec![HostTableColumn {
+                id: "first".to_owned(),
+                label: "First".to_owned(),
+                path: String::new(),
+                format: "number".to_owned(),
+                read: Some("/civil/position".to_owned()),
+                index: Some(99),
+                ..Default::default()
+            }],
+            tree: false,
+            grant_id: Some(grant),
+            child: None,
+        });
+    assert!(
+        register(&mut app, "acme.points", wide),
+        "the wide index registers"
+    );
+    let rows = &app.plugin_panels["pastpanel"].host_tables["past"].rows;
+    assert_eq!(
+        rows[0].cells[0], "",
+        "the element past the list shows empty"
+    );
+}
+
+/// A committed edit of a read column writes nothing and delivers nothing:
+/// no undo step, no write op, no `table_edit` action reaches the owner —
+/// the refusal shows in the panel instead.
+#[test]
+fn an_edit_of_a_read_column_writes_nothing_and_delivers_nothing() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(12.5, 13.75, 4.0),
+            None,
+            None,
+            None,
+        )
+        .expect("the test point is created");
+    }
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(
+        register(&mut app, "acme.points", coordinates_panel("points", &grant)),
+        "the coordinates table registers"
+    );
+    let _ = take_test_dispatch_log();
+    let undo_before = app.tabs[0].history.undo_stack.len();
+    commit_cell(&mut app, "survey", "points", 0, 1, "99.0");
+    assert_eq!(
+        app.tabs[0].history.undo_stack.len(),
+        undo_before,
+        "the read column's edit opens no undo step"
+    );
+    // The stored value is untouched, and the owner sees nothing at all.
+    let position = crate::app::civil_values(
+        &app.tabs[0].scene.session.document,
+        app.host_table_state("survey", "points")
+            .and_then(|state| state.rows.first().map(|row| row.key.to_owned()))
+            .and_then(|key| crate::plugin::reads::parse_handle(&key))
+            .expect("the served row carries a handle"),
+        "cogo_point",
+        &["/civil/position".to_owned()],
+    )
+    .into_iter()
+    .next();
+    assert_eq!(
+        position.and_then(|value| value.as_array().map(|array| array[0].clone())),
+        Some(serde_json::json!(12.5)),
+        "the read column's edit writes nothing"
+    );
+    let log = take_test_dispatch_log();
+    assert!(
+        log.iter().all(|entry| !entry.contains("PanelAction")),
+        "the read column's edit delivers nothing: {log:?}"
+    );
+    assert!(
+        log.iter().all(|entry| !entry.contains("table_edit")),
+        "the read column's edit reaches the owner as no action: {log:?}"
+    );
+    let errors = &app.plugin_panels["survey"].cell_errors;
+    assert!(
+        errors.iter().any(|error| error.code == "CommitRefused"),
+        "the refusal shows in the panel: {errors:?}"
+    );
+}
+
+/// The appended read columns (API v52) on the wire: a legacy column
+/// payload — the bytes an older binding serialized, ending right after
+/// them — decodes with the read path and the element index both absent.
+#[test]
+fn an_older_column_payload_decodes_with_both_fields_absent() {
+    let legacy = {
+        let mut bytes = bincode::serialize(&"north".to_string()).expect("id encodes");
+        bytes.extend_from_slice(&bincode::serialize(&"Northing".to_string()).expect("label"));
+        bytes.extend_from_slice(&bincode::serialize(&"ref".to_string()).expect("path"));
+        bytes.extend_from_slice(&bincode::serialize(&"number".to_string()).expect("format"));
+        bytes.extend_from_slice(
+            &bincode::serialize(&Some("/civil/number".to_string())).expect("write"),
+        );
+        bytes
+    };
+    let older: HostTableColumn = bincode::deserialize(&legacy).expect("the older payload decodes");
+    assert_eq!(older.id, "north");
+    assert_eq!(older.write.as_deref(), Some("/civil/number"));
+    assert_eq!(older.read, None, "the older payload carries no read path");
+    assert_eq!(
+        older.index, None,
+        "the older payload carries no element index"
+    );
+}
+
+/// A table whose read columns need more paths than the one `entity.get@1`
+/// item a page reads through takes, refuses at the registration with that
+/// reason — never while a page is served.
+#[test]
+fn a_table_with_more_read_columns_than_the_get_paths_refuses_the_registration() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    let _grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    let columns: Vec<HostTableColumn> = (0..=ocs_plugin_api::ops::MAX_GET_PATHS as u32)
+        .map(|index| HostTableColumn {
+            id: format!("c{index}"),
+            label: format!("C{index}"),
+            path: String::new(),
+            format: "number".to_owned(),
+            read: Some("/civil/position".to_owned()),
+            index: Some(index),
+            ..Default::default()
+        })
+        .collect();
+    let wide =
+        PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
+            id: "points".to_owned(),
+            label: None,
+            op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+            args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+            key_column: "c0".to_owned(),
+            columns,
+            tree: false,
+            grant_id: Some("OCSGR1-textual".to_owned()),
+            child: None,
+        });
+    let reason = crate::app::plugin_host::host_tables::validate_host_table_bindings(&wide.controls)
+        .err()
+        .expect("the over-wide read table is refused");
+    assert!(reason.contains("65 read columns"), "{reason}");
+    assert!(reason.contains("entity.get@1"), "{reason}");
+    assert!(!register(&mut app, "acme.points", wide));
+    // Exactly 64 read columns fit: the columns exceed the count by one.
+    let columns: Vec<HostTableColumn> = (0..ocs_plugin_api::ops::MAX_GET_PATHS as u32)
+        .map(|index| HostTableColumn {
+            id: format!("c{index}"),
+            label: format!("C{index}"),
+            path: String::new(),
+            format: "number".to_owned(),
+            read: Some("/civil/position".to_owned()),
+            index: Some(index),
+            ..Default::default()
+        })
+        .collect();
+    let fitting =
+        PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
+            id: "points".to_owned(),
+            label: None,
+            op: ocs_plugin_api::ops::OP_LIST.to_owned(),
+            args_json: r#"{"kind":"cogo_point"}"#.to_owned(),
+            key_column: "c0".to_owned(),
+            columns,
+            tree: false,
+            grant_id: Some("OCSGR1-textual".to_owned()),
+            child: None,
+        });
+    assert!(
+        crate::app::plugin_host::host_tables::validate_host_table_bindings(&fitting.controls)
+            .is_ok(),
+        "64 read columns fit the paths one get item takes"
+    );
+}
+
 /// S08, part 1: row counts that change between pages — the op cursor is
 /// bound to the drawing revision, so a page asked after the drawing moved
 /// refuses with the op's `Conflict` and the table keeps the rows it holds.
@@ -387,7 +994,7 @@ fn a_page_after_the_drawing_moved_refuses_instead_of_serving_a_mixed_page() {
             label: "Handle".to_owned(),
             path: "ref".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         }];
         PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
             id: "points".to_owned(),
@@ -641,7 +1248,7 @@ fn a_direct_edit_and_the_update_op_produce_the_same_result_and_refuse_alike() {
                 label: "Handle".to_owned(),
                 path: "ref".to_owned(),
                 format: "text".to_owned(),
-                write: None,
+                ..Default::default()
             },
             HostTableColumn {
                 id: "number".to_owned(),
@@ -649,6 +1256,7 @@ fn a_direct_edit_and_the_update_op_produce_the_same_result_and_refuse_alike() {
                 path: String::new(),
                 format: "number".to_owned(),
                 write: Some("/civil/number".to_owned()),
+                ..Default::default()
             },
         ];
         PanelDef::new("survey", "Survey points").with_control(DialogControl::HostPagedTable {
@@ -854,10 +1462,12 @@ fn cell_errors_and_kpis_ride_the_update_panel_payload() {
     assert_eq!(app.plugin_panels["survey"].cell_errors.len(), 1);
 }
 
-/// S08, part 2: the activation event — the second press on a row's key
-/// cell within the double-click window reaches the owner plugin as an
-/// `activate` action with the row object's reference and its registered
-/// kind; a row whose key names no registered object activates nothing.
+/// S08, part 2: the row actions on a host-paged table. A press on a row's
+/// key cell that does not fire the double-click window reaches the owner
+/// plugin as a `select` action; the second press on the same row within the
+/// window reaches it as an `activate` action, with the row object's
+/// reference and its registered kind; a row whose key names no registered
+/// object reports nothing.
 #[test]
 fn a_double_clicked_row_activates_to_the_owner_with_ref_and_kind() {
     let mut app = OpenCADStudio::new_for_test();
@@ -883,9 +1493,22 @@ fn a_double_clicked_row_activates_to_the_owner_with_ref_and_kind() {
     ));
     let _ = take_test_dispatch_log();
     app.host_table_row_clicked("survey", "points", 0);
+    let log = take_test_dispatch_log();
+    assert_eq!(
+        log.iter()
+            .filter(|entry| entry.contains("PanelAction"))
+            .count(),
+        1,
+        "the first press reports the row once: {log:?}"
+    );
     assert!(
-        take_test_dispatch_log().is_empty(),
-        "the first press activates nothing"
+        log.iter()
+            .any(|entry| entry.contains("PanelAction(survey.points, select)")),
+        "the single press selects the row: {log:?}"
+    );
+    assert!(
+        log.iter().all(|entry| !entry.contains("activate")),
+        "the first press activates nothing: {log:?}"
     );
     app.host_table_row_clicked("survey", "points", 0);
     let log = take_test_dispatch_log();
@@ -893,6 +1516,13 @@ fn a_double_clicked_row_activates_to_the_owner_with_ref_and_kind() {
         log.iter()
             .any(|entry| entry.contains("PanelAction(survey.points, activate)")),
         "the double press activates the row: {log:?}"
+    );
+    assert_eq!(
+        log.iter()
+            .filter(|entry| entry.contains("PanelAction"))
+            .count(),
+        1,
+        "the activating press reports only its activation: {log:?}"
     );
     // The action carries the row object's reference and kind; the row's
     // key is the handle text of the point.
@@ -912,6 +1542,99 @@ fn a_double_clicked_row_activates_to_the_owner_with_ref_and_kind() {
             .count(),
         1,
         "each activation is one action"
+    );
+}
+
+/// S08, part 2: the row report across gestures — one click reports the row
+/// as `select`, and a later double-click on the same row reports `select`
+/// on its first press and reaches the owner as `activate` on its second,
+/// so the plugin has received [`select`, `select`, `activate`] in that
+/// order across the two gestures.
+#[test]
+fn a_clicked_row_selects_then_a_double_click_activates_in_order() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    let _point = {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(1.0, 0.0, 0.0),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // The reads are budget reads: the owner acquires its grant first.
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(register(
+        &mut app,
+        "acme.points",
+        points_panel("points", false, &grant)
+    ));
+    let _ = take_test_dispatch_log();
+    app.host_table_row_clicked("survey", "points", 0);
+    let after_the_click = take_test_dispatch_log();
+    assert_eq!(
+        after_the_click,
+        vec!["PanelAction(survey.points, select)".to_owned()],
+        "a single click reports the row: {after_the_click:?}"
+    );
+    // The click and the double-click are separate gestures: the first
+    // click's double-click window has expired before the double-click
+    // starts. The test clears the window the way the expiry leaves it.
+    app.plugins.last_list_click = None;
+    app.host_table_row_clicked("survey", "points", 0);
+    app.host_table_row_clicked("survey", "points", 0);
+    let after_the_double_click = take_test_dispatch_log();
+    assert_eq!(
+        [after_the_click, after_the_double_click].concat(),
+        vec![
+            "PanelAction(survey.points, select)".to_owned(),
+            "PanelAction(survey.points, select)".to_owned(),
+            "PanelAction(survey.points, activate)".to_owned(),
+        ],
+        "the double-click reports the row, then activates it, in order"
+    );
+}
+
+/// S08, part 2: a row whose key is no handle reports nothing — a click and
+/// a double click on it both leave the owner plugin without an action.
+#[test]
+fn a_row_whose_key_is_no_handle_selects_and_activates_nothing() {
+    let mut app = OpenCADStudio::new_for_test();
+    app.tabs[0].is_start = false;
+    let _point = {
+        let doc = &mut app.tabs[0].scene.session.document;
+        document::classes::civil::add_cogo_point(
+            doc,
+            Some(1),
+            document::types::Vector3::new(1.0, 0.0, 0.0),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // The reads are budget reads: the owner acquires its grant first.
+    let grant = acquire_grant(&mut app, "acme.points", 1_000_000, 1_048_576, 3_600_000);
+    assert!(register(
+        &mut app,
+        "acme.points",
+        points_panel("points", false, &grant)
+    ));
+    // The served key names a real point; the test serves the row as a
+    // non-object row instead, with its multi-byte text whole.
+    app.host_table_state_mut("survey", "points").unwrap().rows[0].key =
+        "Summe — 12,5 m ä".to_owned();
+    let _ = take_test_dispatch_log();
+    app.host_table_row_clicked("survey", "points", 0);
+    app.host_table_row_clicked("survey", "points", 0);
+    let log = take_test_dispatch_log();
+    assert!(
+        log.iter().all(|entry| !entry.contains("PanelAction")),
+        "a row whose key is no handle reports nothing: {log:?}"
     );
 }
 
@@ -947,21 +1670,21 @@ fn tree_rows_serve_the_expanded_row_s_children_from_the_child_source() {
             label: "Handle".to_owned(),
             path: "ref".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         },
         HostTableColumn {
             id: "kind".to_owned(),
             label: "Kind".to_owned(),
             path: "kind".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         },
         HostTableColumn {
             id: "member".to_owned(),
             label: "Member".to_owned(),
             path: String::new(),
             format: "number".to_owned(),
-            write: None,
+            ..Default::default()
         },
     ];
     let panel = PanelDef::new("groups", "Groups").with_control(DialogControl::HostPagedTable {
@@ -1045,7 +1768,7 @@ fn tree_rows_serve_the_expanded_row_s_children_from_the_child_source() {
                 label: "Member".to_owned(),
                 path: String::new(),
                 format: "number".to_owned(),
-                write: None,
+                ..Default::default()
             }],
             tree: true,
             // The same owner, so the same grant still serves: the acquire
@@ -1087,7 +1810,7 @@ fn grant_test_panel(grant_id: Option<String>) -> PanelDef {
             label: "Handle".to_owned(),
             path: "ref".to_owned(),
             format: "text".to_owned(),
-            write: None,
+            ..Default::default()
         }],
         tree: false,
         grant_id,
@@ -1258,24 +1981,22 @@ fn an_exhausted_budget_refuses_the_pages_and_shows_a_bounded_refusal_in_the_stat
 }
 
 /// `panel` with its controls moved onto the second page of a tab strip
-/// (API v54), behind a first page with a plain field.
+/// (API v57), behind a first page with a plain field.
 fn in_a_tab_page(panel: PanelDef) -> PanelDef {
-    use ocs_plugin_api::dialog::DialogTab;
     let mut nested = PanelDef::new(panel.id.clone(), panel.title.clone());
-    nested.controls = vec![DialogControl::tabs(
-        "pages",
-        vec![
-            DialogTab::new(
-                "General",
-                vec![DialogControl::Text {
-                    id: "note".to_owned(),
-                    label: "Note".to_owned(),
-                    default: String::new(),
-                }],
-            ),
-            DialogTab::new("Data", panel.controls),
+    nested.controls = vec![DialogControl::Tabs {
+        id: "pages".to_owned(),
+        labels: vec!["General".to_owned(), "Data".to_owned()],
+        pages: vec![
+            DialogControl::column(vec![DialogControl::Text {
+                id: "note".to_owned(),
+                label: "Note".to_owned(),
+                default: String::new(),
+            }]),
+            DialogControl::column(panel.controls),
         ],
-    )];
+        default_index: 0,
+    }];
     nested
 }
 

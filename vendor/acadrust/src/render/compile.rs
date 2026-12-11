@@ -68,6 +68,7 @@ pub(crate) fn compile(doc: &CadDocument, options: &CompileOptions) -> Scene {
         curve_samples: options.curve_samples,
         active_transform: Transform::identity(),
         budget: options.max_vertices.map(VertexBudget::new),
+        max_hatch_pattern_lines: options.max_hatch_pattern_lines,
         model_bounds: Vec::new(),
         measuring: false,
         decorated_sources: Vec::new(),
@@ -276,6 +277,8 @@ struct Compiler<'a> {
     active_transform: Transform,
     /// From [`CompileOptions::max_vertices`](super::CompileOptions::max_vertices).
     budget: Option<VertexBudget>,
+    /// From [`CompileOptions::max_hatch_pattern_lines`](super::CompileOptions::max_hatch_pattern_lines).
+    max_hatch_pattern_lines: Option<usize>,
     /// Model-space extents measured from what each top-level model entity
     /// draws, once per visual style a sheet's viewports use (a style decides
     /// what an entity draws: a face can be one edge in wireframe and a whole
@@ -1197,10 +1200,28 @@ impl Compiler<'_> {
                     }
                     return;
                 }
-                let Some(lines) = crate::entities::modification::explode::explode_hatch_bounded(
-                    hatch,
-                    crate::entities::modification::explode::MAX_HATCH_PATTERN_LINES,
-                ) else {
+                let limit = crate::entities::modification::explode::MAX_HATCH_PATTERN_LINES;
+                let cap = self.max_hatch_pattern_lines.map_or(limit, |cap| cap.min(limit));
+                let Some(lines) =
+                    crate::entities::modification::explode::explode_hatch_bounded(hatch, cap)
+                else {
+                    if cap < limit {
+                        // Over the caller's density cap (#1081): a light fill
+                        // of the area stands in for the pattern.
+                        let (triangles, _) =
+                            super::hatch_fill::solid_hatch(hatch, &|_| [0, 0, 0]);
+                        if triangles.len() >= 3 {
+                            self.emit_fill(&world(transform, triangles), entity, frame, source.clone(), false);
+                            if let Some(fill) = self.scene.fills.last_mut() {
+                                fill.style = self.styles.edit(&fill.style, |style| style.opacity *= 0.35);
+                            }
+                            self.scene.fallbacks.push(FallbackEntry {
+                                kind: kind_of(entity).to_string(),
+                                source,
+                            });
+                            return;
+                        }
+                    }
                     // Too dense to generate (see `MAX_HATCH_PATTERN_LINES`):
                     // draw the boundary and say the pattern is approximated.
                     self.emit_hatch_boundary(hatch, entity, frame, transform, &source);
@@ -1245,32 +1266,36 @@ impl Compiler<'_> {
                     }
                 }
             }
-            EntityType::Text(text) => self.draw_label(
-                &super::text_draw::GlyphLabel {
-                    text: &text.value,
-                    shape_number: None,
-                    insertion: text.insertion_point,
-                    alignment: text.alignment_point.unwrap_or(text.insertion_point),
-                    use_alignment: text.horizontal_alignment
-                        != crate::entities::TextHorizontalAlignment::Left
-                        || text.vertical_alignment
-                            != crate::entities::TextVerticalAlignment::Baseline,
-                    height: text.height,
-                    rotation: text.rotation,
-                    width_factor: text.width_factor,
-                    oblique: text.oblique_angle,
-                    horizontal: text.horizontal_alignment as u8,
-                    vertical: text.vertical_alignment as u8,
-                    normal: text.normal,
-                    backward: text.generation_flags & 2 != 0,
-                    upside_down: text.generation_flags & 4 != 0,
-                },
-                &text.style,
-                entity,
-                frame,
-                transform,
-                source,
-            ),
+            EntityType::Text(text) => {
+                let decoded = crate::entities::mtext_format::decode_single_line(&text.value);
+                self.draw_label(
+                    &super::text_draw::GlyphLabel {
+                        text: &decoded.text,
+                        shape_number: None,
+                        insertion: text.insertion_point,
+                        alignment: text.alignment_point.unwrap_or(text.insertion_point),
+                        use_alignment: text.horizontal_alignment
+                            != crate::entities::TextHorizontalAlignment::Left
+                            || text.vertical_alignment
+                                != crate::entities::TextVerticalAlignment::Baseline,
+                        height: text.height,
+                        rotation: text.rotation,
+                        width_factor: text.width_factor,
+                        oblique: text.oblique_angle,
+                        horizontal: text.horizontal_alignment as u8,
+                        vertical: text.vertical_alignment as u8,
+                        normal: text.normal,
+                        backward: text.generation_flags & 2 != 0,
+                        upside_down: text.generation_flags & 4 != 0,
+                        lines: &decoded.lines,
+                    },
+                    &text.style,
+                    entity,
+                    frame,
+                    transform,
+                    source,
+                );
+            }
             EntityType::AttributeDefinition(attribute) => {
                 if frame.in_insert || attribute.flags.invisible {
                     return;
@@ -1296,6 +1321,7 @@ impl Compiler<'_> {
                         normal: attribute.normal,
                         backward: attribute.text_generation_flags & 2 != 0,
                         upside_down: attribute.text_generation_flags & 4 != 0,
+                        lines: &[],
                     },
                     &attribute.text_style,
                     entity,
@@ -1308,14 +1334,17 @@ impl Compiler<'_> {
                 if attribute.flags.invisible {
                     return;
                 }
-                let text = if attribute.is_multiline {
-                    attribute
+                let decoded;
+                let (text, lines) = if attribute.is_multiline {
+                    let text = attribute
                         .embedded_mtext
                         .as_ref()
                         .map(|mtext| mtext.value.as_str())
-                        .unwrap_or(attribute.value.as_str())
+                        .unwrap_or(attribute.value.as_str());
+                    (text, &[][..])
                 } else {
-                    attribute.value.as_str()
+                    decoded = crate::entities::mtext_format::decode_single_line(&attribute.value);
+                    (decoded.text.as_str(), decoded.lines.as_slice())
                 };
                 self.draw_label(
                     &super::text_draw::GlyphLabel {
@@ -1334,6 +1363,7 @@ impl Compiler<'_> {
                         normal: attribute.normal,
                         backward: attribute.text_generation_flags & 2 != 0,
                         upside_down: attribute.text_generation_flags & 4 != 0,
+                        lines,
                     },
                     &attribute.text_style,
                     entity,
@@ -1358,6 +1388,7 @@ impl Compiler<'_> {
                     normal: shape.normal,
                     backward: false,
                     upside_down: false,
+                    lines: &[],
                 },
                 &shape.style_name,
                 entity,
@@ -1820,6 +1851,7 @@ impl Compiler<'_> {
                     normal: Vector3::UNIT_Z,
                     backward: false,
                     upside_down: false,
+                    lines: &[],
                 },
                 "Standard",
                 entity,
@@ -2058,6 +2090,28 @@ impl Compiler<'_> {
             PreparedLabel::TrueType(_) if label.text.is_empty() => {}
             PreparedLabel::TrueType(font) => {
                 self.note_memory_font(&font);
+                if !label.lines.is_empty() {
+                    // The run's glyphs are rasterised later; its lines are
+                    // strokes, measured with the advances the atlas uses.
+                    let advances: Vec<f64> = self
+                        .ttf_font(&font)
+                        .map(|face| {
+                            label
+                                .text
+                                .chars()
+                                .map(|ch| face.metrics(ch, 1.0).advance_width as f64)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for chain in super::text_draw::place_lines(label, &advances) {
+                        self.emit_plain(
+                            &world(anchor_transform, chain),
+                            &[],
+                            std::sync::Arc::clone(&style),
+                            source.clone(),
+                        );
+                    }
+                }
                 let anchor = world(
                     anchor_transform,
                     vec![if label.use_alignment {
@@ -2128,6 +2182,7 @@ impl Compiler<'_> {
                 normal: label.normal,
                 backward: label.backward,
                 upside_down: label.upside_down,
+                lines: label.lines,
             };
         };
         let entity_width = if label.width_factor == 0.0 {
@@ -2155,6 +2210,7 @@ impl Compiler<'_> {
             normal: label.normal,
             backward: label.backward || style.flags.backward,
             upside_down: label.upside_down || style.flags.upside_down,
+            lines: label.lines,
         }
     }
 
@@ -2171,7 +2227,8 @@ impl Compiler<'_> {
             });
             self.ttf_fonts.insert(key.clone(), parsed);
         }
-        self.ttf_fonts.get(&key).and_then(|font| font.as_ref())
+        let font = self.ttf_fonts.get(&key)?;
+        font.as_ref()
     }
 
     /// A TrueType, collection or OpenType file from `font_files`, matched
@@ -2214,7 +2271,8 @@ impl Compiler<'_> {
             let loaded = self.load_font(style_name);
             self.fonts.insert(style_name.to_string(), loaded);
         }
-        self.fonts.get(style_name).and_then(|font| font.as_ref())
+        let font = self.fonts.get(style_name)?;
+        font.as_ref()
     }
 
     fn load_font(&mut self, style_name: &str) -> Option<FaceFont> {
@@ -2362,6 +2420,7 @@ impl Compiler<'_> {
         };
         if let EntityType::MText(mtext) = entity {
             self.layout_mtext_parts(mtext, &mut parts);
+            self.draw_mtext_background(mtext, &parts, entity, frame, transform, &source);
             if parts.is_empty() && mtext_is_blank(mtext) {
                 // Nothing to draw, in AutoCAD either: no box in its place.
                 self.scene.skipped.push(SkippedEntity {
@@ -2423,13 +2482,17 @@ impl Compiler<'_> {
             return false;
         }
         let child = Frame::from_insert(frame, &base.common);
+        // Group 12 places the block (in the dimension's OCS); it is zero for a dimension
+        // drawn in place, not for one inside a block definition (#1074).
+        let offset = Matrix3::arbitrary_axis(base.normal) * base.insertion_point;
+        let placed = Transform::from_matrix(Matrix4::translation(offset.x, offset.y, offset.z)).then(transform);
         let mut child_path = path.to_vec();
         child_path.push(base.common.handle);
         let handles = self.ordered_handles(record);
         self.stack.insert(key.clone());
         for handle in &handles {
             if let Some(entity) = self.doc.get_entity(*handle) {
-                self.draw(entity, &child, transform, &child_path);
+                self.draw(entity, &child, &placed, &child_path);
             }
         }
         self.stack.remove(&key);
@@ -2437,20 +2500,7 @@ impl Compiler<'_> {
     }
 
     fn layout_mtext_parts(&mut self, mtext: &crate::entities::MText, parts: &mut [EntityType]) {
-        let normal = if mtext.normal.length_squared() > 1e-20 {
-            mtext.normal.normalize()
-        } else {
-            Vector3::UNIT_Z
-        };
-        let fallback = Vector3::new(mtext.rotation.cos(), mtext.rotation.sin(), 0.0);
-        let raw_x = mtext.dwg_x_direction.unwrap_or(fallback);
-        let projected = raw_x - normal * raw_x.dot(&normal);
-        let x_axis = if projected.length_squared() > 1e-20 {
-            projected.normalize()
-        } else {
-            (Matrix3::arbitrary_axis(normal) * Vector3::UNIT_X).normalize()
-        };
-        let y_axis = normal.cross(&x_axis).normalize();
+        let (x_axis, y_axis) = mtext_text_axes(mtext);
 
         let mut row_y: Option<f64> = None;
         let mut row_start = Vector3::ZERO;
@@ -2471,6 +2521,72 @@ impl Compiler<'_> {
                 text.alignment_point = Some(text.insertion_point);
             }
             advance += self.text_advance(text);
+        }
+    }
+
+    /// The background mask (flags 1 and 2) under an MTEXT's laid-out lines and
+    /// its text frame (flag 16) around them (#1080): the lines' extents, at
+    /// least the defined width, grown by `background_scale` - 1 times the text
+    /// height in all (half on each side).
+    fn draw_mtext_background(
+        &mut self,
+        mtext: &crate::entities::MText,
+        parts: &[EntityType],
+        entity: &EntityType,
+        frame: &Frame,
+        transform: &Transform,
+        source: &EntityRef,
+    ) {
+        let flags = mtext.background_fill_flags;
+        if flags & (1 | 2 | 16) == 0 {
+            return;
+        }
+        let (x_axis, y_axis) = mtext_text_axes(mtext);
+        let (mut min, mut max) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for part in parts {
+            let EntityType::Text(text) = part else {
+                continue;
+            };
+            let relative = text.insertion_point - mtext.insertion_point;
+            let (x, y) = (relative.dot(&x_axis), relative.dot(&y_axis));
+            let advance = self.text_advance(text);
+            min = [min[0].min(x), min[1].min(y)];
+            max = [max[0].max(x + advance), max[1].max(y + text.height.abs())];
+        }
+        if min[0] > max[0] {
+            return;
+        }
+        if mtext.rectangle_width > 0.0 {
+            max[0] = max[0].max(min[0] + mtext.rectangle_width);
+        }
+        let margin = if flags & (1 | 2) != 0 {
+            (mtext.background_scale - 1.0).max(0.0) * mtext.height.abs() / 2.0
+        } else {
+            0.0
+        };
+        let corner = |x: f64, y: f64| {
+            transform.apply(mtext.insertion_point + x_axis * x + y_axis * y)
+        };
+        let ring = [
+            corner(min[0] - margin, min[1] - margin),
+            corner(max[0] + margin, min[1] - margin),
+            corner(max[0] + margin, max[1] + margin),
+            corner(min[0] - margin, max[1] + margin),
+        ];
+        if flags & (1 | 2) != 0 {
+            let triangles = fan_triangles(&ring);
+            if flags & 2 != 0 {
+                // The drawing's background: the GPU supplies it.
+                self.emit_fill(&triangles, entity, frame, source.clone(), true);
+            } else {
+                let mut filled = entity.clone();
+                filled.common_mut().color = mtext.background_color;
+                self.emit_fill(&triangles, &filled, frame, source.clone(), false);
+            }
+        }
+        if flags & 16 != 0 {
+            let outline = [ring[0], ring[1], ring[2], ring[3], ring[0]];
+            self.emit_dedicated(&outline, entity, frame, source.clone());
         }
     }
 
@@ -2712,6 +2828,7 @@ impl Compiler<'_> {
                 normal: Vector3::UNIT_Z,
                 backward: false,
                 upside_down: false,
+                lines: &[],
             },
             mark.style_name.as_ref(),
             entity,
@@ -3763,6 +3880,7 @@ impl Compiler<'_> {
                             normal: text.normal,
                             backward: false,
                             upside_down: false,
+                            lines: &[],
                         },
                         "Standard",
                         entity,
@@ -4223,6 +4341,7 @@ impl Compiler<'_> {
                     normal: data.normal,
                     backward: false,
                     upside_down: false,
+                    lines: &[],
                 },
                 style_name,
                 entity,
@@ -4262,6 +4381,7 @@ impl Compiler<'_> {
                 normal: data.normal,
                 backward: false,
                 upside_down: false,
+                lines: &[],
             },
             style_name,
             entity,
@@ -4801,7 +4921,7 @@ fn emit_chain(
 /// `patterns` as for [`emit_chain`].
 ///
 /// Without `curve_samples`, a stroke with curves keeps only their ends.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "the curves, their samples and their drawing settings come from different sources")]
 fn emit_curve_chain(
     strokes: &mut Vec<Stroke>,
     curves: &[Curve],
@@ -5995,7 +6115,7 @@ fn clip_polygon_world(
     } else {
         filter.boundary_points.clone()
     };
-    let polygon: Vec<crate::types::Vector2> = local
+    let mut polygon: Vec<crate::types::Vector2> = local
         .into_iter()
         .map(|point| {
             let placed = filter
@@ -6015,7 +6135,6 @@ fn clip_polygon_world(
             })
             .sum();
         if area < 0.0 {
-            let mut polygon = polygon;
             polygon.reverse();
             return Some(polygon);
         }
@@ -6941,6 +7060,24 @@ pub const FALLBACK_KINDS: &[&str] = &[];
 
 /// `true` when the MTEXT holds no visible character once its formatting
 /// codes are removed.
+/// The MTEXT's line direction and up direction in its plane.
+fn mtext_text_axes(mtext: &crate::entities::MText) -> (Vector3, Vector3) {
+    let normal = if mtext.normal.length_squared() > 1e-20 {
+        mtext.normal.normalize()
+    } else {
+        Vector3::UNIT_Z
+    };
+    let fallback = Vector3::new(mtext.rotation.cos(), mtext.rotation.sin(), 0.0);
+    let raw_x = mtext.dwg_x_direction.unwrap_or(fallback);
+    let projected = raw_x - normal * raw_x.dot(&normal);
+    let x_axis = if projected.length_squared() > 1e-20 {
+        projected.normalize()
+    } else {
+        (Matrix3::arbitrary_axis(normal) * Vector3::UNIT_X).normalize()
+    };
+    (x_axis, normal.cross(&x_axis).normalize())
+}
+
 fn mtext_is_blank(mtext: &crate::entities::MText) -> bool {
     crate::entities::mtext_format::parse_mtext(&mtext.value, true)
         .to_plain_text()
@@ -6972,6 +7109,7 @@ pub fn glyph_run_strokes(run: &super::scene::GlyphRun) -> Vec<Stroke> {
         normal: Vector3::UNIT_Z,
         backward: run.backward,
         upside_down: run.upside_down,
+        lines: &[],
     };
     // One style for the whole run, shared by its strokes.
     let style = std::sync::Arc::new(super::scene::Style {

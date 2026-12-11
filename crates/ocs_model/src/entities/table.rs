@@ -19,7 +19,7 @@ use glam::DVec3;
 
 /// Largest cell grid (rows × columns) the property editor may grow a
 /// table to. Row/column counts are iteration counts for
-/// `apply_geom_prop`'s grow loops, but `parse_f64` accepts anything up
+/// `apply_geom_prop`'s grow loops, but the typed number may be anything up
 /// to `MAX_TYPED_MAGNITUDE` (1e15) — an unclamped request kept pushing
 /// rows/columns until the allocator failed.
 pub const MAX_TABLE_CELLS: usize = 1_000_000;
@@ -3502,6 +3502,7 @@ fn varies_value(value: &PropValue) -> PropValue {
     const VARIES: &str = crate::entities::common::VARIES_LABEL;
     match value {
         PropValue::EditText(_) => PropValue::EditText(VARIES.into()),
+        PropValue::EditNumber(_, kind) => PropValue::EditNumber(VARIES.into(), *kind),
         PropValue::PlainText(_) => PropValue::PlainText(VARIES.into()),
         PropValue::ReadOnly(_) => PropValue::ReadOnly(VARIES.into()),
         PropValue::Choice { options, .. } => PropValue::Choice {
@@ -6133,7 +6134,7 @@ mod tests {
             "tbl_cell_text_height",
         ] {
             assert!(
-                panel_value(&table, field).starts_with("EditText"),
+                panel_value(&table, field).starts_with("EditNumber"),
                 "{field}: {}",
                 panel_value(&table, field)
             );

@@ -775,7 +775,7 @@ impl OpenCADStudio {
         field: &str,
         value: &str,
     ) {
-        let Some(v) = crate::entities::common::parse_f64(value) else {
+        let Some(v) = ole2frame::read_size_property(field, value) else {
             return;
         };
         let handles: Vec<Handle> = handles
@@ -1759,10 +1759,10 @@ inventory::submit!(crate::command::CommandRegistration {
     ]
 });
 
-inventory::submit!(crate::app::commands::AppCommandStart {
-    names: &["OLEOPEN", "OLEEXPORT", "OLETOTABLE"],
-    start: |app, cmd, i| app.dispatch_ole(cmd, i),
-});
+inventory::submit!(crate::app::commands::AppCommandStart::new(
+    &["OLEOPEN", "OLEEXPORT", "OLETOTABLE"],
+    |app, cmd, i| app.dispatch_ole(cmd, i)
+));
 
 inventory::submit!(crate::app::commands::AppCommandFamily {
     order: 260,

@@ -98,9 +98,29 @@ impl OpenCADStudio {
             Some(K::GradingGroupSelect) => crate::t!("Select Grading Group").into_owned(),
             Some(K::CorridorSurfaces) => crate::t!("Create Corridor Surfaces").into_owned(),
             Some(K::CropSurface) => crate::t!("Create Cropped Surface").into_owned(),
+            // The window's title follows the page it shows over Create
+            // Parcels (measured: each is its own window there).
+            Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.site_props.is_some()) => {
+                format!("{} - {}", crate::t!("Site Properties"), self.dialogs.parcel_dialogs.create.as_ref().and_then(|w| w.site_props.as_ref()).map_or("", |p| p.name.as_str()))
+            }
+            Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.style_detail.is_some()) => crate::t!("Style Detail").into_owned(),
+            Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.marker_edit.is_some()) => {
+                format!("{} - {}", crate::t!("Marker Style"), self.dialogs.parcel_dialogs.create.as_ref().and_then(|w| w.marker_edit.as_ref()).map_or("", |e| e.title.as_str()))
+            }
+            Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().and_then(|w| w.style_edit.as_ref()).and_then(|e| e.design.as_ref()).is_some_and(|d| d.template_edit.is_some()) => {
+                crate::t!("Name Template").into_owned()
+            }
+            Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.style_edit.is_some()) => {
+                format!("{} - {}", crate::t!("Parcel Style"), self.dialogs.parcel_dialogs.create.as_ref().and_then(|w| w.style_edit.as_ref()).map_or("", |e| e.title.as_str()))
+            }
             Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.form == crate::ui::window::parcel_dialogs::ParcelForm::Layout) => crate::t!("Create Parcels - Layout").into_owned(),
             Some(K::ParcelCreate) => crate::t!("Create Parcels - From objects").into_owned(),
             Some(K::ParcelRow) => crate::t!("Create Right Of Way").into_owned(),
+            Some(K::ParcelMisc) if self.dialogs.parcel_dialogs.site_edit.is_some() => {
+                format!("{} - {}", crate::t!("Site Properties"), self.dialogs.parcel_dialogs.site_edit.as_ref().map_or("", |(_, p, _)| p.name.as_str()))
+            }
+            Some(K::ParcelMisc) if self.dialogs.parcel_dialogs.renumber.as_ref().is_some_and(|w| w.site_only) => crate::t!("Site").into_owned(),
+            Some(K::ParcelMisc) => crate::t!("Renumber/Rename Parcels").into_owned(),
             Some(K::PointBlocks) => crate::t!("Create Blocks from COGO Points").into_owned(),
             Some(K::BlockDuplicate) => crate::t!("Point Blocks with Duplicate Point Numbers Found").into_owned(),
             Some(K::DuplicatePoint) => crate::t!("Duplicate Point Number").into_owned(),
@@ -361,6 +381,7 @@ impl OpenCADStudio {
                             textfill: self.prefs.textfill,
                             cliprompt_lines: self.prefs.cliprompt_lines,
                             commandline_fade_ms: self.prefs.commandline_fade_ms,
+                            autocomplete: self.prefs.autocomplete,
                             command_line_opacity: self.command_line.opacity_percent(),
                             command_line_font: self.command_line.font_family().to_owned(),
                             command_line_font_size: self.command_line.font_size(),
@@ -617,6 +638,7 @@ impl OpenCADStudio {
                 let panels = self.ribbon.custom_panels();
                 let suggestions = crate::ui::window::ribbon_customize::suggestions(
                     &state.draft,
+                    self.command_line.command_names,
                     &self.command_line.dynamic_commands,
                     &self.command_aliases,
                 );
@@ -825,11 +847,32 @@ impl OpenCADStudio {
             }
             super::super::ModalKind::ParcelCreate => {
                 let state = self.dialogs.parcel_dialogs.create.as_ref()?;
-                sized_flow(ex, 460, 560, |flow| crate::ui::window::parcel_dialogs::view_create(state, flow))
+                // The style windows over Create Parcels list their pages on
+                // the left: they open wider.
+                let (w, h) = if state.site_props.is_some() || state.layer_pick.is_some() {
+                    (460, 560)
+                } else if state.style_detail.is_some() {
+                    (820, 560)
+                } else if state.marker_edit.is_some() || state.style_edit.is_some() {
+                    // Name Template shows in the parcel style's window.
+                    (900, 640)
+                } else {
+                    (460, 560)
+                };
+                sized_flow(ex, w, h, |flow| crate::ui::window::parcel_dialogs::view_create(state, flow))
             }
             super::super::ModalKind::ParcelRow => {
                 let state = self.dialogs.parcel_dialogs.row.as_ref()?;
                 sized_flow(ex, 480, 400, |flow| crate::ui::window::parcel_dialogs::view_row(state, flow))
+            }
+            super::super::ModalKind::ParcelMisc => {
+                let d = &self.dialogs.parcel_dialogs;
+                if let Some((_, state, layers)) = d.site_edit.as_ref() {
+                    sized_flow(ex, 460, 520, |flow| crate::ui::window::parcel_dialogs::view_site_edit(state, layers, flow))
+                } else {
+                    let state = d.renumber.as_ref()?;
+                    sized_flow(ex, 420, if state.site_only { 260 } else { 380 }, |flow| crate::ui::window::parcel_dialogs::view_renumber(state, flow))
+                }
             }
             super::super::ModalKind::CropSurface => {
                 let state = self.dialogs.surface_dialogs.crop.as_ref()?;
@@ -1045,9 +1088,12 @@ impl OpenCADStudio {
             }
             super::super::ModalKind::IfcPlan => {
                 let state = self.dialogs.import_dialogs.ifc_plan.as_ref()?;
-                sized_flow(ex, 430, 285, |flow| {
-                    crate::ui::window::ifc_plan::view(state, flow)
-                })
+                sized_flow(
+                    ex,
+                    430,
+                    285,
+                    |flow| crate::ui::window::ifc_plan::view(state, flow),
+                )
             }
             super::super::ModalKind::DgnImport => {
                 let state = self.dialogs.import_dialogs.dgn.as_ref()?;
@@ -2198,9 +2244,9 @@ impl OpenCADStudio {
         );
         // Commands the dispatcher can't run: not a registered command,
         // plugin command, alias, user command, or input action.
-        let valid: rustc_hash::FxHashSet<String> = crate::command::all_registered_command_names()
-            .into_iter()
-            .map(str::to_uppercase)
+        let valid: rustc_hash::FxHashSet<String> = crate::app::commands::command_names()
+            .iter()
+            .map(|name| name.to_uppercase())
             .chain(
                 self.command_line
                     .dynamic_commands
@@ -2237,6 +2283,7 @@ impl OpenCADStudio {
         let suggestions = suggest_row.map_or_else(Vec::new, |idx| {
             crate::ui::window::shortcuts::suggestions(
                 &self.shortcut_editor.shortcut_editor_rows[idx].1,
+                self.command_line.command_names,
                 &self.command_line.dynamic_commands,
                 &self.command_aliases,
             )
@@ -2285,15 +2332,16 @@ impl OpenCADStudio {
             unknown_commands,
             import_report: &self.alias_editor.alias_import_report,
             dirty: self.alias_editor_dirty(),
+            sort: self.alias_editor.alias_sort,
         }
     }
 
     /// Commands of the alias editor's rows the dispatcher can't run: not a
     /// registered command, plugin command, or input action.
     fn unknown_alias_commands(&self) -> rustc_hash::FxHashSet<String> {
-        let valid: rustc_hash::FxHashSet<String> = crate::command::all_registered_command_names()
-            .into_iter()
-            .map(str::to_uppercase)
+        let valid: rustc_hash::FxHashSet<String> = crate::app::commands::command_names()
+            .iter()
+            .map(|name| name.to_uppercase())
             .chain(
                 self.command_line
                     .dynamic_commands
@@ -2369,9 +2417,9 @@ impl OpenCADStudio {
             duplicate_rows(&self.alias_editor.alias_editor_rows, |alias| alias.trim().to_uppercase());
         // Commands the dispatcher can't run: not a registered command,
         // plugin command, or input action.
-        let valid: rustc_hash::FxHashSet<String> = crate::command::all_registered_command_names()
-            .into_iter()
-            .map(str::to_uppercase)
+        let valid: rustc_hash::FxHashSet<String> = crate::app::commands::command_names()
+            .iter()
+            .map(|name| name.to_uppercase())
             .chain(
                 self.command_line
                     .dynamic_commands

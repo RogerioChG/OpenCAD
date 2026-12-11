@@ -150,7 +150,7 @@ pub struct DwgObjectWriter<'a> {
     /// Pre-allocated handles for table entries that have Handle::NULL in the
     /// document (e.g. user-created linetypes). Keyed by linetype name (uppercase).
     /// Populated before writing any table controls so controls and records agree.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "never filled nor read: the pre-allocation it describes is not written yet")]
     pub(super) linetype_handles: std::collections::HashMap<String, Handle>,
     /// Layer handle written for each entity layer name, as spelled on the
     /// entity; filled by `entity_layer_handle` on first use.
@@ -2110,12 +2110,8 @@ impl<'a> DwgObjectWriter<'a> {
                     if let Some(&idx) = self.document.entity_index.get(eh) {
                         let entity = &self.document.entities[idx];
                         // Set prev/next for entity linking (pre-R2004)
-                        self.prev_handle = if i > 0 { Some(handles[i - 1]) } else { None };
-                        self.next_handle = if i + 1 < len {
-                            Some(handles[i + 1])
-                        } else {
-                            None
-                        };
+                        self.prev_handle = (i > 0).then(|| handles[i - 1]);
+                        self.next_handle = (i + 1 < len).then(|| handles[i + 1]);
 
                         self.write_listed_entity(entity, br.handle);
                     }
@@ -2752,7 +2748,7 @@ mod tests {
     fn object_writer_creates_for_default_document() {
         let doc = CadDocument::new();
         let writer = DwgObjectWriter::new(&doc);
-        assert!(writer.is_ok());
+        writer.unwrap();
     }
 
     #[test]

@@ -5,6 +5,7 @@ use crate::ui::window::plot::PlotDlgMsg;
 use crate::ui::messages::LayoutMsg;
 
 mod geopdf;
+mod typed_units;
 
 /// A Model plot resolves top-level fills against the white sheet, not the
 /// dark screen: colour 7 and ByBlock fills used to plot white, and a
@@ -161,6 +162,42 @@ fn app_with_printer_named_sheet() -> OpenCADStudio {
 fn layout_paper(app: &OpenCADStudio) -> (String, f64, f64) {
     let ps = layout_settings(app);
     (ps.paper_size, ps.paper_width, ps.paper_height)
+}
+
+/// Print All Options with "Save changes to layout" writes the page of a
+/// layout that was never opened; the save keeps that page.
+#[test]
+fn a_dialog_page_written_to_an_unopened_layout_survives_a_save() {
+    use document::objects::ObjectType;
+    let mut app = OpenCADStudio::new_for_test();
+    app.automation_op(r#"{"op":"new"}"#);
+    let i = app.active_tab;
+    assert!(app.tabs[i].scene.layout_setup.unopened_layouts.contains("Layout1"));
+    let _ = app.on_plot_dialog_open();
+    let _ = app.on_plot_dlg(PlotDlgMsg::Paper("ISO_A3_(297.00_x_420.00_MM)".into()));
+    app.apply_dialog_to_named_layout("Layout1");
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let path = dir.path().join("page.dxf").to_string_lossy().to_string();
+    let saved = app.automation_op(&serde_json::json!({"op":"save","path":path}).to_string());
+    assert_eq!(saved["ok"], true, "the save reported success: {saved}");
+    let mut reopened = OpenCADStudio::new_for_test();
+    let opened = reopened.automation_op(&serde_json::json!({"op":"open","path":path}).to_string());
+    assert_eq!(opened["ok"], true, "the open reported success: {opened}");
+    let i = reopened.active_tab;
+    let paper = reopened.tabs[i]
+        .scene
+        .session
+        .document
+        .objects
+        .values()
+        .find_map(|object| match object {
+            ObjectType::Layout(layout) if layout.name == "Layout1" => {
+                Some((layout.paper_width, layout.paper_height))
+            }
+            _ => None,
+        });
+    assert_eq!(paper, Some((297.0, 420.0)));
 }
 
 fn layout_settings(app: &OpenCADStudio) -> document::objects::PlotSettings {

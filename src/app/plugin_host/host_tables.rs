@@ -24,6 +24,12 @@
 // errors and summary key figures reach the panel through the api v51
 // `cell_errors` and `kpis` fields.
 //
+// A column with a read path shows the stored value at it — the host reads
+// it with the one bounded `entity.get@1` invocation per page that already
+// serves the write columns' stored values, and the read spends the panel
+// owner's read grant exactly as before. An edit of a read-only cell writes
+// nothing and reaches no plugin.
+//
 // The key of a row is a provider-stable row identity: the object's handle
 // text for `entity.list@1`, and `handle|collection|index` for a child row of
 // a collection — bound to the revision the page was served at, so a row key
@@ -352,6 +358,29 @@ fn binding_reason(
             for column in columns {
                 validate_list_column(id, kind.id, column)?;
             }
+            // Every write and read column is served by the one bounded
+            // `entity.get@1` item per row, which takes at most
+            // `MAX_GET_PATHS` paths — a binding past that refuses here,
+            // never while a page is served.
+            let read_columns = columns
+                .iter()
+                .filter(|column| column.read.is_some())
+                .count();
+            if read_columns > ops::MAX_GET_PATHS {
+                return fail(format!(
+                    "its {read_columns} read columns need more than the {} paths \
+                     one {} item takes",
+                    ops::MAX_GET_PATHS,
+                    ops::OP_GET
+                ));
+            }
+            if table_get_paths(columns).len() > ops::MAX_GET_PATHS {
+                return fail(format!(
+                    "its columns name more than the {} paths one {} item takes",
+                    ops::MAX_GET_PATHS,
+                    ops::OP_GET
+                ));
+            }
         }
         ops::OP_PAGE => {
             let Some(handle_text) = map.get("handle").and_then(serde_json::Value::as_str) else {
@@ -363,6 +392,14 @@ fn binding_reason(
                 return fail("the template's \"handle\" is not hexadecimal handle text".to_owned());
             }
             for column in columns {
+                if let Some(read_path) = column.read.as_deref() {
+                    return fail(format!(
+                        "column {:?} reads {:?}; no read path is served for a page \
+                         source in this version — the source names no kind, so the \
+                         path is checked against no catalog",
+                        column.id, read_path
+                    ));
+                }
                 if column.write.is_some() {
                     return fail(format!(
                         "column {:?} declares a direct cell binding; no direct write is \
@@ -395,13 +432,33 @@ fn binding_reason(
 /// The column checks of an `entity.list@1` binding: the object list shows
 /// the row identity the op serves, and a direct cell binding must name a
 /// `/civil` field of the kind's catalog that the catalog marks writable —
-/// the same rule `entity.update@1` applies, checked once at registration.
+/// the same rule `entity.update@1` applies, checked once at registration. A
+/// read column must name a `/civil` field the kind's catalog lists (any
+/// listed field, writable or not): the refusal names the kind and the path.
 fn validate_list_column(id: &str, kind_id: &str, column: &HostTableColumn) -> Result<(), String> {
     let fail = |message: String| Err(format!("host-paged table {id:?}: {message}"));
+    if let Some(read_path) = column.read.as_deref() {
+        let Some(kind) = crate::plugin::kinds::find_kind(kind_id) else {
+            return fail(format!("no registered kind carries the id {kind_id:?}"));
+        };
+        if !kind.civil.iter().any(|param| param.path == read_path) {
+            return fail(format!(
+                "column {:?} reads {:?}; the kind {kind_id:?}'s catalog does not list \
+                 it as a /civil field",
+                column.id, read_path
+            ));
+        }
+    }
     let Some(write_path) = column.write.as_deref() else {
         // The identity columns, or an empty path (the row's own value,
-        // which the object list's rows have none of and show as empty).
-        if column.path != "ref" && column.path != "kind" && !column.path.is_empty() {
+        // which the object list's rows have none of and show as empty). A
+        // read column's cell is served from its read path instead, so its
+        // `path` field is the column's alone to name.
+        if column.read.is_none()
+            && column.path != "ref"
+            && column.path != "kind"
+            && !column.path.is_empty()
+        {
             return fail(format!(
                 "column {:?} names {:?}; an object list serves the row identity \
                  (\"ref\", \"kind\") in this version",
@@ -434,16 +491,81 @@ fn validate_list_column(id: &str, kind_id: &str, column: &HostTableColumn) -> Re
         ));
     }
     if param.sequence || (param.kind != "String" && param.kind != "u32") {
-        return fail(format!(
-            "column {:?} writes {:?}; a cell commits one text or whole-number \
-             value, not a {}{}",
-            column.id,
-            write_path,
-            param.kind,
-            if param.sequence { " list" } else { "" }
-        ));
+        // The one other field a cell writes: one element of a list field.
+        // The column names the element it edits — the field as its read
+        // path and the element's index — and the catalog lists the field
+        // as a `Vector3`.
+        let element = !param.sequence
+            && param.kind == VECTOR3_KIND
+            && column.read.as_deref() == Some(write_path)
+            && column.index.is_some_and(|index| index < VECTOR3_ELEMENTS);
+        if !element {
+            return fail(format!(
+                "column {:?} writes {:?}; a cell commits one text or whole-number \
+                 value, or one element of a {}{} field it reads by its index",
+                column.id,
+                write_path,
+                param.kind,
+                if param.sequence { " list" } else { "" }
+            ));
+        }
     }
     Ok(())
+}
+
+/// The catalog's kind of a list of three numbers (a point's position): the
+/// one field a cell writes one element of.
+const VECTOR3_KIND: &str = "Vector3";
+
+/// The elements a `{VECTOR3_KIND}` field holds.
+const VECTOR3_ELEMENTS: u32 = 3;
+
+/// The value a commit sets a list field to from one of its elements: the
+/// stored list with the element at `index` replaced by `value`; a shorter or
+/// missing list grows with empty elements up to it.
+fn with_element(mut list: serde_json::Value, index: usize, value: serde_json::Value) -> serde_json::Value {
+    if !list.is_array() {
+        list = serde_json::Value::Array(vec![serde_json::Value::Null; VECTOR3_ELEMENTS as usize]);
+    }
+    let elements = list.as_array_mut().expect("the value is an array now");
+    while elements.len() <= index {
+        elements.push(serde_json::Value::Null);
+    }
+    elements[index] = value;
+    list
+}
+
+/// What a commit writes for an element column (`read`, `index` and `write`
+/// of one list field): the number of the cell at the index of the stored
+/// list; an empty cell empties the element. The update op judges the whole
+/// list, so setting one element never makes an invalid field as it judges
+/// a list with one changed element.
+fn element_set_value(
+    document: &document::Document,
+    handle: document::Handle,
+    kind_id: &str,
+    path: &str,
+    index: u32,
+    text: &str,
+) -> Result<serde_json::Value, String> {
+    let value = if text.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        match text.trim().parse::<f64>() {
+            Ok(number) if number.is_finite() => serde_json::json!(number),
+            _ => return Err("the cell is no number the element takes".to_owned()),
+        }
+    };
+    let stored = crate::app::civil_values(
+        document,
+        handle,
+        kind_id,
+        &[path.to_owned()],
+    )
+    .into_iter()
+    .next()
+    .unwrap_or(serde_json::Value::Null);
+    Ok(with_element(stored, index as usize, value))
 }
 
 /// The outcome of one fetch, for the caller and the tests.
@@ -626,21 +748,19 @@ impl<'a> HostSession<'a> {
         // The list serves the row identity only, so the host reads the
         // bound fields of the served window with one bounded `entity.get@1`
         // invocation per page — one item per row, within that op's own
-        // caps — and formats the values into the cells.
-        let write_paths: Vec<&str> = binding
-            .columns
-            .iter()
-            .filter_map(|column| column.write.as_deref())
-            .collect();
+        // caps — and formats the values into the cells. A read column rides
+        // the same invocation: its path is among the ones the items name.
+        let get_paths = table_get_paths(&binding.columns);
         let mut field_values: Vec<Option<serde_json::Value>> = Vec::new();
-        if binding.op == ops::OP_LIST && !write_paths.is_empty() && !rows_value.is_empty() {
+        if binding.op == ops::OP_LIST && !get_paths.is_empty() && !rows_value.is_empty() {
+            let paths = &get_paths;
             let items: Vec<OpItem> = rows_value
                 .iter()
                 .enumerate()
                 .map(|(item_id, row)| {
                     let mut item = serde_json::json!({
                         "handle": row.get("ref").and_then(serde_json::Value::as_str).unwrap_or(""),
-                        "paths": write_paths,
+                        "paths": paths,
                     });
                     // The cell read is the owner's budget read too: the
                     // binding's grant covers every read the table needs.
@@ -708,11 +828,23 @@ impl<'a> HostSession<'a> {
                 let cells = binding
                     .columns
                     .iter()
-                    .enumerate()
-                    .map(|(_column_index, column)| {
+                    .map(|column| {
+                        // A read column shows the value at its read path —
+                        // the element its index names — from the bounded
+                        // get's answer for this row; only an object list
+                        // serves read columns, a page source refuses them.
                         // A write column shows the field's stored value,
                         // which the bounded get answered for this row; the
                         // list page itself carries only the identity.
+                        if let Some(read_path) = column.read.as_deref() {
+                            return field_values
+                                .get(index)
+                                .and_then(|values| values.as_ref())
+                                .and_then(|values| values.get(read_path))
+                                .and_then(|value| read_cell_element(value, column.index))
+                                .map(|value| format_cell_value(column, value, insertion_units))
+                                .unwrap_or_default();
+                        }
                         if let Some(write_path) = column.write.as_deref() {
                             return field_values
                                 .get(index)
@@ -888,6 +1020,17 @@ impl<'a> HostSession<'a> {
             };
         };
         let Some(write_path) = column.write.as_deref() else {
+            if column.read.is_some() {
+                // A read column shows a stored value only: an edit of it
+                // writes nothing and delivers nothing — no op runs, and no
+                // `table_edit` action reaches the owner.
+                return self.host_table_commit_refused(
+                    panel_id,
+                    control_id,
+                    column,
+                    "the column reads its stored value; it takes no edit",
+                );
+            }
             self.host_table_deliver_edit(
                 &owner, panel_id, control_id, &key, column, text, revision,
             );
@@ -914,6 +1057,30 @@ impl<'a> HostSession<'a> {
                     );
                 }
             },
+            // One element of a list field: the commit sets the field whole,
+            // the stored list with the cell's number at the column's index.
+            Some(VECTOR3_KIND) if column.read.as_deref() == Some(write_path) => {
+                let kind_id = args
+                    .get("kind")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                let value = match (
+                    crate::plugin::reads::parse_handle(&key),
+                    column.index,
+                    kind_id,
+                ) {
+                    (Some(handle), Some(index), Some(kind_id)) => {
+                        element_set_value(self.document(), handle, &kind_id, write_path, index, text)
+                    }
+                    _ => Err("the column names no element of the field the cell could write".to_owned()),
+                };
+                match value {
+                    Ok(value) => value,
+                    Err(reason) => {
+                        return self.host_table_commit_refused(panel_id, control_id, column, &reason);
+                    }
+                }
+            }
             _ => serde_json::json!(text),
         };
         let request = OpRequest {
@@ -1306,11 +1473,13 @@ impl<'a> HostSession<'a> {
         self.host_table_publish(panel_id, control_id);
     }
 
-    /// A press on a row's key cell. The second press on the same row within
-    /// the double-click window activates the row: the owner plugin receives
-    /// the `activate` panel action with the row object's reference and its
-    /// registered kind. A row whose key is no registered object activates
-    /// nothing.
+    /// A press on a row's key cell. A press that does not fire the
+    /// double-click window reports its row to the owner plugin as a
+    /// `select` panel action; the second press on the same row within the
+    /// window activates the row as before: the owner plugin receives the
+    /// `activate` panel action. Either action carries the row object's
+    /// reference and its registered kind. A row whose key is no registered
+    /// object reports nothing, on a click and on a double click alike.
     pub(crate) fn host_table_row_clicked(
         &mut self,
         plugin_id: &str,
@@ -1321,9 +1490,6 @@ impl<'a> HostSession<'a> {
         let activated = self
             .app
             .list_double_click(format!("host_table:{panel_id}:{control_id}"), row_index);
-        if !activated {
-            return;
-        }
         let Some(key) = self
             .app
             .host_table_state(panel_id, control_id)
@@ -1340,12 +1506,13 @@ impl<'a> HostSession<'a> {
         let Some(kind_id) = kind_id else {
             return;
         };
+        let action = if activated { "activate" } else { "select" };
         crate::plugin::v4_support::publish_panel_action_to_plugin(
             Some(plugin_id),
             None,
             panel_id.to_owned(),
             control_id.to_owned(),
-            "activate".to_owned(),
+            action.to_owned(),
             Some(DialogValue::Fields(HashMap::from([
                 (
                     "ref".to_owned(),
@@ -1449,5 +1616,37 @@ fn format_cell_value(
         }
         serde_json::Value::Bool(flag) => flag.to_string(),
         other => other.to_string(),
+    }
+}
+
+/// The field paths the one bounded `entity.get@1` per page names: each
+/// write column's path — the stored value the cell shows — and each read
+/// column's path, each once, in the columns' order.
+fn table_get_paths(columns: &[HostTableColumn]) -> Vec<&str> {
+    let mut paths: Vec<&str> = Vec::new();
+    for column in columns {
+        for path in [column.write.as_deref(), column.read.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+/// One read cell's value: the whole field value without an `index`, and
+/// the element of a list-valued field at the `index` with one. With an
+/// index a field that is no list — like an index past the list's length —
+/// answers none, which shows as an empty cell; without an index the whole
+/// value shows. Never a panic.
+fn read_cell_element(value: &serde_json::Value, index: Option<u32>) -> Option<&serde_json::Value> {
+    match index {
+        None => Some(value),
+        Some(index) => value
+            .as_array()
+            .and_then(|elements| elements.get(index as usize)),
     }
 }

@@ -119,7 +119,12 @@ impl OpenCADStudio {
             &self.tabs[i].scene.session.document,
             handle,
         ));
-        sections.extend(crate::entities::civil::properties(entity, &self.tabs[i].scene.session.document));
+        // The civil rows (a parcel's address and tax id among them) come
+        // before the record's raw field dump, so they show without scrolling.
+        let civil = crate::entities::civil::properties(entity, &self.tabs[i].scene.session.document);
+        let raw = crate::t!("Record Fields");
+        let at = sections.iter().position(|s| s.title == raw.as_ref()).unwrap_or(sections.len());
+        sections.splice(at..at, civil);
 
         // Turn the Material row into an editable picker: the source
         // options (ByLayer / ByBlock) plus every named material the
@@ -2230,6 +2235,18 @@ impl OpenCADStudio {
         if let document::EntityType::Ole2Frame(ole) = entity {
             self.fill_ole_rows(i, handle, ole, &mut sections);
         }
+        // A parcel's palette (measured): Information, General, Data — no
+        // class or raw record rows, no 3D Visualization, no Transparency.
+        if crate::entities::civil::is_parcel(entity) {
+            let take = |sections: &mut Vec<crate::scene::model::object::PropSection>, title: &str| sections.iter().position(|s| s.title == title).map(|k| sections.remove(k));
+            let information = take(&mut sections, t!("Information").as_ref());
+            let data = take(&mut sections, t!("Data").as_ref());
+            let mut general = (!sections.is_empty()).then(|| sections.remove(0));
+            if let Some(g) = general.as_mut() {
+                g.props.retain(|p| p.field != "transparency");
+            }
+            sections = information.into_iter().chain(general).chain(data).collect();
+        }
         let title = match entity {
             document::EntityType::Insert(ins) => {
                 let is_xref = self.tabs[i]
@@ -3734,7 +3751,11 @@ filter={:.1} local={:.1} aggregate={:.1} entities={}",
                                 && (target != Target::MTextHeight
                                     || !crate::entities::annotative::is_annotative(doc, entity))
                         });
-                        if matches!(row.value, PropValue::EditText(_)) && linkable {
+                        if matches!(
+                            row.value,
+                            PropValue::EditText(_) | PropValue::EditNumber(..)
+                        ) && linkable
+                        {
                             panel.property_links.insert(row.field, None);
                         }
                     }
@@ -5173,6 +5194,7 @@ fn make_sections_read_only(
             PropValue::ReadOnly(value)
             | PropValue::ReadOnlyWithTooltip { value, .. }
             | PropValue::EditText(value)
+            | PropValue::EditNumber(value, _)
             | PropValue::PlainText(value)
             | PropValue::Hyperlink(value)
             | PropValue::LayerChoice(value)
@@ -5638,6 +5660,14 @@ fn merge_prop_value(
         (PropValue::EditText(_), PropValue::EditText(_)) => {
             PropValue::EditText(VARIES_LABEL.into())
         }
+        (PropValue::EditNumber(_, kind), PropValue::EditNumber(_, other)) if kind == other => {
+            PropValue::EditNumber(VARIES_LABEL.into(), *kind)
+        }
+        // The same field built as a checked and an unchecked number row.
+        (
+            PropValue::EditText(_) | PropValue::EditNumber(..),
+            PropValue::EditText(_) | PropValue::EditNumber(..),
+        ) => PropValue::EditText(VARIES_LABEL.into()),
         (PropValue::PlainText(_), PropValue::PlainText(_)) => {
             PropValue::PlainText(VARIES_LABEL.into())
         }
@@ -5896,8 +5926,9 @@ fn dynamic_dimension_sections(
                 match property.field {
                     "associative" => property.value = PropValue::ReadOnly("No".to_string()),
                     "text_override" => {
-                        if let PropValue::PlainText(text) | PropValue::EditText(text) =
-                            &property.value
+                        if let PropValue::PlainText(text)
+                        | PropValue::EditText(text)
+                        | PropValue::EditNumber(text, _) = &property.value
                         {
                             property.value = PropValue::ReadOnly(text.clone());
                         }
@@ -5976,6 +6007,7 @@ fn update_row_text(
         match &mut row.value {
             PropValue::ReadOnly(current)
             | PropValue::EditText(current)
+            | PropValue::EditNumber(current, _)
             | PropValue::PlainText(current)
             | PropValue::Hyperlink(current) => *current = value,
             PropValue::ReadOnlyWithTooltip { value: current, .. } => *current = value,

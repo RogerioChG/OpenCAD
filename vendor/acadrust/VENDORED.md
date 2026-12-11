@@ -1,9 +1,16 @@
 # acadrust — origem e alteração local proposta
 
-Origem: https://github.com/hakanaktt/acadrust.git, commit
-`0ae3e9a9abe616487665b7fa60facb9a36aac916`, pacote `acadrust 0.6.9`, MPL-2.0.
+> Atualizado em 11/12/2026 no primeiro merge do upstream do Open CAD Studio, que
+> passou a usar o acadrust `5dc5c6c0`. A cópia foi refeita a partir desse commit e
+> as três alterações abaixo foram reaplicadas sem conflito (`git apply --3way`);
+> a superfície de itens dos três arquivos continua igual à upstream, e o teste
+> `tests/dxf_header_isolines.rs` passou 8/0 sobre a nova base. A versão anterior
+> partia do commit `0ae3e9a9abe616487665b7fa60facb9a36aac916`.
 
-Foram incluídos somente os **1.031 arquivos rastreados** desse commit, sem
+Origem: https://github.com/hakanaktt/acadrust.git, commit
+`5dc5c6c06044574681f76afb4304b209883e667b`, pacote `acadrust 0.6.9`, MPL-2.0.
+
+Foram incluídos somente os **1.034 arquivos rastreados** desse commit, sem
 `.git`, `.cargo-ok` não rastreado, hardlinks ao cache ou arquivos de build.
 `LICENSE`, `THIRD_PARTY_NOTICES.md`, Cargo.toml, AGENTS e demais arquivos
 originais foram preservados. Não foi removido nenhum dev-dep/feature upstream.

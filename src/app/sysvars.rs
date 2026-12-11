@@ -32,6 +32,10 @@ pub(crate) const APP_VARS: &[AppVar] = &[
         run: setvar_zoomwheel,
     },
     AppVar {
+        names: &["MBUTTONPAN"],
+        run: setvar_mbuttonpan,
+    },
+    AppVar {
         names: &["ZOOMFACTOR"],
         run: setvar_zoomfactor,
     },
@@ -46,6 +50,10 @@ pub(crate) const APP_VARS: &[AppVar] = &[
     AppVar {
         names: &["INPUTSEARCHDELAY"],
         run: setvar_inputsearchdelay,
+    },
+    AppVar {
+        names: &["AUTOCOMPLETEMODE"],
+        run: setvar_autocompletemode,
     },
     AppVar {
         names: &["QUAD"],
@@ -381,6 +389,27 @@ fn setvar_zoomwheel(
     }
 }
 
+fn setvar_mbuttonpan(
+    app: &mut OpenCADStudio,
+    _i: usize,
+    _name: &String,
+    value: &Option<String>,
+) -> Outcome {
+    match &value {
+        Some(v) => match parse_bool(v) {
+            Some(pan) => {
+                app.prefs.mbutton_pan = pan;
+                Ok((format!("MBUTTONPAN = {}", pan as i32), true))
+            }
+            None => Err("SETVAR: 0 or 1 required.".into()),
+        },
+        None => Ok((
+            format!("MBUTTONPAN = {}", app.prefs.mbutton_pan as i32),
+            false,
+        )),
+    }
+}
+
 /// The system variable keeps its own range. The
 /// Options window reaches further
 /// (`settings::ZOOM_FACTOR_MAX`) and may have
@@ -497,6 +526,32 @@ fn setvar_inputsearchdelay(
         },
         None => Ok((
             format!("INPUTSEARCHDELAY = {}", app.prefs.input_search_delay_ms),
+            false,
+        )),
+    }
+}
+
+/// AUTOCOMPLETEMODE: bit 1 turns the command-line search on and bit 4
+/// shows its list; the list shows when both are set. The other bits are
+/// accepted and not stored.
+fn setvar_autocompletemode(
+    app: &mut OpenCADStudio,
+    _i: usize,
+    _name: &String,
+    value: &Option<String>,
+) -> Outcome {
+    match value {
+        Some(v) => match v.parse::<u8>() {
+            Ok(bits) => {
+                let on = bits & 5 == 5;
+                app.prefs.autocomplete = on;
+                app.command_line.set_suggest_commands(on);
+                Ok((format!("AUTOCOMPLETEMODE = {}", if on { 5 } else { 0 }), true))
+            }
+            _ => Err("SETVAR: integer from 0 to 255 required.".into()),
+        },
+        None => Ok((
+            format!("AUTOCOMPLETEMODE = {}", if app.prefs.autocomplete { 5 } else { 0 }),
             false,
         )),
     }
@@ -1766,6 +1821,10 @@ pub(crate) const COMMAND_VARS: &[CommandVar] = &[
         run: setvar_donutid,
     },
     CommandVar {
+        names: &["PLINEWID"],
+        run: setvar_plinewid,
+    },
+    CommandVar {
         names: &[
             "FRAME",
             "IMAGEFRAME",
@@ -1901,7 +1960,7 @@ pub(crate) fn typed_value(name: &str, value: &str) -> String {
         "ANGBASE" | "SNAPANG" => number
             .or_else(|| crate::entities::common::parse_typed_angle(value).map(f64::to_degrees)),
         // Lengths kept outside the header table, in drawing units.
-        "HPGAPTOL" | "DONUTID" | "DONUTOD" | "CENTEREXE" => {
+        "HPGAPTOL" | "DONUTID" | "DONUTOD" | "PLINEWID" | "CENTEREXE" => {
             crate::entities::common::parse_typed_length(value)
         }
         _ => number,
@@ -2979,6 +3038,31 @@ fn setvar_constraintsolvemode(
             crate::tf!("Enter new value for {name} <{current}>:").as_ref(),
         );
         app.pending.pending_setvar = Some(name.clone());
+    }
+    Some(app.finish_dispatch(cmd))
+}
+
+/// PLINEWID: the width PLINE starts with. PLINE's Width option sets it too.
+fn setvar_plinewid(
+    app: &mut OpenCADStudio,
+    _i: usize,
+    name: &String,
+    value: &Option<String>,
+    cmd: &str,
+) -> Option<Task<Message>> {
+    use crate::modules::draw::defaults::{get_pline_width, set_pline_width};
+    match value.as_deref().map(|v| v.trim().replace(',', ".").parse::<f64>()) {
+        Some(Ok(number)) if number.is_finite() && number >= 0.0 => {
+            set_pline_width(number);
+            app.command_line.push_output(&crate::tf!("{name} = {number}"));
+        }
+        Some(_) => app.command_line.push_rejection(crate::t!("Requires a number.").as_ref()),
+        None => {
+            let current = get_pline_width();
+            app.command_line
+                .push_output(crate::tf!("Enter new value for {name} <{current}>:").as_ref());
+            app.pending.pending_setvar = Some(name.clone());
+        }
     }
     Some(app.finish_dispatch(cmd))
 }

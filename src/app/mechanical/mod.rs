@@ -79,10 +79,7 @@ fn start(app: &mut OpenCADStudio, text: &str, i: usize) -> Option<Task<Message>>
     app.tabs[i].active_cmd = Some(Box::new(cmd));
     Some(app.finish_dispatch(text))
 }
-inventory::submit!(crate::app::commands::AppCommandStart {
-    names: COMMANDS,
-    start
-});
+inventory::submit!(crate::app::commands::AppCommandStart::new(COMMANDS, start));
 
 fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
     let result: Result<Vec<String>, String> = if name == "OCMBOM" {

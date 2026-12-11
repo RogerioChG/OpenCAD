@@ -924,7 +924,6 @@ impl SabWriter {
         buf.extend_from_slice(&z.to_le_bytes());
     }
 
-    #[allow(dead_code)]
     fn write_direction(buf: &mut Vec<u8>, x: f64, y: f64, z: f64) {
         buf.push(tags::DIRECTION);
         buf.extend_from_slice(&x.to_le_bytes());
@@ -978,7 +977,7 @@ impl CoordLayout {
 
     /// Position + direction + position (e.g., future entity types where
     /// the 3rd triplet's magnitude carries meaning).
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "kept for entity types whose third triplet carries a magnitude")]
     const POS_DIR_POS: Self = Self {
         steps: &[
             Some(tags::POSITION),
@@ -1243,11 +1242,9 @@ impl SabReader {
             entity_type = subtype_parts.join("-");
         }
 
-        let subtype_name = if entity_type.contains('-') {
-            Some(entity_type.split('-').next().unwrap().to_string())
-        } else {
-            None
-        };
+        let subtype_name = entity_type
+            .contains('-')
+            .then(|| entity_type.split('-').next().unwrap().to_string());
 
         // Check for ACIS/ASM end marker (no record body)
         if matches!(entity_type.as_str(), "End-of-ACIS-data" | "End-of-ASM-data") {

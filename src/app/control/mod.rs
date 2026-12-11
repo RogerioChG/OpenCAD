@@ -706,10 +706,6 @@ impl OpenCADStudio {
                         }
                     }
                     ocs_plugin_api::dialog::DialogControl::ImageButton { id, label, .. } => json!({"id":id,"kind":"ImageButton","label":label}),
-                    ocs_plugin_api::dialog::DialogControl::Tabs { id, tabs, default_index } => {
-                        let index = crate::ui::window::plugin_dialog::active_tab_index(&panel.choice_values, id, tabs, *default_index);
-                        json!({"id":id,"kind":"Tabs","value":{"index":index,"text":tabs.get(index).map(|tab|tab.title.as_str())},"tabs":tabs.iter().map(|tab|tab.title.as_str()).collect::<Vec<_>>()})
-                    }
                     other => json!({"kind":format!("{:?}",other)}),
                 }).collect::<Vec<_>>()})
             }).collect::<Vec<_>>(),
@@ -876,8 +872,10 @@ impl OpenCADStudio {
             );
         }
         if op == "commands" {
-            let mut names = crate::command::all_registered_command_names();
-            let mut names: Vec<String> = names.drain(..).map(str::to_owned).collect();
+            let mut names: Vec<String> = crate::app::commands::command_names()
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
             names.extend(self.command_line.dynamic_commands.iter().cloned());
             names.sort_unstable();
             names.dedup();
@@ -1442,12 +1440,25 @@ impl OpenCADStudio {
             // unconsumed instead of starting the next command. The MCP
             // adapter sends it in managed mode (`ocs_mcp::mcp_managed`).
             "run" if req["chain"].as_bool() == Some(false) => {
-                self.run_one_command_line(string(req, "cmd")?)
+                let cmd = string(req, "cmd")?;
+                self.refuse_internal_start(cmd)?;
+                self.run_one_command_line(cmd)
             }
-            "run" => self.run_command_line(string(req, "cmd")?),
+            "run" => {
+                let cmd = string(req, "cmd")?;
+                self.refuse_internal_start(cmd)?;
+                self.run_command_line(cmd)
+            }
             "script_run" => self.control_script_run(req)?,
-            "command" => self.control_command(req)?,
-            "start" => self.dispatch_command(string(req, "cmd")?),
+            "command" => {
+                self.refuse_internal_step(string(req, "name")?)?;
+                self.control_command(req)?
+            }
+            "start" => {
+                let cmd = string(req, "cmd")?;
+                self.refuse_internal_step(cmd)?;
+                self.dispatch_command(cmd)
+            }
             "input" => {
                 if self.tabs[i].active_cmd.is_none() {
                     return Err(failure("no_command", "No command waiting for input"));
@@ -2991,6 +3002,27 @@ impl OpenCADStudio {
 
     /// `script_run` — execute a multi-line CAD command script synchronously
     /// inside a single collapsed undo step and return created handles + output.
+    /// A request that starts the command `cmd` names refuses an internal
+    /// step, as typed input does.
+    fn refuse_internal_step(&self, cmd: &str) -> Result<(), Value> {
+        match self.typed_internal_step(cmd) {
+            Some(name) => Err(failure(
+                "unknown_command",
+                format!("Unknown command: {name}"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `refuse_internal_step` for a line that starts a command only when none
+    /// runs: else it answers the running command.
+    fn refuse_internal_start(&self, line: &str) -> Result<(), Value> {
+        if self.tabs[self.active_tab].active_cmd.is_some() {
+            return Ok(());
+        }
+        self.refuse_internal_step(line)
+    }
+
     fn control_script_run(&mut self, req: &Value) -> Result<Task<Message>, Value> {
         let has_lines = req.get("lines").is_some_and(|v| !v.is_null());
         let has_script = req.get("script").is_some_and(|v| !v.is_null());
@@ -3063,6 +3095,9 @@ impl OpenCADStudio {
                 "script_empty",
                 "Script contains no executable command lines",
             ));
+        }
+        for line in &lines {
+            self.refuse_internal_step(line)?;
         }
 
         let stop_on_error = req["stop_on_error"].as_bool().unwrap_or(true);
@@ -6516,87 +6551,6 @@ mod tests {
         assert!(app.tabs[tab].plugin_status.is_empty());
     }
 
-    /// API v54: automation drives a tab strip and the controls on its
-    /// pages, in a plugin dialog and in a dock panel, as a user would.
-    #[test]
-    fn tabs_are_driven_in_plugin_dialogs_and_panels() {
-        use ocs_plugin_api::dialog::{DialogControl, DialogDef, DialogTab, PanelDef};
-        let pages = || {
-            DialogControl::tabs(
-                "pages",
-                vec![
-                    DialogTab::new(
-                        "General",
-                        vec![DialogControl::Text {
-                            id: "name".into(),
-                            label: "Name".into(),
-                            default: String::new(),
-                        }],
-                    ),
-                    DialogTab::new(
-                        "Options",
-                        vec![DialogControl::Checkbox {
-                            id: "lit".into(),
-                            label: "Lit".into(),
-                            default: false,
-                        }],
-                    ),
-                ],
-            )
-        };
-        let mut app = OpenCADStudio::new_for_test();
-        let _ = app.automation_op(r#"{"op":"new"}"#);
-        app.open_plugin_dialog(DialogDef::new("Route").with_control(pages()));
-        let action = |app: &mut OpenCADStudio, value: &str| {
-            request(app, json!({"op":"action","name":"plugin_dialog","value":value}))
-        };
-        // A field on a page that is not shown is still reachable.
-        for value in ["lit=1", "name=K-12", "pages=Options"] {
-            let reply = action(&mut app, value);
-            assert_eq!(reply["ok"], true, "{value}: {reply}");
-        }
-        assert_eq!(action(&mut app, "pages=Nowhere")["code"], "invalid_value");
-        let dialog = app.control_state()["plugin_dialog"].clone();
-        assert_eq!(dialog["values"]["lit"], json!({"Bool":true}));
-        assert_eq!(dialog["values"]["name"], json!({"Text":"K-12"}));
-        assert_eq!(dialog["values"]["pages"]["Choice"]["text"], "Options");
-        assert_eq!(action(&mut app, "submit")["ok"], true);
-
-        // A dock panel: the strip takes a page index; the state lists it.
-        app.plugin_panels.insert(
-            "route".into(),
-            crate::ui::window::plugin_panel::PluginPanelState::from_def(
-                PanelDef::new("route", "Route").with_control(pages()),
-            ),
-        );
-        let reply = request(
-            &mut app,
-            json!({"op":"panel_action","panel_id":"route","control_id":"pages","action":"change","value":{"index":1}}),
-        );
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(app.plugin_panels["route"].choice_values["pages"], 1);
-        let refused = request(
-            &mut app,
-            json!({"op":"panel_action","panel_id":"route","control_id":"pages","action":"change","value":{"index":5}}),
-        );
-        assert_eq!(refused["code"], "invalid_request", "{refused}");
-        let reply = request(
-            &mut app,
-            json!({"op":"panel_action","panel_id":"route","control_id":"lit","action":"change","value":true}),
-        );
-        assert_eq!(reply["ok"], true, "a control on a page: {reply}");
-        let fields = app.control_state()["plugin_panels"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|panel| panel["id"] == "route")
-            .unwrap()["fields"]
-            .clone();
-        assert_eq!(fields[0]["kind"], "Tabs");
-        assert_eq!(fields[0]["value"]["text"], "Options");
-        assert_eq!(fields[0]["tabs"], json!(["General", "Options"]));
-    }
-
     #[test]
     fn direct_user_input_takes_command_ownership() {
         let mut app = OpenCADStudio::new_for_test();
@@ -7809,7 +7763,8 @@ mod tests {
             .flat_map(|section| &section.props)
             .find(|property| property.label == label)
             .map(|property| match &property.value {
-                crate::scene::model::object::PropValue::EditText(value) => value.clone(),
+                crate::scene::model::object::PropValue::EditText(value)
+                | crate::scene::model::object::PropValue::EditNumber(value, _) => value.clone(),
                 other => format!("{other:?}"),
             })
             .unwrap_or_else(|| panic!("no {label} row on the panel"))

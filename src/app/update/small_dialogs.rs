@@ -81,7 +81,9 @@ impl OpenCADStudio {
                 header.angle_direction = i16::from(state.clockwise);
                 // A base angle that will not parse is a half-finished edit, not
                 // an instruction to move zero — leave the drawing's own value.
-                if let Ok(degrees) = state.base_angle.trim().parse::<f64>() {
+                if let Some(degrees) =
+                    crate::entities::common::parse_typed_degrees(&state.base_angle)
+                {
                     header.angle_base = degrees.to_radians();
                 }
                 let units_before = header.insertion_units;
@@ -612,10 +614,15 @@ impl OpenCADStudio {
                 Task::none()
             }
             action @ (AutoConstrainMsg::Apply | AutoConstrainMsg::Ok) => {
-                let distance = self.auto_constrain.auto_constrain_distance_input.trim().parse::<f64>();
-                let angle = self.auto_constrain.auto_constrain_angle_input.trim().parse::<f64>();
+                // The distance tolerance is a length; the angle tolerance is in degrees.
+                let distance = crate::entities::common::parse_typed_length(
+                    &self.auto_constrain.auto_constrain_distance_input,
+                );
+                let angle = crate::entities::common::parse_typed_degrees(
+                    &self.auto_constrain.auto_constrain_angle_input,
+                );
                 match (distance, angle) {
-                    (Ok(distance), Ok(angle))
+                    (Some(distance), Some(angle))
                         if distance.is_finite()
                             && distance >= 0.0
                             && angle.is_finite()
@@ -977,6 +984,27 @@ impl OpenCADStudio {
                     iced::clipboard::read_text().map(|result| {
                         Message::Table(TableMsg::CellsPaste(result.ok().map(|text| (*text).clone())))
                     })
+                } else if let (false, Some(copied)) =
+                    (self.copied.clipboard.is_empty(), self.copied.system_clipboard_hash)
+                {
+                    // Text copied in another program since the drawing's own
+                    // copy is what the user means to paste. (#4687)
+                    let decide = move |text: Option<String>| match text {
+                        Some(text) if !text.is_empty() && Self::clipboard_text_hash(&text) != copied => {
+                            if focus == PasteFocus::CommandLine {
+                                Message::Noop
+                            } else {
+                                Message::Clipboard(ClipboardMsg::SystemClipboardPaste(
+                                    super::super::SystemClipboardText::Text(text),
+                                ))
+                            }
+                        }
+                        _ => Message::Command("PASTECLIP".to_string()),
+                    };
+                    #[cfg(target_arch = "wasm32")]
+                    return Task::perform(crate::sys::read_clipboard_text(), decide);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    iced::clipboard::read_text().map(move |text| decide(text.ok().map(|text| (*text).clone())))
                 } else if !self.copied.clipboard.is_empty() {
                     self.update(Message::Command("PASTECLIP".to_string()))
                 } else if focus == PasteFocus::CommandLine

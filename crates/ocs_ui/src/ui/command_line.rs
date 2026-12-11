@@ -318,6 +318,9 @@ pub struct CommandLine {
     /// replace normal command-name autocomplete, allowing commands to offer
     /// drawing-specific values such as layers, blocks or styles.
     pub contextual_suggestions: Vec<crate::command::CommandSuggestion>,
+    /// Typing lists matching command and drawing names (AUTOCOMPLETEMODE).
+    /// Off, only a running command's own suggestions show (#4637).
+    suggest_commands: bool,
     /// Layers, blocks, hatch patterns, named views and styles that contain
     /// `content_input`, shown under the command names while no command runs.
     content_matches: Vec<ContentMatch>,
@@ -329,6 +332,14 @@ pub struct CommandLine {
     /// compile-time command registry, so runtime plugin commands are typeable
     /// and discoverable — not only reachable via ribbon buttons (#272).
     pub dynamic_commands: Vec<String>,
+    /// The built-in command names that a user can type, from the
+    /// application's start registrations. The application sets them: this
+    /// crate cannot read the registrations of the application's own commands.
+    pub command_names: &'static [&'static str],
+    /// Command names a plugin registered while running (a LISP `c:` command
+    /// after APPLOAD). Kept apart so a rebuild of [`Self::dynamic_commands`]
+    /// from the plugins' manifests folds them back in instead of losing them.
+    pub registered_commands: Vec<String>,
     /// Command aliases (uppercase `alias → command`), a copy of the app's alias
     /// table kept here for autocomplete. Aliases are hidden from suggestions
     /// (a terse `CC` never appears) while their target command (`COPYCLIP`)
@@ -387,9 +398,12 @@ impl Default for CommandLine {
             float_offset: iced::Vector::ZERO,
             autocomplete_cursor: None,
             contextual_suggestions: Vec::new(),
+            suggest_commands: true,
             content_matches: Vec::new(),
             content_input: String::new(),
             dynamic_commands: Vec::new(),
+            command_names: &[],
+            registered_commands: Vec::new(),
             command_aliases: rustc_hash::FxHashMap::default(),
             step_prompt: None,
             step_options: Vec::new(),
@@ -533,6 +547,12 @@ impl CommandLine {
         cl.push_info(&crate::tr!("command-line", "ready"));
         cl.push_info(&crate::tr!("command-line", "hint"));
         cl
+    }
+
+    /// The command line with the built-in command names it offers.
+    pub fn with_command_names(mut self, names: &'static [&'static str]) -> Self {
+        self.command_names = names;
+        self
     }
 
     pub fn submit(&mut self) -> Option<String> {
@@ -799,6 +819,12 @@ impl CommandLine {
         &self.step_options
     }
 
+    /// AUTOCOMPLETEMODE: whether typing lists matching command names.
+    pub fn set_suggest_commands(&mut self, on: bool) {
+        self.suggest_commands = on;
+        self.autocomplete_cursor = None;
+    }
+
     pub fn set_cliprompt_lines(&mut self, n: u8) {
         self.cliprompt_lines = n.min(50);
     }
@@ -1011,7 +1037,10 @@ impl CommandLine {
     /// while a command offers its own suggestions, or when they were found
     /// for other text than the input has now.
     pub fn content_rows(&self) -> &[ContentMatch] {
-        if !self.contextual_suggestions.is_empty() || self.content_input != self.input.trim() {
+        if !self.suggest_commands
+            || !self.contextual_suggestions.is_empty()
+            || self.content_input != self.input.trim()
+        {
             return &[];
         }
         &self.content_matches
@@ -1081,11 +1110,23 @@ impl CommandLine {
                 .map(|entry| entry.value.clone())
                 .collect();
         }
+        if !self.suggest_commands {
+            return Vec::new();
+        }
 
-        ranked_matches(
-            self.input.trim(),
+        self.ranked(self.input.trim())
+    }
+
+    /// [`ranked_matches`] for `needle` with the commands this session ran
+    /// most often first among equals: what the popup lists and what Enter
+    /// completes a partial name to (#4695).
+    pub fn ranked(&self, needle: &str) -> Vec<String> {
+        ranked_matches_used(
+            needle,
+            self.command_names,
             &self.dynamic_commands,
             &self.command_aliases,
+            &self.recent_commands,
         )
     }
 
@@ -1830,14 +1871,16 @@ impl CommandLine {
 
 /// Command names matching `needle`, ranked for autocomplete: case-insensitive
 /// substring match (typing `LEADER` surfaces `LEADER`, `MLEADER`, `QLEADER`),
-/// prefix matches first, then alphabetical, capped at [`AUTOCOMPLETE_LIMIT`].
+/// prefix matches first, commands before system variables (`HA` gives
+/// `HATCH` before `HALOGAP`, #4695), then alphabetical, capped at
+/// [`AUTOCOMPLETE_LIMIT`].
 /// Shared by the suggestion popup and the Enter-key closest-match fallback so
 /// both agree on the top suggestion.
 ///
-/// Names come from `crate::command::all_registered_command_names()` — the
-/// compile-time `inventory` registry — merged with `dynamic`, the command names
-/// contributed by loaded plugins (runtime, so they can't be `&'static`; see
-/// #272). Returns owned strings to carry both sources.
+/// Names come from `names`, the built-in command names (the application's
+/// list, [`CommandLine::command_names`]), merged with `dynamic`, the command
+/// names contributed by loaded plugins (runtime, so they can't be `&'static`;
+/// see #272). Returns owned strings to carry both sources.
 ///
 /// `aliases` is the `alias → command` table. Aliases themselves are dropped from
 /// the results, so a terse `CC` is typeable and dispatches (via the alias table)
@@ -1847,15 +1890,39 @@ impl CommandLine {
 /// (typing `AA` highlights `AREA`, `L` highlights `LINE`). (#288)
 pub fn ranked_matches(
     needle: &str,
+    names: &[&str],
     dynamic: &[String],
     aliases: &rustc_hash::FxHashMap<String, String>,
+) -> Vec<String> {
+    ranked_matches_used(needle, names, dynamic, aliases, &[])
+}
+
+/// The system variable names, uppercase, gathered once.
+fn system_variable_set() -> &'static rustc_hash::FxHashSet<String> {
+    static SET: std::sync::OnceLock<rustc_hash::FxHashSet<String>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        crate::modules::registry::system_variables()
+            .map(|name| name.to_ascii_uppercase())
+            .collect()
+    })
+}
+
+/// [`ranked_matches`], with the commands in `used` (the commands run, one
+/// entry per run) ranked by how often they ran, after the prefix and the
+/// command-before-variable keys.
+pub fn ranked_matches_used(
+    needle: &str,
+    names: &[&str],
+    dynamic: &[String],
+    aliases: &rustc_hash::FxHashMap<String, String>,
+    used: &[String],
 ) -> Vec<String> {
     let needle = needle.trim().to_uppercase();
     if needle.is_empty() || needle.starts_with('(') || needle.starts_with('>') {
         return Vec::new();
     }
-    let mut matches: Vec<String> = crate::command::all_registered_command_names()
-        .into_iter()
+    let mut matches: Vec<String> = names
+        .iter()
         .map(|cmd| cmd.to_string())
         // Plugin names are uppercased to match the built-ins and the needle,
         // so ranking and display stay consistent across both sources.
@@ -1866,12 +1933,26 @@ pub fn ranked_matches(
         .collect();
     matches.sort();
     matches.dedup();
-    // Prefix matches rank above mid-string ones, then alphabetical so the
-    // order is stable as the user keeps typing.
-    matches.sort_by(|a, b| {
-        (!a.starts_with(&needle))
-            .cmp(&!b.starts_with(&needle))
-            .then_with(|| a.cmp(b))
+    // Prefix matches rank above mid-string ones, commands above system
+    // variables, the most used first, then alphabetical so the order is
+    // stable as the user keeps typing.
+    let variables = system_variable_set();
+    let runs = |name: &str| {
+        used.iter()
+            .filter(|run| {
+                run.split_whitespace()
+                    .next()
+                    .is_some_and(|verb| verb.eq_ignore_ascii_case(name))
+            })
+            .count()
+    };
+    matches.sort_by_cached_key(|name| {
+        (
+            !name.starts_with(&needle),
+            variables.contains(name),
+            std::cmp::Reverse(runs(name)),
+            name.clone(),
+        )
     });
     // If the entire input is an alias, its target is what Enter runs, so make it
     // the first (highlighted) suggestion — even when the target has no substring
@@ -2191,6 +2272,10 @@ mod tests {
     use crate::t;
     use rustc_hash::FxHashMap;
 
+    /// Built-in names for the autocomplete tests; the application's own list
+    /// is not in this crate.
+    const BUILT_IN: &[&str] = &["AREA", "L", "LINE", "LINETYPE", "LTSCALE"];
+
     fn aliases(pairs: &[(&str, &str)]) -> FxHashMap<String, String> {
         pairs
             .iter()
@@ -2263,18 +2348,31 @@ mod tests {
         let none = FxHashMap::default();
         // No built-in command contains the plugin prefix, so an empty pool
         // yields nothing — reproducing the #272 bug's blind autocomplete.
-        assert!(ranked_matches("LS_", &[], &none).is_empty());
+        assert!(ranked_matches("LS_", BUILT_IN, &[], &none).is_empty());
         // A loaded plugin's commands become typeable, case-insensitively, and
         // the prefix substring surfaces every one of them.
         let pool = vec!["LS_LABEL".to_string(), "ls_autolabel".to_string()];
-        let m = ranked_matches("LS_", &pool, &none);
+        let m = ranked_matches("LS_", BUILT_IN, &pool, &none);
         assert!(m.contains(&"LS_LABEL".to_string()), "got {m:?}");
         assert!(m.contains(&"LS_AUTOLABEL".to_string()), "got {m:?}");
     }
 
     #[test]
+    fn commands_rank_before_variables_and_by_use() {
+        let none = FxHashMap::default();
+        let names = &["HALOGAP", "HATCH", "HATCHEDIT", "CHAMFER"];
+        // A command before a system variable, a prefix before a substring.
+        let m = ranked_matches("HA", names, &[], &none);
+        assert_eq!(m, ["HATCH", "HATCHEDIT", "HALOGAP", "CHAMFER"]);
+        // The command run most often comes first among the commands.
+        let used = ["HATCHEDIT".to_string(), "hatchedit".to_string(), "HATCH".to_string()];
+        let m = super::ranked_matches_used("HA", names, &[], &none, &used);
+        assert_eq!(m, ["HATCHEDIT", "HATCH", "HALOGAP", "CHAMFER"]);
+    }
+
+    #[test]
     fn builtin_commands_still_match_with_an_empty_pool() {
-        let m = ranked_matches("LINE", &[], &FxHashMap::default());
+        let m = ranked_matches("LINE", BUILT_IN, &[], &FxHashMap::default());
         assert!(m.iter().any(|c| c == "LINE"), "got {m:?}");
     }
 
@@ -2302,10 +2400,10 @@ mod tests {
     fn ranked_matches_skips_lisp_and_literal_prefixes() {
         let pool = vec!["(FUNC)".to_string(), ">CMD".to_string(), "LINE".to_string()];
         let none = FxHashMap::default();
-        assert!(ranked_matches("(", &pool, &none).is_empty());
-        assert!(ranked_matches("(FUNC", &pool, &none).is_empty());
-        assert!(ranked_matches(">", &pool, &none).is_empty());
-        assert!(ranked_matches(">CMD", &pool, &none).is_empty());
+        assert!(ranked_matches("(", &[], &pool, &none).is_empty());
+        assert!(ranked_matches("(FUNC", &[], &pool, &none).is_empty());
+        assert!(ranked_matches(">", &[], &pool, &none).is_empty());
+        assert!(ranked_matches(">CMD", &[], &pool, &none).is_empty());
     }
 
     #[test]
@@ -2323,7 +2421,7 @@ mod tests {
         // The alias `L` is dropped from suggestions while `LINE` (its target)
         // still appears. (#288)
         let a = aliases(&[("L", "LINE")]);
-        let m = ranked_matches("L", &[], &a);
+        let m = ranked_matches("L", BUILT_IN, &[], &a);
         assert!(
             !m.iter().any(|c| c == "L"),
             "alias L should be hidden: {m:?}"
@@ -2336,9 +2434,9 @@ mod tests {
         // Typing a full alias highlights the command Enter will run, even when
         // the target shares no substring with the alias (`AA` → `AREA`). (#288)
         let a = aliases(&[("AA", "AREA"), ("L", "LINE")]);
-        let m = ranked_matches("AA", &[], &a);
+        let m = ranked_matches("AA", BUILT_IN, &[], &a);
         assert_eq!(m.first().map(String::as_str), Some("AREA"), "got {m:?}");
-        let m = ranked_matches("L", &[], &a);
+        let m = ranked_matches("L", BUILT_IN, &[], &a);
         assert_eq!(m.first().map(String::as_str), Some("LINE"), "got {m:?}");
     }
 
@@ -2564,7 +2662,7 @@ mod tests {
     }
 
     fn line_with_content(input: &str) -> CommandLine {
-        let mut line = CommandLine::new();
+        let mut line = CommandLine::new().with_command_names(BUILT_IN);
         line.clear_history();
         line.command_aliases = FxHashMap::default();
         line.input = input.to_string();

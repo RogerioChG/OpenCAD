@@ -128,7 +128,10 @@ impl OpenCADStudio {
             Message::TraverseAdjustSettings(message) => self.on_traverse_adjust_settings(message),
             Message::PointTool(message) => self.on_point_tool(message),
             Message::SurfaceDialog(message) => self.on_surface_dialog(message),
-            Message::ParcelDialog(message) => self.on_parcel_dialog(message),
+            Message::ParcelDialog(message) => {
+                let task = self.on_parcel_dialog(message);
+                Task::batch([task, self.fit_parcel_window()])
+            }
             Message::MTextDialog(message) => self.on_mtext_dialog(message),
             Message::HyperlinkDialog(message) => self.update_hyperlink_dialog(message),
             Message::Spell(message) => self.update_spell(message),
@@ -143,6 +146,7 @@ impl OpenCADStudio {
                 {let _=message;Task::none()}
             },
             Message::GeometryCleanup(message) => self.on_geometry_cleanup(message),
+            Message::QuickProfile(message) => self.on_quick_profile(message),
             Message::NamedSelections(message) => self.on_named_selections(message),
             Message::BricscadVisibility(message) => self.on_bricscad_visibility(message),
             Message::FilesPalette(message) => self.on_files_palette(message),

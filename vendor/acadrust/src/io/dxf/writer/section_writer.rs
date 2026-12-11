@@ -5968,7 +5968,7 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
         self.dxf_version >= DxfVersion::AC1032 && (is_multiline || embedded.is_some())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "one argument per field of the record it writes")]
     fn write_attribute_mtext(
         &mut self,
         mtext_flag: i16,
@@ -6400,7 +6400,6 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
             if *handle == root_handle {
                 continue;
             }
-            let object = object;
             match object {
                 ObjectType::Dictionary(dict) => self.write_dictionary(dict, document)?,
                 ObjectType::Layout(layout) => self.write_layout(layout)?,
@@ -6741,7 +6740,6 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
     /// size of the R2007+ string stream in bits, present only when the proxied
     /// object itself was saved in an R2007+ format (DHL code 27 and up).
     /// 94 always terminates the object-id list, even when it is empty.
-    #[allow(clippy::too_many_arguments)]
     /// `90` proxy id, `91` class id, the drawing version (`71`/`97` from
     /// R2018, `95` before) and `70` original data format.
     fn write_proxy_header_dxf(
@@ -11974,10 +11972,8 @@ impl<'a, W: DxfStreamWriter> SectionWriter<'a, W> {
                     .get(index)
                     .cloned()
                     .or_else(|| {
-                        style
-                            .text_style_handles
-                            .get(index)
-                            .and_then(|handle| self.text_style_names.get(handle).cloned())
+                        let handle = style.text_style_handles.get(index)?;
+                        self.text_style_names.get(handle).cloned()
                     })
                     .unwrap_or_else(|| "Standard".to_string());
                 self.writer.write_string(7, &name)?;

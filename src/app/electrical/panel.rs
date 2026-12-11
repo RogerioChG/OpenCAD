@@ -245,10 +245,7 @@ fn start_component_view(app: &mut OpenCADStudio, text: &str, _i: usize) -> Optio
     Some(Task::batch([open, raise, app.finish_dispatch(text)]))
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart {
-    names: &["AECOMPONENTVIEW"],
-    start: start_component_view,
-});
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AECOMPONENTVIEW"], start_component_view));
 
 #[cfg(test)]
 mod tests;

@@ -424,16 +424,45 @@ pub fn dimtfac_or_one(s: &DimStyle) -> f64 {
 }
 
 /// Vertical extent of a dimension's whole value: the first line (or limits
-/// stack) plus any `\P` continuation lines at MText's default spacing.
+/// stack, or the tallest inline `\S` stack) plus any `\P` continuation lines
+/// at MText's default spacing.
 pub fn dimension_text_extent_height(
     dim: &Dimension,
     style: Option<&DimStyle>,
     text_height: f64,
 ) -> f64 {
-    let lines = dimension_text_value(dim, style)
-        .map(|value| text_lines(&value))
-        .unwrap_or(1);
-    dimension_text_block_height(style, text_height) + (lines - 1) as f64 * text_height * 5.0 / 3.0
+    let value = dimension_text_value(dim, style);
+    let lines = value.as_deref().map(text_lines).unwrap_or(1);
+    let first = dimension_text_block_height(style, text_height)
+        .max(text_height * value.as_deref().map_or(0.0, inline_stack_height));
+    first + (lines - 1) as f64 * text_height * 5.0 / 3.0
+}
+
+/// Height of the tallest `\S` stack in an MText value, in text heights: a
+/// stack reaches from its lower half's baseline to its upper half's cap, at
+/// the `\H` size in effect where it sits (`37\S5^;` is 7/3, `{\H0.7x;\S5^;}`
+/// 0.7 of that). Zero when the value holds no stack.
+pub fn inline_stack_height(value: &str) -> f64 {
+    use crate::entities::text_support::{
+        adapt_mtext_paragraphs, MTextRunKind, STACK_HALF_SCALE, STACK_RAISE,
+    };
+    if !value.contains("\\S") {
+        return 0.0;
+    }
+    adapt_mtext_paragraphs(value, 1.0, false)
+        .iter()
+        .flat_map(|line| &line.runs)
+        .filter_map(|run| match &run.kind {
+            // Without an upper half (`\S^5;`) nothing rises above the line.
+            MTextRunKind::Stack { numerator, .. } if numerator.is_empty() => {
+                Some(f64::from(run.state.height_mul))
+            }
+            MTextRunKind::Stack { .. } => {
+                Some(f64::from(run.state.height_mul * (STACK_RAISE + STACK_HALF_SCALE)))
+            }
+            _ => None,
+        })
+        .fold(0.0, f64::max)
 }
 
 /// Vertical extent of the rendered value: one line, or a DIMLIM stack whose
@@ -570,7 +599,7 @@ pub fn format_with_unit(
 ) -> String {
     match unit {
         1 => format!("{:.*e}", dec, value),
-        3 => format_engineering(value, dec),
+        3 => format_engineering(value, dec, zin),
         4 => format_architectural(value, dec, if alternate { 0 } else { dimfrac }, zin),
         5 => format_fractional(value, dec, if alternate { 0 } else { dimfrac }),
         6 if alternate => format_architectural(value, dec, 2, zin),
@@ -592,7 +621,7 @@ pub fn decimal_text(value: f64, decimals: usize) -> String {
     )
 }
 
-pub fn format_engineering(inches: f64, dec: usize) -> String {
+pub fn format_engineering(inches: f64, dec: usize, zin: i16) -> String {
     // Round to the printed precision *first*, then split, so inches that round
     // up to a full foot carry into the feet instead of printing an
     // out-of-range "2'-12.00"". Same reasoning as `format_architectural`,
@@ -606,8 +635,18 @@ pub fn format_engineering(inches: f64, dec: usize) -> String {
         ""
     };
     let feet = (ticks / per_foot).trunc();
-    let rem_in = (ticks - feet * per_foot) / scale;
-    format!("{}{:.0}'-{:.*}\"", sign, feet, dec, rem_in)
+    let rem_ticks = ticks - feet * per_foot;
+    let rem_in = rem_ticks / scale;
+    // DIMZIN's low two bits pick the zero feet and zero inches, as in
+    // `format_architectural`.
+    let show_feet = feet != 0.0 || !matches!(zin & 3, 0 | 3);
+    let show_inches = rem_ticks != 0.0 || !matches!(zin & 3, 0 | 2);
+    let inch_part = format!("{:.*}\"", dec, rem_in);
+    match (show_feet, show_inches) {
+        (true, true) => format!("{}{:.0}'-{}", sign, feet, inch_part),
+        (true, false) => format!("{}{:.0}'", sign, feet),
+        (false, _) => format!("{}{}", sign, inch_part),
+    }
 }
 
 pub fn format_architectural(

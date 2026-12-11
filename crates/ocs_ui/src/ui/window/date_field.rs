@@ -208,8 +208,10 @@ pub fn date_format(controls: &[ocs_plugin_api::dialog::DialogControl], id: &str)
         } if cid == id => Some(format.clone()),
         DialogControl::Fields { controls, .. }
         | DialogControl::Row { controls, .. }
-        | DialogControl::Column { controls, .. } => date_format(controls, id),
-        DialogControl::Tabs { tabs, .. } => tabs.iter().find_map(|t| date_format(&t.controls, id)),
+        | DialogControl::Column { controls, .. }
+        | DialogControl::Tabs {
+            pages: controls, ..
+        } => date_format(controls, id),
         _ => None,
     })
 }

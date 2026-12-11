@@ -82,7 +82,7 @@ fn start_assign_ids(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<
     Some(Task::none())
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEASSIGNIDS"], start: start_assign_ids });
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEASSIGNIDS"], start_assign_ids));
 
 #[cfg(test)]
 mod tests {

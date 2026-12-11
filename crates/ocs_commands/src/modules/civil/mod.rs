@@ -23,6 +23,7 @@ pub mod traverse_pick;
 pub mod parcel_layout;
 pub mod parcel_solve;
 pub mod linework;
+pub mod quick_profile;
 mod typed;
 
 pub struct CivilModule;
@@ -55,7 +56,7 @@ inventory::submit!(crate::command::CommandRegistration {
 });
 
 inventory::submit!(crate::command::CommandRegistration {
-    names: &["CREATEPARCELBYLAYOUT"]
+    names: &["CREATEPARCELBYLAYOUT", "AECCEDITSITE", "EDITPARCELNUMBERS"]
 });
 
 inventory::submit!(crate::command::CommandRegistration {
@@ -513,6 +514,7 @@ impl CadModule for CivilModule {
                                 ("CREATEPARCELBYLAYOUT", "Parcel Creation Tools", icon!("parcel")),
                                 ("CREATEPARCELFROMOBJECTS", "Create Parcel from Objects", icon!("parcel/objects")),
                                 ("CREATEPARCELROW", "Create Right of Way", icon!("parcel/row")),
+                                ("ADDPARCELTABLE", "Add Parcel Table", icon!("parcel")),
                             ],
                             // The face opens the list and keeps its own icon.
                             default: "",

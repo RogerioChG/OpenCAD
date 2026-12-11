@@ -361,6 +361,9 @@ impl OpenCADStudio {
         field: &'static str,
         value: String,
     ) -> Task<Message> {
+        if matches!(field, crate::entities::civil::PARCEL_STYLE | crate::entities::civil::PARCEL_AREA_LABEL_STYLE | crate::entities::civil::PARCEL_PINNED | crate::entities::civil::PARCEL_SHOW_TOOLTIPS) {
+            return self.write_parcel_property(field, value);
+        }
         let value = if field == "transparency" {
             let Some(transparency) =
                 crate::scene::creation_style::parse_current_transparency(&value)
@@ -1574,6 +1577,7 @@ impl OpenCADStudio {
                                     layout.plot_style_sheet = next.clone();
                                     layout.plot_flags.plot_plot_styles = !next.is_empty();
                                     layout.plot_flags.show_plot_styles = !next.is_empty();
+                                    layout.raw_plot_settings_codes = None;
                                 }
                             }
                         }
@@ -1822,6 +1826,26 @@ impl OpenCADStudio {
         self.refresh_properties();
     }
 
+    /// Puts refused text back in its row, which shows the reason, and keeps
+    /// the caret there; the command line says why as well.
+    fn keep_refused_row(
+        &mut self,
+        i: usize,
+        field: &'static str,
+        text: String,
+        kind: crate::entities::common::PropKind,
+    ) -> Task<Message> {
+        let reason = crate::ui::style::panel_look::number_error(&text, kind.entry_kind());
+        let key = crate::ui::properties::FieldKey::Geom(field);
+        let panel = &mut self.tabs[i].properties;
+        panel.edit_buf.insert(key.clone(), text);
+        panel.active_field = Some(key);
+        if let Some(reason) = reason {
+            self.command_line.push_error(&reason);
+        }
+        iced::widget::operation::focus(crate::ui::properties::prop_geom_field_id(field))
+    }
+
     pub(in crate::app) fn on_prop_geom_commit(&mut self, field: &'static str) -> Task<Message> {
         if field == "transparency" {
             let panel = &mut self.tabs[self.active_tab].properties;
@@ -1841,6 +1865,20 @@ impl OpenCADStudio {
         }
         if field == crate::entities::civil::NETWORK_PART_NAME {
             return self.commit_network_part_name();
+        }
+        if field == crate::entities::civil::PARCEL_NUMBER_FIELD {
+            return self.commit_parcel_number();
+        }
+        if field == crate::entities::civil::PARCEL_ADDRESS || field == crate::entities::civil::PARCEL_TAX_ID {
+            return self.commit_parcel_info(field);
+        }
+        if field == crate::entities::civil::PARCEL_NAME_FIELD || field == crate::entities::civil::PARCEL_DESCRIPTION {
+            let typed = self.tabs[self.active_tab].properties.edit_buf.remove(&crate::ui::properties::FieldKey::Geom(field));
+            self.tabs[self.active_tab].properties.active_field = None;
+            return match typed {
+                Some(v) => self.write_parcel_property(field, v),
+                None => Task::none(),
+            };
         }
         if field == "authoring_grip_count" {
             return self.commit_block_grip_count();
@@ -1920,13 +1958,22 @@ impl OpenCADStudio {
             } else {
                 Vec::new()
             };
-            let evaluates_expression = self.tabs[i]
+            let row = self.tabs[i]
                 .properties
                 .sections
                 .iter()
                 .flat_map(|section| section.props.iter())
-                .find(|property| property.field == field)
-                .is_some_and(|property| matches!(property.value, PropValue::EditText(_)));
+                .find(|property| property.field == field);
+            let evaluates_expression = row.is_some_and(|property| {
+                matches!(
+                    property.value,
+                    PropValue::EditText(_) | PropValue::EditNumber(..)
+                )
+            });
+            let number_kind = row.and_then(|property| match property.value {
+                PropValue::EditNumber(_, kind) => Some(kind),
+                _ => None,
+            });
             if let Some(raw_val) = self.tabs[i]
                 .properties
                 .edit_buf
@@ -1937,11 +1984,10 @@ impl OpenCADStudio {
                 let target = handles
                     .iter()
                     .find_map(|h| Target::for_field(doc.get_entity(*h)?, field));
-                let mut val = if evaluates_expression {
-                    self.property_expression_value(&raw_val)
-                } else {
-                    raw_val.clone()
-                };
+                // The row's reader evaluates the text with the row's kind
+                // (unit names, arithmetic, QuickCalc names); nothing
+                // evaluates it before.
+                let mut val = raw_val.clone();
                 let name = raw_val.trim();
                 let mut binding = None;
                 if let Some(target) = target {
@@ -1979,6 +2025,15 @@ impl OpenCADStudio {
                             "Enter a valid size or an existing drawing parameter name.",
                         );
                         return Task::none();
+                    }
+                }
+                // A number row keeps text that does not read with its kind and
+                // shows why: nothing changes and no undo step is made.
+                if let Some(kind) = number_kind.filter(|_| binding.is_none()) {
+                    if !val.trim().is_empty()
+                        && crate::entities::common::parse_prop(&val, kind).is_none()
+                    {
+                        return self.keep_refused_row(i, field, raw_val, kind);
                     }
                 }
                 // Underlay rows: reject what the reference rejects, and
@@ -2067,7 +2122,12 @@ impl OpenCADStudio {
                         })
                         .min()
                         .unwrap_or(0);
-                    if let Ok(requested) = val.trim().parse::<usize>() {
+                    if let Ok(requested) = crate::entities::entry::parse_entry(
+                        &val,
+                        crate::entities::entry::EntryKind::Count,
+                    )
+                    .map(|n| n.max(0.0) as usize)
+                    {
                         if count > 0 {
                             let next = requested.clamp(1, count) - 1;
                             self.tabs[i].properties.prop_vertex = next;
@@ -2111,11 +2171,11 @@ impl OpenCADStudio {
                     // An xref's Scale rows show the scale without the
                     // unit conversion its INSERT carries; write it back
                     // with that conversion.
-                    let value = val
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.is_finite() && *v != 0.0);
+                    let value = crate::entities::common::parse_prop(
+                        &val,
+                        crate::entities::common::PropKind::Factor,
+                    )
+                    .filter(|v| v.is_finite() && *v != 0.0);
                     if let Some(value) = value {
                         let host = self.tabs[i].scene.session.document.header.insertion_units;
                         for &handle in &handles {
@@ -2205,7 +2265,10 @@ impl OpenCADStudio {
                                         dov::DIMTXT,
                                         None,
                                     );
-                                } else if let Ok(height) = trimmed.parse::<f64>() {
+                                } else if let Some(height) = crate::entities::common::parse_prop(
+                                    trimmed,
+                                    crate::entities::common::PropKind::Length,
+                                ) {
                                     if height > 0.0 {
                                         dov::set(
                                             &mut self.tabs[i].scene.session.document,
@@ -2258,7 +2321,11 @@ impl OpenCADStudio {
                                 .unwrap_or(1.0)
                                 .max(1.0e-12);
                                 if let (Ok(model), Some(entity)) = (
-                                    val.trim().parse::<f64>(),
+                                    crate::entities::common::parse_prop(
+                                        &val,
+                                        crate::entities::common::PropKind::Length,
+                                    )
+                                    .ok_or(()),
                                     self.tabs[i].scene.session.document.get_entity_mut(handle),
                                 ) {
                                     crate::scene::view::dispatch::apply_geom_prop_in_working_plane(
@@ -2281,7 +2348,19 @@ impl OpenCADStudio {
                                     .annotative_hatch_model_per_paper(handle)
                                     .unwrap_or(1.0);
                                 if let (Ok(paper), Some(entity)) = (
-                                    val.trim().parse::<f64>(),
+                                    crate::entities::common::parse_prop(
+                                        if field == "iso_pen_width" {
+                                            val.trim().trim_end_matches("mm").trim()
+                                        } else {
+                                            &val
+                                        },
+                                        if field == "spacing" {
+                                            crate::entities::common::PropKind::Length
+                                        } else {
+                                            crate::entities::common::PropKind::Factor
+                                        },
+                                    )
+                                    .ok_or(()),
                                     self.tabs[i].scene.session.document.get_entity_mut(handle),
                                 ) {
                                     crate::scene::view::dispatch::apply_geom_prop_in_working_plane(
@@ -2320,7 +2399,11 @@ impl OpenCADStudio {
                                     .unwrap_or(1.0);
                                 }
                                 if let (Ok(paper), Some(entity)) = (
-                                    val.trim().parse::<f64>(),
+                                    crate::entities::common::parse_prop(
+                                        &val,
+                                        crate::entities::common::PropKind::Length,
+                                    )
+                                    .ok_or(()),
                                     self.tabs[i].scene.session.document.get_entity_mut(handle),
                                 ) {
                                     crate::scene::view::dispatch::apply_geom_prop_in_working_plane(
@@ -2359,7 +2442,14 @@ impl OpenCADStudio {
                                 let trimmed = val.trim();
                                 if trimmed.is_empty() {
                                     dov::set(&mut self.tabs[i].scene.session.document, handle, code, None);
-                                } else if let Ok(n) = trimmed.parse::<f64>() {
+                                } else if let Some(n) = crate::entities::common::parse_prop(
+                                    trimmed,
+                                    if code == dov::DIMSCALE {
+                                        crate::entities::common::PropKind::Factor
+                                    } else {
+                                        crate::entities::common::PropKind::Length
+                                    },
+                                ) {
                                     dov::set(
                                         &mut self.tabs[i].scene.session.document,
                                         handle,
@@ -2484,7 +2574,10 @@ impl OpenCADStudio {
                 }
                 // A cloud's Arc Length is REVCLOUD's arc length from now on.
                 if field == "revcloud_arc_length" {
-                    if let Ok(length) = val.trim().parse::<f64>() {
+                    if let Some(length) = crate::entities::common::parse_prop(
+                        &val,
+                        crate::entities::common::PropKind::Length,
+                    ) {
                         if length.is_finite() && length > 0.0 {
                             crate::io::set_drawing_variable(
                                 &mut self.tabs[i].scene.session.document,
@@ -2844,19 +2937,15 @@ pub(crate) fn apply_attr_row(a: &mut document::entities::AttributeEntity, row: &
     }
     // A zero height is ignored, as the reference does; the window refuses a
     // negative one, an unreadable one, and the out-of-range factors.
-    if let Ok(h) = row
-        .height
-        .trim()
-        .parse::<f64>()
-        .map_err(|_| ())
-        .and_then(|h| if h > 0.0 { Ok(h) } else { Err(()) })
-    {
+    use crate::app::attr_editor::read_field;
+    use crate::ui::window::attribute_editor::AttrField;
+    if let Some(h) = read_field(AttrField::Height, &row.height).filter(|h| *h > 0.0) {
         if a.height != h {
             a.height = h;
             ch = true;
         }
     }
-    if let Ok(deg) = row.rotation.trim().parse::<f64>() {
+    if let Some(deg) = read_field(AttrField::Rotation, &row.rotation) {
         // 400 is kept as 40.
         let rad = deg.rem_euclid(360.0).to_radians();
         if (a.rotation - rad).abs() > 1e-12 {
@@ -2864,11 +2953,7 @@ pub(crate) fn apply_attr_row(a: &mut document::entities::AttributeEntity, row: &
             ch = true;
         }
     }
-    if let Some(w) = row
-        .width_factor
-        .trim()
-        .parse::<f64>()
-        .ok()
+    if let Some(w) = read_field(AttrField::Width, &row.width_factor)
         .filter(|w| (0.01..=100.0).contains(w) && !row.multiline)
     {
         if a.width_factor != w {
@@ -2876,12 +2961,8 @@ pub(crate) fn apply_attr_row(a: &mut document::entities::AttributeEntity, row: &
             ch = true;
         }
     }
-    if let Some(deg) = row
-        .oblique
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|d| d.abs() <= 85.0 && !row.multiline)
+    if let Some(deg) =
+        read_field(AttrField::Oblique, &row.oblique).filter(|d| d.abs() <= 85.0 && !row.multiline)
     {
         let rad = deg.to_radians();
         if (a.oblique_angle - rad).abs() > 1e-12 {
@@ -2927,12 +3008,7 @@ pub(crate) fn apply_attr_row(a: &mut document::entities::AttributeEntity, row: &
     }
     // A multi-line attribute draws from its embedded text: it follows.
     if let Some(m) = a.embedded_mtext.as_mut() {
-        if let Some(w) = row
-            .boundary_width
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|w| *w >= 0.0)
+        if let Some(w) = read_field(AttrField::Boundary, &row.boundary_width).filter(|w| *w >= 0.0)
         {
             if m.rectangle_width != w {
                 m.rectangle_width = w;

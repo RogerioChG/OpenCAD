@@ -46,6 +46,9 @@ pub enum ColorPickTarget {
     PlotStyle,
     /// Selected entities' colour (left properties panel).
     Properties,
+    /// A plugin window's drawing colour field (api v61): the open dialog's
+    /// (`panel` `None`) or a dock panel's.
+    PluginControl { panel: Option<String>, id: String },
     /// The MTEXT editor's background mask colour.
     MTextMask,
     /// Selected entities' background colour (hatch / MTEXT background row).
@@ -244,6 +247,8 @@ pub enum ModalKind {
     ParcelCreate,
     /// Create Right Of Way.
     ParcelRow,
+    /// Site Properties of a site, Renumber/Rename Parcels and its Site window.
+    ParcelMisc,
     PointBlocks,
     BlockDuplicate,
     DuplicatePoint,
@@ -1223,6 +1228,8 @@ pub enum SelectionMsg {
     CrossingColorChanged(u8),
     /// Change Selection Highlight color ACI index (0 = Theme Primary, 1..=255 = ACI).
     HighlightColorChanged(u8),
+    /// Change the hover (rollover) highlight color ACI index (0 = default orange).
+    HoverColorChanged(u8),
     /// Toggle the solid selection highlight (SELECTIONEFFECT).
     EffectToggled(bool),
     /// Toggle rollover preview while no command is running (SELECTIONPREVIEW bit 1).
@@ -1445,6 +1452,10 @@ pub enum SnapMsg {
     /// the active point prompt.
     OverrideMtp,
     OverrideFrom,
+    /// Tracking (TK) from the snap menu: a chain of tracked points.
+    OverrideTracking,
+    /// Temporary track point (TT) from the snap menu.
+    OverrideTemporaryTracking,
     /// Snap Overrides ▸ None: the next pick ignores object snaps.
     OverrideNone,
     /// Close the one-shot snap override menu without picking.

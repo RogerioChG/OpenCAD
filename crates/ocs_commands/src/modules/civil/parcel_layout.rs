@@ -112,6 +112,9 @@ pub struct Picks {
     pub end: Option<DVec3>,
     /// The free form line's attachment point, or the PI to split.
     pub at: Option<DVec3>,
+    /// Where the pointer was when the frontage's end was given (it shows
+    /// which way round the boundary the frontage runs).
+    pub toward: Option<DVec3>,
 }
 
 impl Tool {
@@ -212,17 +215,55 @@ pub struct ParcelLayoutCommand {
     picks: Picks,
     /// The bearing's quadrant (1 NE, 2 SE, 3 SW, 4 NW).
     quadrant: u8,
+    /// The solved lines Accept result shows.
+    preview: Vec<[DVec3; 2]>,
+    /// The measures it shows with them.
+    marks: Vec<LayoutMark>,
+    /// World units per screen pixel, for the marks' fixed size.
+    world_per_pixel: f64,
+    /// Hidden while the solution shows (the parcel solved and its label).
+    hidden: Vec<document::Handle>,
+    /// The pointer's last place in the drawing.
+    pointer: Option<DVec3>,
+}
+
+/// A measure the solution preview shows (measured: the frontage's ends,
+/// each parcel's width at the frontage offset and the minimum frontage, the
+/// width that binds).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LayoutMark {
+    /// A measure line.
+    Line(DVec3, DVec3),
+    /// A measure line that ends at an arrowhead.
+    Shaft(DVec3, DVec3),
+    /// An arrowhead, its tip at the point, pointing along the
+    /// direction.
+    Arrow(DVec3, DVec3),
+    /// The mark behind the arrowhead that ends a parcel's width.
+    Check(DVec3, DVec3),
+    /// The frontage's start.
+    Start(DVec3),
+    /// The frontage's end, pointing along the direction.
+    End(DVec3, DVec3),
 }
 
 impl ParcelLayoutCommand {
     pub fn new(tool: Tool, last_radius: f64) -> Self {
-        ParcelLayoutCommand { tool, points: Vec::new(), radius: Radius::Asking, last_radius, step: tool.first_step(), picks: Picks::default(), quadrant: 1 }
+        ParcelLayoutCommand { tool, points: Vec::new(), radius: Radius::Asking, last_radius, step: tool.first_step(), picks: Picks::default(), quadrant: 1, preview: Vec::new(), marks: Vec::new(), world_per_pixel: 0.0, hidden: Vec::new(), pointer: None }
     }
 
     /// The tool at `step` with what it has taken (the application hands a
     /// tool back after a pick it checked or a line it solved).
     pub fn at(tool: Tool, step: Step, picks: Picks, last_radius: f64) -> Self {
         ParcelLayoutCommand { step, picks, ..Self::new(tool, last_radius) }
+    }
+
+    /// The lines Accept result shows while it asks.
+    pub fn with_preview(mut self, lines: Vec<[DVec3; 2]>, marks: Vec<LayoutMark>, hidden: Vec<document::Handle>) -> Self {
+        self.preview = lines;
+        self.marks = marks;
+        self.hidden = hidden;
+        self
     }
 
     /// A step of the slide, swing, free form and PI tools.
@@ -234,7 +275,8 @@ impl ParcelLayoutCommand {
         let p = &self.picks;
         let (parcel, at) = p.parcel.unwrap_or((0, DVec3::ZERO));
         let (a, b) = (p.start.unwrap_or_default(), p.end.unwrap_or_default());
-        CmdResult::Dispatch(format!("{LAYOUT_SOLVE} {} {parcel:X} {} {} {:X} {} {} {} {} {how}", self.tool.keyword(), at.x, at.y, p.line, a.x, a.y, b.x, b.y))
+        let t = p.toward.unwrap_or(DVec3::NAN);
+        CmdResult::Dispatch(format!("{LAYOUT_SOLVE} {} {parcel:X} {} {} {:X} {} {} {} {} {} {} {how}", self.tool.keyword(), at.x, at.y, p.line, a.x, a.y, b.x, b.y, t.x, t.y))
     }
 
     fn step_prompt(&self) -> String {
@@ -422,9 +464,14 @@ impl ParcelLayoutCommand {
                 self.picks.start = Some(pt);
                 self.step = Step::FrontEnd;
             }
+            // The application checks the frontage's length (measured:
+            // "The distance selected is less than the minimum frontage of
+            // 100.000m." and the start point asked again) before the
+            // angle or swing point.
             Step::FrontEnd => {
                 self.picks.end = Some(pt);
-                self.step = self.after_frontage();
+                self.picks.toward = self.pointer;
+                return self.solve("F".into());
             }
             // A point gives the angle of the line toward it from the
             // frontage's start.
@@ -469,12 +516,16 @@ impl ParcelLayoutCommand {
         format!("{:.3}m", self.last_radius)
     }
 
-    /// The degree of curvature of the last radius (arc definition: the
-    /// angle a 100-unit arc subtends), as the prompt offers it.
+    /// The degree of curvature of the last radius, as the prompt offers it.
     fn degree_text(&self) -> String {
-        let d = if self.last_radius > 0.0 { 100.0 * 180.0 / (std::f64::consts::PI * self.last_radius) } else { 0.0 };
+        let d = if self.last_radius > 0.0 { unit_arc() * 180.0 / (std::f64::consts::PI * self.last_radius) } else { 0.0 };
         format!("{d:.4}")
     }
+}
+
+/// The unit arc of the degree of curvature: 100 feet, in drawing units.
+fn unit_arc() -> f64 {
+    length("100ft").unwrap_or(100.0)
 }
 
 /// The bulge of the arc through `a`, `b` (on it) and `c`; `None` when the
@@ -506,9 +557,119 @@ pub fn radius_bulge(a: DVec3, b: DVec3, r: f64, clockwise: bool) -> Option<f64> 
     Some(if clockwise { -bulge } else { bulge })
 }
 
+impl crate::command::PointerPath for ParcelLayoutCommand {
+    fn set_world_per_pixel(&mut self, world_per_pixel: f64) {
+        self.world_per_pixel = world_per_pixel;
+    }
+}
+
+impl crate::command::PreviewExtras for ParcelLayoutCommand {
+    /// Measured: the parcel solved shows without its label while Accept
+    /// result asks.
+    fn preview_hidden_handles(&self) -> &[document::Handle] {
+        if self.step == Step::Accept { &self.hidden } else { &[] }
+    }
+
+    /// The solved lines and their measures while Accept result asks
+    /// (sizes in screen pixels, measured).
+    fn persistent_preview_wires(&self) -> Vec<crate::scene::model::wire_model::WireModel> {
+        use crate::scene::model::wire_model::WireModel;
+        if self.step != Step::Accept || self.preview.is_empty() {
+            return Vec::new();
+        }
+        let gap = [f64::NAN; 3];
+        let pt = |v: DVec3| [v.x, v.y, v.z];
+        let wire = |name: &str, runs: Vec<Vec<DVec3>>, rgb: [f32; 3], width: f32| {
+            let mut points = Vec::new();
+            for run in runs {
+                if !points.is_empty() {
+                    points.push(gap);
+                }
+                points.extend(run.into_iter().map(pt));
+            }
+            let mut w = WireModel::solid_f64(name.into(), points, [rgb[0], rgb[1], rgb[2], 1.0], false);
+            w.set_fixed_screen_width(width);
+            w
+        };
+        // OpenCAD's own look: the marks keep the measured places, not the
+        // reference colours or shapes.
+        const SOLUTION: [f32; 3] = [1.0, 0.55, 0.1];
+        const MEASURE: [f32; 3] = [0.15, 0.8, 0.85];
+        const CHECK: [f32; 3] = [0.95, 0.35, 0.85];
+        const FRONTAGE: [f32; 3] = [0.9, 0.95, 1.0];
+        let mut wires = vec![wire("parcel_layout_solution", self.preview.iter().map(|l| l.to_vec()).collect(), SOLUTION, 3.0)];
+        // Without a view scale, a hundredth of the solution's extent.
+        let px = if self.world_per_pixel > 0.0 {
+            self.world_per_pixel
+        } else {
+            self.preview.iter().map(|[a, b]| a.distance(*b)).fold(0.0, f64::max) / 1000.0
+        };
+        let (mut lines, mut heads, mut checks, mut ends) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        // A chevron 10 px long and 12 px wide.
+        let head = |tip: DVec3, d: DVec3| {
+            let d = d.normalize_or_zero();
+            let n = DVec3::new(-d.y, d.x, 0.0);
+            let base = tip - d * 10.0 * px;
+            vec![base + n * 6.0 * px, tip, base - n * 6.0 * px]
+        };
+        for m in &self.marks {
+            match *m {
+                LayoutMark::Line(a, b) => lines.push(vec![a, b]),
+                LayoutMark::Shaft(a, b) => lines.push(vec![a, b]),
+                LayoutMark::Arrow(tip, d) => heads.push(head(tip, d)),
+                LayoutMark::Check(tip, d) => {
+                    // A tick across the line, a little behind the tip.
+                    let d = d.normalize_or_zero();
+                    let n = DVec3::new(-d.y, d.x, 0.0);
+                    let at = tip - d * 14.0 * px;
+                    checks.push(vec![at + n * 7.0 * px, at - n * 7.0 * px]);
+                }
+                LayoutMark::Start(c) => {
+                    // A diamond on the frontage's start.
+                    let r = 7.0 * px;
+                    ends.push(vec![c + DVec3::X * r, c + DVec3::Y * r, c - DVec3::X * r, c - DVec3::Y * r, c + DVec3::X * r]);
+                }
+                LayoutMark::End(tip, d) => {
+                    // A closed triangle on the frontage's end.
+                    let d = d.normalize_or_zero();
+                    let n = DVec3::new(-d.y, d.x, 0.0);
+                    let back = tip - d * 12.0 * px;
+                    ends.push(vec![tip, back + n * 6.0 * px, back - n * 6.0 * px, tip]);
+                }
+            }
+        }
+        wires.push(wire("parcel_layout_measures", lines, MEASURE, 2.0));
+        wires.push(wire("parcel_layout_heads", heads, MEASURE, 2.0));
+        wires.push(wire("parcel_layout_checks", checks, CHECK, 2.5));
+        wires.push(wire("parcel_layout_frontage", ends, FRONTAGE, 2.0));
+        wires
+    }
+}
+
 impl CadCommand for ParcelLayoutCommand {
     fn name(&self) -> &'static str {
         "CREATEPARCELBYLAYOUT"
+    }
+
+    fn on_mouse_move(&mut self, pt: DVec3) -> Option<crate::scene::model::wire_model::WireModel> {
+        self.pointer = Some(pt);
+        None
+    }
+
+    fn preview_extras(&self) -> Option<&dyn crate::command::PreviewExtras> {
+        Some(self)
+    }
+
+    fn preview_extras_mut(&mut self) -> Option<&mut dyn crate::command::PreviewExtras> {
+        Some(self)
+    }
+
+    fn pointer_path(&self) -> Option<&dyn crate::command::PointerPath> {
+        Some(self)
+    }
+
+    fn pointer_path_mut(&mut self) -> Option<&mut dyn crate::command::PointerPath> {
+        Some(self)
     }
 
     fn prompt(&self) -> String {
@@ -594,7 +755,6 @@ impl CadCommand for ParcelLayoutCommand {
                 }
                 Radius::Asking if !coordinate => match length(&typed).filter(|v| *v > 0.0) {
                     Some(r) => {
-                        self.last_radius = r;
                         self.radius = Radius::Direction(r);
                         Some(CmdResult::NeedPoint)
                     }
@@ -606,10 +766,11 @@ impl CadCommand for ParcelLayoutCommand {
                     Some(CmdResult::NeedPoint)
                 }
                 Radius::Degree => match degrees(&typed).filter(|v| *v > 0.0) {
-                    // Arc definition: the angle a 100-unit arc subtends.
+                    // Measured (curve calculator): arc definition, the
+                    // angle a unit arc of 100 feet subtends (30.480m in a
+                    // metric drawing).
                     Some(d) => {
-                        let r = 100.0 * 180.0 / (std::f64::consts::PI * d);
-                        self.last_radius = r;
+                        let r = unit_arc() * 180.0 / (std::f64::consts::PI * d);
                         self.radius = Radius::Direction(r);
                         Some(CmdResult::NeedPoint)
                     }
@@ -684,7 +845,6 @@ impl CadCommand for ParcelLayoutCommand {
                         if r <= 0.0 {
                             return CmdResult::ReportError(crate::t!("Invalid input").into_owned());
                         }
-                        self.last_radius = r;
                         self.radius = Radius::Direction(r);
                         CmdResult::NeedPoint
                     }
@@ -801,7 +961,7 @@ mod typed_unit_tests {
         c.points.push(DVec3::ZERO);
         let r = in_units(4, || c.on_text_input("2m"));
         assert!(matches!(r, Some(CmdResult::NeedPoint)));
-        assert_eq!(c.last_radius, 2000.0);
+        assert!(matches!(c.radius, Radius::Direction(r) if r == 2000.0));
         // A typed point with units at a pick is handed on as a point.
         let mut c = ParcelLayoutCommand::new(Tool::DeleteSub, 5.0);
         assert!(in_units(4, || c.on_text_input("2m,30cm")).is_none());
@@ -858,5 +1018,113 @@ impl CadCommand for DialogPickCommand {
 
     fn on_escape(&mut self) -> CmdResult {
         CmdResult::Dispatch(format!("{DIALOG_PICK} {}", self.what))
+    }
+}
+
+/// Renumber/Rename Parcels' path: `_PARCELRENUMBER <x y ...>` (a path's
+/// points) or `_PARCELRENUMBER P <handle ...>` (polylines), `S` for its
+/// Site window, `E` to end.
+pub const RENUMBER: &str = "_PARCELRENUMBER";
+
+/// The path Renumber takes the parcels along (measured: "Specify start
+/// point or [Polylines/Site]:", "End point or [Undo]:", Enter renumbers
+/// and asks "Start point:" for the next path; Enter there ends;
+/// Polylines: "Select polyline paths:").
+pub struct RenumberCommand {
+    points: Vec<DVec3>,
+    polylines: Option<Vec<document::Handle>>,
+    again: bool,
+}
+
+impl RenumberCommand {
+    pub fn new(again: bool) -> Self {
+        RenumberCommand { points: Vec::new(), polylines: None, again }
+    }
+}
+
+impl CadCommand for RenumberCommand {
+    fn name(&self) -> &'static str {
+        "EDITPARCELNUMBERS"
+    }
+
+    fn prompt(&self) -> String {
+        if self.polylines.is_some() {
+            return crate::t!("Select polyline paths:").into_owned();
+        }
+        match (self.points.is_empty(), self.again) {
+            (true, false) => crate::t!("Specify start point or [Polylines/Site]:"),
+            (true, true) => crate::t!("Start point:"),
+            (false, _) => crate::t!("End point or [Undo]:"),
+        }
+        .into_owned()
+    }
+
+    fn options(&self) -> Vec<CmdOption> {
+        let o = |label: &str, key: &str| CmdOption::new(label, key);
+        match (self.polylines.is_some(), self.points.is_empty(), self.again) {
+            (true, _, _) => Vec::new(),
+            (false, true, false) => vec![o("Polylines", "P"), o("Site", "S")],
+            (false, true, true) => Vec::new(),
+            (false, false, _) => vec![o("Undo", "U")],
+        }
+    }
+
+    fn input_kind(&self) -> InputKind {
+        InputKind::Point
+    }
+
+    fn needs_entity_pick(&self) -> bool {
+        self.polylines.is_some()
+    }
+
+    fn on_entity_pick(&mut self, handle: document::Handle, _pt: DVec3) -> CmdResult {
+        if let Some(list) = self.polylines.as_mut() {
+            if !list.contains(&handle) {
+                list.push(handle);
+            }
+        }
+        CmdResult::NeedPoint
+    }
+
+    fn on_point(&mut self, pt: DVec3) -> CmdResult {
+        if self.polylines.is_none() {
+            self.points.push(pt);
+        }
+        CmdResult::NeedPoint
+    }
+
+    fn on_text_input(&mut self, text: &str) -> Option<CmdResult> {
+        let typed = text.trim().to_uppercase();
+        if self.polylines.is_some() {
+            return None;
+        }
+        match (typed.as_str(), self.points.is_empty(), self.again) {
+            ("P" | "POLYLINES", true, false) => {
+                self.polylines = Some(Vec::new());
+                Some(CmdResult::NeedPoint)
+            }
+            ("S" | "SITE", true, false) => Some(CmdResult::Dispatch(format!("{RENUMBER} S"))),
+            ("U" | "UNDO", false, _) => {
+                self.points.pop();
+                Some(CmdResult::NeedPoint)
+            }
+            _ if is_typed_point(text) => None,
+            _ => Some(CmdResult::ReportError(crate::t!("Invalid option keyword.").into_owned())),
+        }
+    }
+
+    fn on_enter(&mut self) -> CmdResult {
+        if let Some(list) = &self.polylines {
+            if list.is_empty() {
+                return CmdResult::Done;
+            }
+            let handles: Vec<String> = list.iter().map(|h| format!("{:X}", h.value())).collect();
+            return CmdResult::Dispatch(format!("{RENUMBER} P {}", handles.join(" ")));
+        }
+        if self.points.len() < 2 {
+            return CmdResult::Done;
+        }
+        let coords: Vec<String> = self.points.iter().map(|p| format!("{} {}", p.x, p.y)).collect();
+        CmdResult::Dispatch(format!("{RENUMBER} {}", coords.join(" ")))
     }
 }

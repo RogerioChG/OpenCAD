@@ -42,7 +42,7 @@ fn start_apply(app: &mut OpenCADStudio, _text: &str, _i: usize) -> Option<Task<M
     Some(Task::none())
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["_AESIGAPPLY"], start: start_apply });
+inventory::submit!(crate::app::commands::AppCommandStart::internal(&["_AESIGAPPLY"], start_apply));
 
 /// The signal arrows of a drawing.
 pub(super) fn read_arrows(doc: &document::Document) -> Vec<Arrow> {
@@ -449,10 +449,10 @@ fn start_update(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Mess
     Some(Task::none())
 }
 
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AESOURCE"], start: start_source });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEDESTINATION"], start: start_destination });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEUPDATESIGREF"], start: start_update });
-inventory::submit!(crate::app::commands::AppCommandStart { names: &["AEMULTIBUS"], start: start_multibus });
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AESOURCE"], start_source));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEDESTINATION"], start_destination));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEUPDATESIGREF"], start_update));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEMULTIBUS"], start_multibus));
 
 // ── Carrying out ─────────────────────────────────────────────────────────
 

@@ -315,9 +315,10 @@ enum LispTask {
         event: &'static str,
         args: Vec<String>,
     },
-    /// Changed and erased objects from a host notification, for object reactors;
-    /// `all` when the host cannot say which objects changed.
+    /// Appended, changed and erased objects from a host notification, for object
+    /// and database reactors; `all` when the host cannot say which objects changed.
     FireObjectReactors {
+        added: Vec<u64>,
         modified: Vec<u64>,
         deleted: Vec<u64>,
         all: bool,
@@ -511,6 +512,7 @@ fn fire_reactor_event(env: &mut std::rc::Rc<std::cell::RefCell<Env>>, event: &st
 }
 
 struct ObjectChanges<'a> {
+    added: &'a [u64],
     modified: &'a [u64],
     deleted: &'a [u64],
     all: bool,
@@ -528,6 +530,20 @@ fn fire_object_events(
 ) -> Vec<String> {
     use lisp_cad::reactors;
     let mut errors = Vec::new();
+    // Database reactors (vlr-acdb-reactor): a changed object fires only when its
+    // data differs from `prints`, so the echo of a callback's own edit does not
+    // fire it again. Read before the object reactors below update `prints`.
+    // ponytail: a callback that appends on :vlr-objectAppended loops, as it would elsewhere.
+    let db_modified: Vec<u64> = if reactors::wants(":VLR-OBJECTMODIFIED") {
+        changes
+            .modified
+            .iter()
+            .copied()
+            .filter(|h| fingerprint(*h).is_some_and(|now| prints.get(h) != Some(&now)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for h in reactors::watched_owners(":VLR-ERASED") {
         if changes.deleted.contains(&h) {
             errors.extend(reactors::fire_object(env, h, ":VLR-ERASED", Value::Nil));
@@ -556,12 +572,32 @@ fn fire_object_events(
             }
         }
     }
+    // (callback reactor (list database ename)), as other CAD programs call it.
+    let data = |h: u64| Value::from_slice(&[Value::VlaObject(lisp_cad::activex::VLA_DOC), Value::Ename(h)]);
+    if reactors::wants(":VLR-OBJECTAPPENDED") {
+        for &h in changes.added {
+            errors.extend(reactors::fire_editor(env, ":VLR-OBJECTAPPENDED", data(h)));
+        }
+    }
+    for &h in &db_modified {
+        errors.extend(reactors::fire_editor(env, ":VLR-OBJECTMODIFIED", data(h)));
+    }
+    for h in db_modified {
+        if let Some(now) = fingerprint(h) {
+            prints.insert(h, now);
+        }
+    }
+    if reactors::wants(":VLR-OBJECTERASED") {
+        for &h in changes.deleted {
+            errors.extend(reactors::fire_editor(env, ":VLR-OBJECTERASED", data(h)));
+        }
+    }
     errors
 }
 
 /// Queues object changes for `tab_id`'s object reactors on the LISP worker.
-pub(crate) fn queue_object_changes(tab_id: u64, modified: Vec<u64>, deleted: Vec<u64>, all: bool) {
-    let task = LispTask::FireObjectReactors { modified, deleted, all };
+pub(crate) fn queue_object_changes(tab_id: u64, added: Vec<u64>, modified: Vec<u64>, deleted: Vec<u64>, all: bool) {
+    let task = LispTask::FireObjectReactors { added, modified, deleted, all };
     let _ = get_task_tx().send(LispTask::WithTab { tab_id, task: Box::new(task) });
 }
 
@@ -962,7 +998,7 @@ fn get_task_tx() -> &'static std::sync::mpsc::Sender<LispTask> {
                                 close_leaked_undo_marks(&global_bridge);
                                 flush_lisp_output();
                             }
-                            LispTask::FireObjectReactors { modified, deleted, all } => {
+                            LispTask::FireObjectReactors { added, modified, deleted, all } => {
                                 crate::context::set_worker_tx(None);
                                 global_bridge.lock().unwrap_or_else(|e| e.into_inner()).reset_stream();
                                 begin_host_dirty_batch(&global_bridge);
@@ -970,7 +1006,7 @@ fn get_task_tx() -> &'static std::sync::mpsc::Sender<LispTask> {
                                     global_bridge.lock().ok()?.ent_get(h, None).ok().map(|recs| format!("{recs:?}"))
                                 };
                                 let prints = owner_prints.entry(active_tab).or_default();
-                                let changes = ObjectChanges { modified: &modified, deleted: &deleted, all };
+                                let changes = ObjectChanges { added: &added, modified: &modified, deleted: &deleted, all };
                                 for e in fire_object_events(&mut env, prints, &fingerprint, changes) {
                                     emit_interactive_output(&e);
                                 }
@@ -5370,6 +5406,44 @@ impl CadBridge for OpenCadRustBridge {
         Ok(())
     }
 
+    fn layout_object(&self, layout: &str) -> Option<Vec<(i16, DxfValue)>> {
+        use ocs_plugin_api::host::document::objects::ObjectType;
+        with_document(|doc| {
+            let handle = doc.objects.iter().find_map(|(handle, object)| match object {
+                ObjectType::Layout(l) if l.name.eq_ignore_ascii_case(layout) => Some(handle.value()),
+                _ => None,
+            })?;
+            dynamic_blocks::object_to_dxf(doc, handle)
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn set_layout_plot(&mut self, layout: &str, groups: &[(i16, DxfValue)]) -> Result<(), String> {
+        let (mut texts, mut reals, mut ints) = (Vec::new(), Vec::new(), Vec::new());
+        for (code, value) in groups {
+            match (code, value) {
+                (1 | 2 | 4 | 6 | 7, DxfValue::Str(text)) => texts.push((*code, text.clone())),
+                (40..=49 | 140..=149, DxfValue::Real(r)) => reals.push((*code, *r)),
+                (40..=49 | 140..=149, DxfValue::Int(n)) => reals.push((*code, *n as f64)),
+                (70..=77, DxfValue::Int(n)) => {
+                    let n = i16::try_from(*n).map_err(|_| format!("group {code} is out of range: {n}"))?;
+                    ints.push((*code, n));
+                }
+                // The object's name, owner, subclass and reactor groups.
+                (-1 | 0 | 5 | 100 | 102 | 330 | 360, _) => {}
+                _ => return Err(format!("group {code} is not a page setup group")),
+            }
+        }
+        self.flush_host_writes_now();
+        table_op(ocs_plugin_api::host::TableOperation::LayoutSetPlotSettings {
+            name: layout.to_owned(),
+            texts,
+            reals,
+            ints,
+        })
+    }
+
     fn layout_names(&self) -> Vec<String> {
         use ocs_plugin_api::host::document::objects::ObjectType;
         with_host(|h| {
@@ -5600,6 +5674,11 @@ impl CadBridge for OpenCadRustBridge {
             // A layer lock or rename must see the entity edits queued before it.
             self.flush_host_writes_now();
             return self.mod_table_record(handle_val, &table, &name, elist);
+        }
+        if let Some(layout) = layout_named_by(handle_val) {
+            // A LAYOUT object: its page setup groups go to the host.
+            let groups = lisp_cad::plot_settings_part(elist).to_vec();
+            return self.set_layout_plot(&layout, &groups);
         }
         let mut handle = Handle::new(handle_val);
         let mut attrib_idx: Option<usize> = None;
@@ -7934,6 +8013,17 @@ fn layer_in_host(h: &mut dyn ocs_plugin_api::host::HostApi, name: &str) -> bool 
 }
 
 /// One symbol table operation in the host, its refusal as the error text.
+/// The name of the layout whose LAYOUT object `handle` is.
+fn layout_named_by(handle: u64) -> Option<String> {
+    use ocs_plugin_api::host::document::objects::ObjectType;
+    with_document(|doc| match doc.objects.get(&Handle::new(handle)) {
+        Some(ObjectType::Layout(l)) => Some(l.name.clone()),
+        _ => None,
+    })
+    .ok()
+    .flatten()
+}
+
 fn table_op(operation: ocs_plugin_api::host::TableOperation) -> Result<(), String> {
     with_host(|h| block_objects::table_op_synced(h, operation))
         .map_err(|e| e.to_string())?
@@ -10275,7 +10365,7 @@ mod tests {
         let fingerprint = |h: u64| mock.lock().ok()?.ent_get(h, None).ok().map(|recs| format!("{recs:?}"));
         let mut prints = HashMap::new();
         let mut fire = |env: &mut std::rc::Rc<std::cell::RefCell<Env>>, modified: &[u64], deleted: &[u64], all: bool| {
-            let changes = ObjectChanges { modified, deleted, all };
+            let changes = ObjectChanges { added: &[], modified, deleted, all };
             assert!(fire_object_events(env, &mut prints, &fingerprint, changes).is_empty());
         };
         fire(&mut env, &[p], &[], false);
