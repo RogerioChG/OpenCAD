@@ -9819,6 +9819,8 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "IDs assigned to %{count} electrical object(s) (%{duplicates} copied ID(s) renewed); %{held} ladder part(s) held back: they could not be told apart from a copy. Erase or redraw the stray parts and run AEASSIGNIDS again." => Some(("electrical-cmd", "ids-partial")),
         "%{added} dot(s) added, %{removed} removed." => Some(("electrical-cmd", "dots-updated")),
         "Drawing Properties" => Some(("electrical-cmd", "drawing-properties")),
+        "Project Manager" => Some(("electrical-cmd", "project-manager")),
+        "Open Project" => Some(("electrical-cmd", "open-project")),
         "Installation" => Some(("electrical-cmd", "installation")),
         "Ladder defaults" => Some(("electrical-cmd", "ladder-defaults")),
         "Rung spacing" => Some(("electrical-cmd", "rung-spacing")),
