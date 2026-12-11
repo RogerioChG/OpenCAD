@@ -70,7 +70,7 @@ fn check(name: &str) -> Vec<String> {
 
 #[test]
 fn every_registered_name_starts_and_escape_ends_it() {
-    // HELP, DONATE, REPORT and others open a web page.
+    // HELP, REPORT and others open a web page.
     const { assert!(!crate::sys::OPENS_EXTERNALLY) };
     let names = registered_names();
     assert!(

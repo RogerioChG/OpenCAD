@@ -760,17 +760,6 @@ pub struct VideoEntry {
     pub thumb: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct DiscussionEntry {
-    pub number: u64,
-    pub title: String,
-    pub url: String,
-    pub author: String,
-    pub updated_at: String,
-    #[serde(default)]
-    pub pinned: bool,
-}
-
 /// Quad display-option messages, shared by the Options window, the status
 /// bar's QUAD popup and the `SETVAR` reflection of the quad sysvars. Kept
 /// here (next to the other quad glue) and re-exported via
@@ -2099,12 +2088,8 @@ pub enum StartPageMsg {
     StartSectionSelect(StartSection),
     /// Open (true) or close the start page's template list.
     StartTemplates(bool),
-    /// Patreon supporters fetched at boot for the Start page (name, USD cents).
-    PatronsFetched(Result<Vec<(String, i64)>, String>),
     /// Tutorial-playlist videos fetched at boot for the Start page.
     VideosFetched(Result<Vec<VideoEntry>, String>),
-    /// GitHub Discussions fetched at boot for the Start page.
-    DiscussionsFetched(Result<Vec<DiscussionEntry>, String>),
     /// Set how many recent documents to keep (persisted).
     Limit(usize),
     View(RecentView),

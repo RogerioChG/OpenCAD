@@ -129,6 +129,7 @@ pub fn view<'a>(
     // to the middle of the room between the two ends. A collapsed search box
     // that opens for a moment then draws over the name instead of moving it.
     let buttons = layout();
+    let product = format!("— {}", ocs_base::APP_DISPLAY_NAME);
     let title_w = {
         let font = iced::Font::default();
         let width = |s: &str| crate::ui::ribbon::text_width(s, ui_text::UI_LARGE, font);
@@ -137,13 +138,13 @@ pub fn view<'a>(
         } else {
             0.0
         };
-        dot + width(name) + 6.0 + width("— Open CAD Studio")
+        dot + width(name) + 6.0 + width(&product)
     };
     let (left, right) = room.sides(title_w);
     // Short of room, the product's name gives way whole, never as "— Op…".
     if !room.window.is_finite() || room.window - left - right >= title_w {
         title = title.push(
-            text("— Open CAD Studio")
+            text(product)
                 .size(ui_text::UI_LARGE)
                 .wrapping(text::Wrapping::None)
                 .style(|theme: &Theme| text::Style {

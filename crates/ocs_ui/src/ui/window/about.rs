@@ -103,6 +103,41 @@ pub fn architecture_name() -> &'static str {
     }
 }
 
+/// The project this edition is based on, credited in the About window.
+pub const UPSTREAM_REPO_URL: &str = "https://github.com/HakanSeven12/OpenCADStudio";
+/// This edition's own repository (source code, issues and releases).
+pub const FORK_REPO_URL: &str = "https://github.com/RogerioChG/OpenCADStudio";
+
+/// Credits for the original project and the licence this edition keeps.
+fn credits<'a>(width: Length) -> Element<'a, Message> {
+    let open = |url: &str| {
+        Message::FileOpen(crate::ui::messages::FileOpenMsg::OpenUrl(url.to_string()))
+    };
+    container(
+        column![
+            text(t!("Credits")).size(13).style(primary_style),
+            text(t!("Based on Open CAD Studio by Hakan Seven and contributors.")).size(12),
+            text(t!(
+                "This edition adds Electrical and Mechanical tools and the Brazilian Portuguese translation."
+            ))
+            .size(12),
+            text(t!("Licensed under the GNU GPL v3.0 or later."))
+                .size(11)
+                .style(muted_style),
+            row![
+                dialog_button(t!("Original project"), open(UPSTREAM_REPO_URL), false),
+                dialog_button(t!("Source code of this edition"), open(FORK_REPO_URL), false),
+            ]
+            .spacing(8),
+        ]
+        .spacing(6),
+    )
+    .padding([10, 12])
+    .width(width)
+    .style(surface_style)
+    .into()
+}
+
 /// The text `Copy Info` puts on the clipboard: everything a bug report needs
 /// about the build and the machine, including which graphics backend the
 /// resolver picked and why.
@@ -111,9 +146,11 @@ pub fn report(build: &ocs_base::BuildInfo) -> String {
     let sys = system_info();
     #[allow(unused_mut)]
     let mut out = format!(
-        "Open CAD Studio v{}\nRevision: {}\nCommit date: {}\nProfile: {}\nFeatures: {}\n\n\
+        "{} v{}\nBased on: Open CAD Studio\nEdition: {}\nRevision: {}\nCommit date: {}\nProfile: {}\nFeatures: {}\n\n\
          [System]\nOS: {} ({} {})\nCPU: {}\nLogical processors: {}\nRAM: {} total, {} available\n",
+        ocs_base::APP_DISPLAY_NAME,
         build.full_version,
+        FORK_REPO_URL,
         build.revision,
         build.commit_date,
         build.profile,
@@ -198,7 +235,7 @@ pub fn view_window(
         row![
             logo,
             column![
-                text("Open CAD Studio").size(28).style(primary_style),
+                text(ocs_base::APP_DISPLAY_NAME).size(28).style(primary_style),
                 text(t!("CAD application for Architecture & Engineering"))
                     .size(11)
                     .style(muted_style),
@@ -250,6 +287,7 @@ pub fn view_window(
             metadata,
             build_info,
             system,
+            credits(row_width),
             row![Space::new().width(content_width), copy]
                 .width(sizing.width)
                 .align_y(iced::Center),

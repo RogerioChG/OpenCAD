@@ -135,12 +135,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-      # `scripts/test_site.py` already invokes `scripts/test_site.cjs` against
-      # its freshly assembled site directory.
       - name: Run repository script checks
         run: |
           python3 scripts/test_release.py
-          python3 scripts/test_site.py
           python3 tools/wiki/test_build.py
 
       # Informational until pre-existing duplicate keys / missing entries in

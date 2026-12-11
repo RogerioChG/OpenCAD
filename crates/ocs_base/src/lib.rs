@@ -7,6 +7,12 @@ extern crate rfd_android as rfd;
 
 /// The application's display version (2026.47, 2026.47.1).
 pub const APP_VERSION: &str = env!("OCS_APP_VERSION");
+/// The product name shown to users. This edition is a fork of Open CAD
+/// Studio; internal identifiers (crates, binary, config folder) keep the
+/// upstream names so syncing with upstream stays cheap.
+pub const APP_DISPLAY_NAME: &str = "OpenCAD";
+/// Short form of [`APP_DISPLAY_NAME`].
+pub const APP_SHORT_NAME: &str = "OCD";
 
 /// What the application binary was built from, for its reports and its
 /// About window: the full version with build metadata, the source revision,

@@ -61,16 +61,7 @@ def outputs():
     localized = {path.parent.name: labels(path)
                  for path in sorted((ROOT / 'locales').glob('*/opencadstudio.ftl'))}
     english = localized['en-US']
-    yield ROOT / 'web/locale-labels.json', json.dumps(
-        {locale: {key: text[key] for key in ('title', 'loading')}
-         for locale, text in localized.items()}, ensure_ascii=False, indent=2) + '\n'
-
-    page = ROOT / 'web-app.html'
-    content = re.sub(r'<title>[^<]*</title>',
-                     f'<title>{html.escape(english["title"])}</title>', page.read_text())
-    content = re.sub(r'(<div class="sub"[^>]*>)[^<]*(</div>)',
-                     lambda match: match[1] + html.escape(english['loading']) + match[2], content)
-    yield page, content
+    # No web build in this edition: no web-app.html or locale-labels.json.
 
     desktop = ROOT / 'packaging/OpenCADStudio.desktop'
     lines = [line for line in desktop.read_text().splitlines()

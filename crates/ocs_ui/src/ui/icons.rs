@@ -471,7 +471,7 @@ impl<M> Widget<M, Theme, Renderer> for SemanticIcon<'_> {
 
 // ── Application logo ──────────────────────────────────────────────────────
 
-/// The logo's letters alone: its four letter shapes, without the
+/// The logo's letters alone: its three letter shapes, without the
 /// background, the crosshair and the corner stripes.
 fn logo_letters() -> &'static [u8] {
     static LETTERS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
@@ -483,7 +483,7 @@ fn logo_letters() -> &'static [u8] {
             .map(|rest| format!("<path{}/>", &rest[..rest.find("/>").unwrap_or(rest.len())]))
             .collect();
         format!(
-            r#"<svg width="724" height="292" viewBox="110 192 724 292" fill="none" xmlns="http://www.w3.org/2000/svg">{paths}</svg>"#
+            r#"<svg width="700" height="292" viewBox="110 192 700 292" fill="none" xmlns="http://www.w3.org/2000/svg">{paths}</svg>"#
         )
         .into_bytes()
     })
@@ -1478,7 +1478,7 @@ mod tests {
             assert!(!svg.contains(original), "{original} is left");
         }
         let letters = std::str::from_utf8(super::logo_letters()).unwrap();
-        assert_eq!(letters.matches("<path").count(), 4);
+        assert_eq!(letters.matches("<path").count(), 3);
         assert!(!letters.contains("<rect"));
     }
 

@@ -1,4 +1,4 @@
-//! Reproducible flat BOM baseline; see docs/mechanical/F0_BENCHMARK.md.
+//! Reproducible flat BOM baseline; see F0_BENCHMARK.md in the workspace docs (outside this repository).
 //! No IO/UI/codec dependencies and no performance pass/fail threshold.
 use ocs_mechanical::{
     BomItemNumber, BomKey, BomRow, DefinitionId, MechanicalDocument, OccurrenceId, PartDefinition,

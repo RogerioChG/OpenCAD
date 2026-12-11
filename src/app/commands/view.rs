@@ -966,34 +966,6 @@ inventory::submit!(crate::command::CommandStart {
     },
 });
 
-fn start_donate(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Option<Task<Message>> {
-    app.command_line
-        .push_info(crate::t!("Opening Patreon page...").as_ref());
-    Some(crate::sys::open_url(
-        "https://patreon.com/HakanSeven12",
-        app.windows.main_window,
-    ))
-}
-
-inventory::submit!(crate::app::commands::AppCommandStart {
-    names: &["DONATE"],
-    start: start_donate,
-});
-
-fn start_webversion(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Option<Task<Message>> {
-    app.command_line
-        .push_info(crate::t!("Opening OCS Web...").as_ref());
-    Some(crate::sys::open_url(
-        "https://hakanseven12.github.io/OpenCADStudio/",
-        app.windows.main_window,
-    ))
-}
-
-inventory::submit!(crate::app::commands::AppCommandStart {
-    names: &["WEBVERSION"],
-    start: start_webversion,
-});
-
 /// ── DWGPROPS — Drawing Properties dialog ─────────────────────
 fn start_dwgprops(app: &mut OpenCADStudio, command_text: &str, _i: usize) -> Option<Task<Message>> {
     app.open_drawing_properties();
@@ -1030,7 +1002,7 @@ fn start_report(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Opti
         crate::sys::platform_info(),
     );
     let url = format!(
-        "https://github.com/HakanSeven12/OpenCADStudio/issues/new?body={}",
+        "https://github.com/RogerioChG/OpenCADStudio/issues/new?body={}",
         crate::sys::percent_encode(&body)
     );
     app.command_line
@@ -1113,7 +1085,7 @@ fn start_changelog(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> O
     app.command_line
         .push_info(crate::t!("Opening release notes...").as_ref());
     Some(crate::sys::open_url(
-        "https://github.com/HakanSeven12/OpenCADStudio/releases",
+        "https://github.com/RogerioChG/OpenCADStudio/releases",
         app.windows.main_window,
     ))
 }

@@ -555,12 +555,6 @@ pub fn view_window<'a>(
                         switch(prefs.start_tutorials)
                             .on_toggle(|v0| Message::Options(OptionsMsg::StartTutorialsChanged(v0))),
                     ),
-                    Setting::new(
-                        crate::tr!("options", "start-discussions"),
-                        switch(prefs.start_discussions).on_toggle(|v0| {
-                            Message::Options(OptionsMsg::StartDiscussionsChanged(v0))
-                        }),
-                    ),
                 ],
             ),
             Section::new(

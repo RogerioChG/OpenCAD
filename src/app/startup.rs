@@ -14,16 +14,7 @@ impl OpenCADStudio {
             self.pending.pending_startup_modals
                 .push_back(ModalKind::AssocPrompt);
         }
-        // Automation sessions (#1349): once control traffic has arrived (or a
-        // web host opted in at boot) while control is enabled, the donation
-        // prompt is suppressed — a modal would block every automated
-        // operation until a client closed it by hand.
-        if self.prefs.donation_prompt_version != env!("OCS_APP_VERSION")
-            && !(self.control.enabled && self.control.automation_seen)
-        {
-            self.pending.pending_startup_modals
-                .push_back(ModalKind::DonationPrompt);
-        }
+        // This build has no donation prompt.
         self.show_next_startup_modal();
     }
 
@@ -171,7 +162,6 @@ pub(crate) fn gpu_platform_hint() -> String {
 #[cfg(test)]
 mod tests {
     use crate::ui::messages::UpdateMsg;
-    use crate::ui::messages::ModalMsg;
     use super::*;
     use crate::app::{config::AppConfig, Message};
     use iced::wgpu;
@@ -223,75 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn donation_prompt_persists_once_per_version() {
-        let mut app = OpenCADStudio::new_for_test();
-        // Older settings have no donation version; headless construction never prompts.
-        app.apply_config(serde_json::from_str::<AppConfig>("{}").unwrap());
-        assert!(app.active_modal.is_none());
-        assert!(app.pending.pending_startup_modals.is_empty());
-        app.prefs.default_assoc_prompted = true;
-        app.queue_startup_prompts();
-        assert_eq!(app.active_modal, Some(ModalKind::DonationPrompt));
-        assert!(app.prefs.donation_prompt_version.is_empty());
-
-        let _ = app.update(Message::Modal(ModalMsg::ContentResized(iced::Size::new(540.0, 280.0))));
-        let saved = serde_json::to_string(&app.current_config()).unwrap();
-        let _ = app.update(Message::CloseModal);
-        assert!(app.active_modal.is_none());
-
-        let mut restarted = OpenCADStudio::new_for_test();
-        restarted.apply_config(serde_json::from_str(&saved).unwrap());
-        restarted.queue_startup_prompts();
-        assert_eq!(restarted.prefs.donation_prompt_version, env!("OCS_APP_VERSION"));
-        assert!(restarted.active_modal.is_none());
-
-        restarted.prefs.donation_prompt_version = "previous-release".to_string();
-        restarted.queue_startup_prompts();
-        assert_eq!(restarted.active_modal, Some(ModalKind::DonationPrompt));
-        let _ = restarted.update(Message::CommandLine(crate::ui::command_line::CommandLineMsg::Escape));
-        assert!(restarted.active_modal.is_none());
-        assert_eq!(restarted.prefs.donation_prompt_version, env!("OCS_APP_VERSION"));
-        let _ = restarted.update(Message::Noop);
-        assert!(restarted.active_modal.is_none());
-    }
-
-    #[test]
-    fn automation_sessions_skip_the_donation_prompt() {
-        // First control contact drops a still-queued donation prompt and
-        // stops later queueing while control stays enabled (#1349).
-        let mut app = OpenCADStudio::new_for_test();
-        app.prefs.default_assoc_prompted = true;
-        app.queue_startup_prompts();
-        assert_eq!(app.active_modal, Some(ModalKind::DonationPrompt));
-        let _ = app.update(Message::CloseModal);
-        app.prefs.donation_prompt_version = "previous-release".to_string();
-        app.pending.pending_startup_modals
-            .push_back(ModalKind::DonationPrompt);
-        let _ = app.control_request(serde_json::json!({"op":"state"}));
-        assert!(app.pending.pending_startup_modals.is_empty());
-        app.queue_startup_prompts();
-        assert_ne!(app.active_modal, Some(ModalKind::DonationPrompt));
-
-        // A still-queued (not yet shown) prompt is dropped on first contact.
-        let mut queued = OpenCADStudio::new_for_test();
-        queued.prefs.default_assoc_prompted = true;
-        queued.prefs.donation_prompt_version = "previous-release".to_string();
-        queued
-            .pending.pending_startup_modals
-            .push_back(ModalKind::DonationPrompt);
-        let _ = queued.control_request(serde_json::json!({"op":"state"}));
-        queued.queue_startup_prompts();
-        assert_ne!(queued.active_modal, Some(ModalKind::DonationPrompt));
-
-        // A prompt already on screen is left for its reader; clients close
-        // it themselves, and a session with no control traffic still prompts.
-        let mut human = OpenCADStudio::new_for_test();
-        human.prefs.default_assoc_prompted = true;
-        human.queue_startup_prompts();
-        assert_eq!(human.active_modal, Some(ModalKind::DonationPrompt));
-    }
-
-    #[test]
     fn startup_dialogs_wait_their_turn_and_preserve_unseen_prompts() {
         let mut app = OpenCADStudio::new_for_test();
         app.apply_config(AppConfig::default());
@@ -305,18 +226,15 @@ mod tests {
             },
         ))));
         assert_eq!(app.active_modal, Some(ModalKind::AssocPrompt));
-        let _ = app.update(Message::FileAssociation(crate::ui::messages::FileAssociationMsg::No));
-        assert_eq!(app.active_modal, Some(ModalKind::DonationPrompt));
-
-        // A file-recovery dialog may interrupt startup before the first frame.
+        // A file-recovery dialog may interrupt startup before the first frame;
+        // the update notice still waits for it.
         app.active_modal = Some(ModalKind::Recovery);
         let _ = app.update(Message::CloseModal);
-        assert_eq!(app.active_modal, Some(ModalKind::DonationPrompt));
-        assert!(app.prefs.donation_prompt_version.is_empty());
-        let _ = app.update(Message::Modal(ModalMsg::ContentResized(iced::Size::new(540.0, 280.0))));
-        assert_eq!(app.prefs.donation_prompt_version, env!("OCS_APP_VERSION"));
-        let _ = app.update(Message::CloseModal);
+        assert_eq!(app.active_modal, Some(ModalKind::AssocPrompt));
+        let _ = app.update(Message::FileAssociation(crate::ui::messages::FileAssociationMsg::No));
+        // This build queues no donation prompt.
         assert_eq!(app.active_modal, Some(ModalKind::UpdateNotice));
+        assert!(app.prefs.donation_prompt_version.is_empty());
         let _ = app.update(Message::Update(UpdateMsg::NoticeClose));
         assert!(app.active_modal.is_none());
         assert!(app.pending.pending_startup_modals.is_empty());

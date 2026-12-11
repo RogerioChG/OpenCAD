@@ -259,7 +259,6 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `CUTBASE` | — | Menu: Cut with Base Point. |
 | `CUTCLIP` | `CX` | Copies selected entities to clipboard and immediately erases them from drawing. |
 | `DIVIDE` | `DIV` | Places evenly spaced point objects or blocks along the length of an entity. *Tip:* Does not physically cut the object; it inserts point nodes. Use the Blo (B) option to insert repeating symbols along a curve. |
-| `DONATE` | — | Ribbon: Donate. |
 | `DONUT` | `DO` | Draws a filled circle or solid wide ring by specifying inside and outside diameters. *Tip:* Set inside diameter to 0 to create a solid filled circular dot (commonly used for electrical terminal points). |
 | `ELLIPSE` | `EL` | Creates an ellipse or an elliptical arc using major and minor axes. *Tip:* Type A to create an elliptical arc. Set PELLIPSE system variable to 1 if you want the ellipse created as a true polyline. |
 | `ELLIPSE_ARC` | — | Elliptical arc. † |
@@ -755,7 +754,6 @@ Use `AEPROJECT` para o Gerenciador. Com sessão de projeto ativa, `AEXREF` e `AE
 | `UOSNAP1` | — | User object-snap option on. † |
 | `USERI` | — | Edit a USERI1..USERI5 / USERR1..USERR5 slot. Lets the user store drawing-scoped scalars (and save them through round-trip) even though we don't have a LISP / DIESEL runtime yet. USERI 1 42 → header.user_int1 = 42 USERR 3 1.5e-3 → header.user_real3 = 0.0015. |
 | `USERR` | — | User real variable (USERR1–5). † |
-| `WEBVERSION` | — | Opens the web version. † |
 | `XDATA` | — | Read/write extended entity data XDATA LIST — show all xdata records on selected entities XDATA SET <app> <str> — append a string xdata value for <app> XDATA CLEAR — remove all xdata from selected entities XDATA CLEAR <app> — remove xdata for a specific application. |
 
 ### View & Navigation (47)

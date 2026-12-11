@@ -1252,9 +1252,6 @@ pub(crate) struct AppWindows {
 
 /// What the Start page fetched: supporters, videos, discussions and recent-file thumbnails.
 pub(crate) struct StartFeeds {
-    /// Recent Patreon supporters shown on the Start page (name, USD cents),
-    /// fetched once at boot, highest payment first.
-    patrons: Vec<(String, i64)>,
     /// Tutorial-playlist videos for the Start page: seeded from the on-disk
     /// cache at boot, refreshed by a live playlist fetch.
     videos: Vec<crate::videos::VideoEntry>,
@@ -1263,10 +1260,6 @@ pub(crate) struct StartFeeds {
     video_thumbs: std::collections::HashMap<String, iced::widget::image::Handle>,
     /// True while the boot-time playlist fetch is still in flight.
     videos_loading: bool,
-    /// GitHub Discussions shown on the Start page, with pinned entries first.
-    discussions: Vec<crate::discussions::DiscussionEntry>,
-    /// True while the boot-time Discussions refresh is still in flight.
-    discussions_loading: bool,
 }
 
 
@@ -2980,12 +2973,9 @@ impl OpenCADStudio {
                 main_window: None,
             },
             start_feeds: StartFeeds {
-                patrons: Vec::new(),
                 videos: Vec::new(),
                 video_thumbs: std::collections::HashMap::new(),
                 videos_loading: false,
-                discussions: Vec::new(),
-                discussions_loading: false,
             },
             doc_tabs_ui: DocTabsUi {
                 hovered_doc_tab: None,
@@ -4291,14 +4281,6 @@ impl OpenCADStudio {
         };
         #[cfg(target_arch = "wasm32")]
         let plugin_failures = Task::none();
-        // Fetch the Patreon supporters list once at boot for the Start page.
-        #[cfg(not(target_arch = "wasm32"))]
-        let patrons_fetch = Task::perform(
-            async { crate::patreon::fetch_patrons() },
-            |v0| Message::StartPage(StartPageMsg::PatronsFetched(v0)),
-        );
-        #[cfg(target_arch = "wasm32")]
-        let patrons_fetch = Task::none();
         // Tutorial videos: show the on-disk cache instantly, refresh from the
         // live playlist in the background. Nothing ships in the binary. The
         // fetch runs on its own OS thread — its several sequential HTTP
@@ -4322,26 +4304,6 @@ impl OpenCADStudio {
         };
         #[cfg(target_arch = "wasm32")]
         let videos_fetch = Task::none();
-        // GitHub Discussions: seed from the last successful fetch, then refresh
-        // the public feed and pinned section on a background thread.
-        #[cfg(not(target_arch = "wasm32"))]
-        let discussions_fetch = {
-            s.start_feeds.discussions = crate::discussions::load_cached();
-            s.start_feeds.discussions_loading = true;
-            let (tx, rx) = iced::futures::channel::oneshot::channel();
-            std::thread::spawn(move || {
-                let _ = tx.send(crate::discussions::fetch_discussions());
-            });
-            Task::perform(
-                async move {
-                    rx.await
-                        .unwrap_or_else(|_| Err("discussion fetch thread died".into()))
-                },
-                |v0| Message::StartPage(StartPageMsg::DiscussionsFetched(v0)),
-            )
-        };
-        #[cfg(target_arch = "wasm32")]
-        let discussions_fetch = Task::none();
         // Recent-file thumbnails: decoded off-thread — parsing every recent
         // DWG's preview on the boot path held the first frame back.
         let thumbs_fetch = s.refresh_recent_thumbs();
@@ -4353,9 +4315,7 @@ impl OpenCADStudio {
                 focus_cmd,
                 cli_open,
                 script,
-                patrons_fetch,
                 videos_fetch,
-                discussions_fetch,
                 thumbs_fetch,
                 plugin_failures,
             ]),
@@ -4396,16 +4356,8 @@ impl OpenCADStudio {
             Task::done(Message::Platform(crate::ui::messages::PlatformMsg::PollWebFonts)),
             Task::done(Message::Platform(crate::ui::messages::PlatformMsg::ApplyWebFont(primary_font))),
         ]);
-        // Web can't reach the Patreon API directly (CORS); fetch the CI-built
-        // supporters.json served on the same origin instead.
-        let patrons = Task::perform(crate::patreon::fetch_patrons_web(), |v0| Message::StartPage(StartPageMsg::PatronsFetched(v0)));
         s.start_feeds.videos_loading = true;
         let videos = Task::perform(crate::videos::fetch_playlist_web(), |v0| Message::StartPage(StartPageMsg::VideosFetched(v0)));
-        s.start_feeds.discussions_loading = true;
-        let discussions = Task::perform(
-            crate::discussions::fetch_discussions_web(),
-            |v0| Message::StartPage(StartPageMsg::DiscussionsFetched(v0)),
-        );
         let thumbs_fetch = if embed_mode {
             Task::none()
         } else {
@@ -4470,9 +4422,7 @@ impl OpenCADStudio {
             Task::batch([
                 focus,
                 fonts,
-                patrons,
                 videos,
-                discussions,
                 thumbs_fetch,
                 autosave_scan,
                 deep_link,

@@ -79,33 +79,10 @@ pub enum Language {
 }
 
 impl Language {
-    pub const ALL: [Language; 25] = [
-        Language::System,
-        Language::EnUs,
-        Language::BgBg,
-        Language::PtBr,
-        Language::CsCz,
-        Language::NlNl,
-        Language::FrFr,
-        Language::FiFi,
-        Language::DeDe,
-        Language::ElGr,
-        Language::HuHu,
-        Language::ItIt,
-        Language::JaJp,
-        Language::KoKr,
-        Language::LoLa,
-        Language::PlPl,
-        Language::RuRu,
-        Language::ZhCn,
-        Language::EsEs,
-        Language::ZhTw,
-        Language::TrTr,
-        Language::HiIn,
-        Language::ArSa,
-        Language::ViVn,
-        Language::UzUz,
-    ];
+    /// The languages this edition ships: English and Brazilian Portuguese.
+    /// The other variants stay only so settings saved by an upstream build
+    /// still load; with no catalogue for them they fall back to English.
+    pub const ALL: [Language; 3] = [Language::System, Language::EnUs, Language::PtBr];
 
     fn requested(self) -> Vec<i18n_embed::unic_langid::LanguageIdentifier> {
         match self {
@@ -1097,23 +1074,6 @@ mod tests {
         }
     }
 
-    /// The text style windows read in Hungarian: "Styles in use", and the
-    /// MTEXT editor's oblique field named as the style manager names it
-    /// (#2413).
-    #[test]
-    fn the_text_style_labels_are_hungarian() {
-        let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
-        load_language(&loader, Language::HuHu).expect("Fluent resources must parse");
-        assert_eq!(
-            loader.get_attr("table-cmd", "styles-in-use"),
-            "Használt stílusok"
-        );
-        assert_eq!(
-            loader.get_attr("mtext-object-origin", "oblique"),
-            loader.get_attr("style-manager", "oblique-angle")
-        );
-    }
-
     #[test]
     fn quick_access_and_floating_panel_texts_are_translated_in_every_locale() {
         const KEYS: &[&str] = &[
@@ -1723,8 +1683,8 @@ mod tests {
     fn a_new_language_rerenders_and_reuses_per_language_memo_without_clearing() {
         let english = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
         load_language(&english, Language::EnUs).expect("English Fluent resources must parse");
-        let chinese = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
-        load_language(&chinese, Language::ZhCn).expect("Chinese Fluent resources must parse");
+        let portuguese = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+        load_language(&portuguese, Language::PtBr).expect("Portuguese Fluent resources must parse");
         let cache = RefCell::new(LanguageLabelMap::default());
         let source = "Draw";
         let english_label = cached_translation_with(
@@ -1736,10 +1696,10 @@ mod tests {
             "ribbon-tab",
             "draw",
         );
-        let chinese_label = cached_translation_with(
-            &chinese,
+        let portuguese_label = cached_translation_with(
+            &portuguese,
             &cache,
-            Language::ZhCn,
+            Language::PtBr,
             1,
             source,
             "ribbon-tab",
@@ -1755,9 +1715,9 @@ mod tests {
             "draw",
         );
         assert_eq!(english_label, "Draw");
-        assert_eq!(chinese_label, chinese.get_attr("ribbon-tab", "draw"));
+        assert_eq!(portuguese_label, portuguese.get_attr("ribbon-tab", "draw"));
         assert_ne!(
-            english_label, chinese_label,
+            english_label, portuguese_label,
             "the memo must serve the active language"
         );
         assert!(

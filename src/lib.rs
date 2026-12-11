@@ -34,7 +34,6 @@ pub use ocs_model::catalog;
 pub mod cli;
 pub use ocs_commands::command;
 pub use ocs_base::config;
-pub mod discussions;
 pub use ocs_model::display;
 pub use ocs_model::entities;
 pub use ocs_commands::entity_creation;

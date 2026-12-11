@@ -1122,8 +1122,6 @@ pub fn start_allowed(cmd: &str) -> bool {
             | "PLUGINS"
             | "PLUGINMANAGER"
             | "APPLOAD"
-            | "DONATE"
-            | "WEBVERSION"
             | "HELP"
             | "PERF"
             | "CUI"
@@ -1618,7 +1616,6 @@ inventory::submit!(crate::command::CommandRegistration {
         "SELECTPREVIOUS",
         "PSELECT",
         "DIMSTYLE",
-        "DONATE",
         "DRAWORDER",
         "DRAWORDER_FRONT",
         "DRAWORDER_BACK",
@@ -1776,7 +1773,6 @@ inventory::submit!(crate::command::CommandRegistration {
         "VS",
         "WB",
         "WBLOCK",
-        "WEBVERSION",
         "XA",
         "XATTACH",
         "XDATA",

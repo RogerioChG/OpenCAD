@@ -468,10 +468,10 @@ impl OpenCADStudio {
                 let info = crate::ui::window::about::report(&crate::BUILD_INFO);
                 crate::sys::clipboard_write(info)
             }
+            // This build has no donation page; the prompt is never queued.
             AboutMsg::DonationPromptDonate => {
                 self.close_active_modal();
-                self.dispatch_families("DONATE", self.active_tab)
-                    .unwrap_or_else(Task::none)
+                Task::none()
             }
         }
     }
@@ -1444,19 +1444,6 @@ impl OpenCADStudio {
                 }
                 Task::none()
             }
-            StartPageMsg::PatronsFetched(Ok(names)) => {
-                // Merge the hand-maintained supporters and rank everyone by
-                // amount (also sorts the web list, which arrives unsorted).
-                self.start_feeds.patrons = crate::patreon::merge_manual(names);
-                Task::none()
-            }
-            // No token / offline: still show any hand-maintained supporters
-            // (Start page shows a "Support on Patreon" prompt when empty).
-            StartPageMsg::PatronsFetched(Err(error)) => {
-                log::warn!("Start page supporters: {error}");
-                self.start_feeds.patrons = crate::patreon::merge_manual(Vec::new());
-                Task::none()
-            }
             StartPageMsg::VideosFetched(Ok(videos)) => {
                 self.start_feeds.videos_loading = false;
                 self.set_videos(videos);
@@ -1466,17 +1453,6 @@ impl OpenCADStudio {
             StartPageMsg::VideosFetched(Err(error)) => {
                 log::warn!("Start page videos: {error}");
                 self.start_feeds.videos_loading = false;
-                Task::none()
-            }
-            StartPageMsg::DiscussionsFetched(Ok(discussions)) => {
-                self.start_feeds.discussions_loading = false;
-                self.start_feeds.discussions = discussions;
-                Task::none()
-            }
-            // Offline: keep the native cache (web leaves the panel empty).
-            StartPageMsg::DiscussionsFetched(Err(error)) => {
-                log::warn!("Start page discussions: {error}");
-                self.start_feeds.discussions_loading = false;
                 Task::none()
             }
         }
