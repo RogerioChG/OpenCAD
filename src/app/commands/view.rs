@@ -1002,7 +1002,7 @@ fn start_report(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> Opti
         crate::sys::platform_info(),
     );
     let url = format!(
-        "https://github.com/RogerioChG/OpenCADStudio/issues/new?body={}",
+        "https://github.com/RogerioChG/OpenCAD/issues/new?body={}",
         crate::sys::percent_encode(&body)
     );
     app.command_line
@@ -1085,7 +1085,7 @@ fn start_changelog(app: &mut OpenCADStudio, _command_text: &str, _i: usize) -> O
     app.command_line
         .push_info(crate::t!("Opening release notes...").as_ref());
     Some(crate::sys::open_url(
-        "https://github.com/RogerioChG/OpenCADStudio/releases",
+        "https://github.com/RogerioChG/OpenCAD/releases",
         app.windows.main_window,
     ))
 }

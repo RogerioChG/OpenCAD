@@ -6,9 +6,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 const RELEASES_API: &str =
-    "https://api.github.com/repos/RogerioChG/OpenCADStudio/releases/latest";
+    "https://api.github.com/repos/RogerioChG/OpenCAD/releases/latest";
 /// Where the update notice sends the user: this fork's latest release.
-pub const DOWNLOAD_PAGE: &str = "https://github.com/RogerioChG/OpenCADStudio/releases/latest";
+pub const DOWNLOAD_PAGE: &str = "https://github.com/RogerioChG/OpenCAD/releases/latest";
 
 /// Give release assets time to propagate before offering an update.
 #[cfg(not(target_arch = "wasm32"))]

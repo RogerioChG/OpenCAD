@@ -106,7 +106,7 @@ pub fn architecture_name() -> &'static str {
 /// The project this edition is based on, credited in the About window.
 pub const UPSTREAM_REPO_URL: &str = "https://github.com/HakanSeven12/OpenCADStudio";
 /// This edition's own repository (source code, issues and releases).
-pub const FORK_REPO_URL: &str = "https://github.com/RogerioChG/OpenCADStudio";
+pub const FORK_REPO_URL: &str = "https://github.com/RogerioChG/OpenCAD";
 
 /// Credits for the original project and the licence this edition keeps.
 fn credits<'a>(width: Length) -> Element<'a, Message> {
