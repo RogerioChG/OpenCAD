@@ -60,6 +60,10 @@ pub(super) enum Request {
     Report { kind: el::reports::ReportKind, csv: Option<String> },
     Audit,
     ZoomTo(u64),
+    /// Gravar os tipos de fio (`AEWIRETYPE`) e criar as camadas que faltam.
+    WireTypes(el::settings::Settings),
+    /// Passar os fios `keys` para o tipo de fio da camada `layer` (`AECONVERTWIRETYPE`).
+    ConvertWireType { keys: Vec<u64>, layer: String },
 }
 
 /// Um pedido aguardando na [`DocQueue`] de um documento.
@@ -414,7 +418,76 @@ impl OpenCADStudio {
                 scene.select_entities(&[h(key)]);
                 scene.zoom_to_entities(&[h(key)]);
             }
+            Request::WireTypes(s) => {
+                self.el_undo(i, "AEWIRETYPE");
+                self.electrical_prepare(i);
+                if drawing::ensure_wire_type_layers(&mut self.tabs[i].scene.session.document, &s) {
+                    self.sync_layer_panel(i);
+                }
+                let snap = self.electrical_snapshot(i);
+                let e = drawing::settings_insert(&self.tabs[i].scene.session.document, snap.settings_insert, &s);
+                if snap.settings_insert.is_some() {
+                    self.el_update(i, e);
+                } else {
+                    self.el_add(i, vec![e]);
+                }
+                self.el_say(crate::t!("Wire types saved: %{count} type(s); default %{type}.", count = commands::wire_type_choices(&s).len(), type = s.default_wire_layer()));
+            }
+            Request::ConvertWireType { keys, layer } => self.el_convert_wire_type(i, &keys, &layer),
         }
+    }
+
+    /// Passa os fios `keys` para o tipo de fio de `layer`, num passo de desfazer,
+    /// e atualiza as etiquetas de cor/seção que apontam para eles.
+    fn el_convert_wire_type(&mut self, i: usize, keys: &[u64], layer: &str) {
+        let snap = self.electrical_snapshot(i);
+        let s = &snap.schematic;
+        let wires: Vec<u64> = s.wires.iter().filter(|w| keys.contains(&w.key) && !w.layer.eq_ignore_ascii_case(layer)).map(|w| w.key).collect();
+        if !s.settings.is_wire_layer(layer) {
+            self.el_error(crate::t!("%{layer} is not a wire type.", layer = layer));
+            return;
+        }
+        if wires.is_empty() {
+            self.el_say(crate::t!("No wires to change."));
+            return;
+        }
+        self.el_undo(i, "AECONVERTWIRETYPE");
+        self.electrical_prepare(i);
+        let doc = &mut self.tabs[i].scene.session.document;
+        let aci = s.settings.wire_type(layer).map_or(7, |t| el::settings::wire_color_aci(&t.color));
+        if drawing::ensure_layer(doc, layer, aci) {
+            self.sync_layer_panel(i);
+        }
+        for key in &wires {
+            if let Some(EntityType::Line(mut l)) = self.tabs[i].scene.session.document.get_entity(h(*key)).cloned() {
+                l.common.layer = layer.to_string();
+                self.el_update(i, EntityType::Line(l));
+            }
+        }
+        let labels = self.el_refresh_wire_labels(i);
+        self.el_say(crate::t!("%{count} wire(s) changed to %{type}; %{labels} label(s) updated.", count = wires.len(), type = s.settings.wire_type_label(layer), labels = labels));
+    }
+
+    /// Reescreve cada etiqueta de cor/seção com o tipo do fio sob a sua ponta;
+    /// devolve quantas mudaram.
+    pub(super) fn el_refresh_wire_labels(&mut self, i: usize) -> usize {
+        let snap = self.electrical_snapshot(i);
+        let s = &snap.schematic;
+        let mut changed = 0;
+        for label in &snap.wire_labels {
+            let Some(handle) = label.text else { continue };
+            let Some(w) = s.wire_near(label.tip, 1.0) else { continue };
+            let text = s.settings.wire_type_label(&s.wires[w].layer);
+            if text == label.value {
+                continue;
+            }
+            if let Some(EntityType::Text(mut t)) = self.tabs[i].scene.session.document.get_entity(handle).cloned() {
+                t.value = text;
+                self.el_update(i, EntityType::Text(t));
+                changed += 1;
+            }
+        }
+        changed
     }
 
     fn el_insert_ladder(&mut self, i: usize, mut l: el::ladder::Ladder) {

@@ -550,6 +550,18 @@ fn upstream_block_properties_and_automation_texts_are_translated() {
     }
 }
 
+/// Validação de 14/12/2026, passo B15: as mensagens da pasta de destino do
+/// projeto chegam em pt-BR, e não como o texto do sistema em inglês.
+#[test]
+fn project_folder_messages_are_translated() {
+    let catalog = catalog();
+    let pt = fluent("pt-BR");
+    for (template, start) in [("Project folder not found: {}", "A pasta do projeto não existe: "), ("Could not create the project folder {}: {e}", "Não foi possível criar a pasta do projeto ")] {
+        assert!(pt_br(&catalog, &pt, template).is_some_and(|value| value.starts_with(start)), "{template} sem tradução pt-BR");
+        assert!(super::messages::TEMPLATES.contains(&template), "{template} fora dos modelos de messages.rs");
+    }
+}
+
 /// A entrada "Restored project" ficou sem uso depois do merge do núcleo
 /// (restaurar um ZIP sugere "<nome> cópia"); ela não pode voltar sozinha.
 #[test]

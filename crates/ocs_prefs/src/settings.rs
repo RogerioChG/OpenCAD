@@ -119,9 +119,10 @@ pub fn clamp_ui_scale(percent: u16) -> u16 {
 }
 
 /// OpenCAD: o tamanho base da interface. Com a opção em 100%, a interface
-/// fica do tamanho que o OpenCADStudio mostra em 125% (decisão do usuário,
-/// 11/12/2026); as outras porcentagens da lista crescem na mesma proporção.
-pub const OPENCAD_BASE_UI_SCALE: f32 = 1.25;
+/// fica do tamanho que o OpenCADStudio mostra em 110% (decisão do usuário,
+/// 14/12/2026; de 11/12 até então era 125%, grande demais); as outras
+/// porcentagens da lista crescem na mesma proporção.
+pub const OPENCAD_BASE_UI_SCALE: f32 = 1.10;
 
 /// OpenCAD: a escala que o iced aplica à janela para a porcentagem escolhida
 /// em Opções → Escala da interface.
@@ -1203,15 +1204,15 @@ impl Default for UserSettings {
 mod tests {
     use super::*;
 
-    /// OpenCAD: 100% nas Opções equivale ao antigo 125%, e o padrão continua 100%.
+    /// OpenCAD: 100% nas Opções equivale ao antigo 110%, e o padrão continua 100%.
     #[test]
-    fn opencad_100_percent_is_the_old_125() {
+    fn opencad_100_percent_is_the_old_110() {
         assert_eq!(UserSettings::default().ui_scale_percent, 100);
-        assert!((effective_ui_scale(100) - 1.25).abs() < 1e-6);
-        assert!((effective_ui_scale(200) - 2.5).abs() < 1e-6);
-        assert!((effective_ui_scale(75) - 0.9375).abs() < 1e-6);
+        assert!((effective_ui_scale(100) - 1.10).abs() < 1e-6);
+        assert!((effective_ui_scale(200) - 2.2).abs() < 1e-6);
+        assert!((effective_ui_scale(75) - 0.825).abs() < 1e-6);
         // Fora da faixa da lista, vale o limite.
-        assert!((effective_ui_scale(500) - 2.5).abs() < 1e-6);
+        assert!((effective_ui_scale(500) - 2.2).abs() < 1e-6);
     }
 
     /// The Options read-out has to say what a notch really does, or it is

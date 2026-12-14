@@ -1057,15 +1057,36 @@ impl CadCommand for RungCmd {
 
 // ── AEWIRE ───────────────────────────────────────────────────────────────
 
+/// Um segmento de fio do desenho: pontas, camada e se é trilho da escada.
+type WireSeg = (P2, P2, String, bool);
+
 struct WireCmd {
     q: DocQueue,
     last: Option<P2>,
     targets: Vec<P2>,
     /// Segmentos de fio sobre os quais um ponto cai.
-    segments: Vec<(P2, P2)>,
+    segments: Vec<WireSeg>,
     drawn: bool,
+    /// A camada do tipo de fio padrão.
     layer: String,
+    /// Os tipos de fio do desenho: (camada, texto de identificação).
+    types: Vec<(String, String)>,
+    /// O tipo escolhido pela opção T; vale sobre a herança.
+    chosen: Option<String>,
+    /// A opção T está aberta: o próximo texto escolhe o tipo.
+    choosing: bool,
+    /// A camada desta sequência de fios, decidida no primeiro segmento.
+    run_layer: Option<String>,
+    /// Direção do primeiro trecho a partir de `last`: `Some(true)` = vertical.
+    /// Decidida pelo primeiro movimento do cursor para fora de [`WIRE_DIR_RADIUS`]
+    /// e mantida até o próximo ponto; volta a `None` se o cursor voltar para
+    /// perto do ponto, para o usuário poder corrigir a direção.
+    vertical_first: Option<bool>,
 }
+
+/// Raio, em unidades do desenho, em volta do último ponto dentro do qual a
+/// direção do primeiro trecho do fio ainda não está decidida.
+const WIRE_DIR_RADIUS: f64 = 2.0;
 
 impl WireCmd {
     /// Um pino ou ponta de fio próximo; senão, o ponto mais próximo de um fio sob
@@ -1076,7 +1097,7 @@ impl WireCmd {
         }
         self.segments
             .iter()
-            .filter_map(|(a, b)| {
+            .filter_map(|(a, b, _, _)| {
                 let (d, t) = el::geom::seg_dist(q, *a, *b);
                 (d <= 1.0).then(|| (d, a.add(b.sub(*a).scale(t))))
             })
@@ -1084,10 +1105,44 @@ impl WireCmd {
             .map(|(_, at)| at)
             .unwrap_or(q)
     }
-    /// O trajeto ortogonal de `a` até `b`: na horizontal, depois para cima ou para baixo.
-    fn run(a: P2, b: P2) -> Vec<(P2, P2)> {
-        let corner = p(b.x, a.y);
+    /// O trajeto ortogonal de `a` até `b`, com um cotovelo: primeiro na vertical
+    /// (`vertical_first`) ou na horizontal, depois na outra direção.
+    fn run(a: P2, b: P2, vertical_first: bool) -> Vec<(P2, P2)> {
+        let corner = if vertical_first { p(a.x, b.y) } else { p(b.x, a.y) };
         [(a, corner), (corner, b)].into_iter().filter(|(x, y)| !x.approx(*y, el::model::TOL)).collect()
+    }
+    /// A direção do primeiro trecho de `a` até `q`: a já decidida pelo movimento
+    /// do cursor; sem ela, o eixo em que o ponto mais se afasta (empate: horizontal).
+    fn vertical_first(&self, a: P2, q: P2) -> bool {
+        self.vertical_first.unwrap_or_else(|| (q.y - a.y).abs() > (q.x - a.x).abs())
+    }
+    /// A camada do fio (que não seja trilho) que passa por `q`.
+    fn wire_layer_at(&self, q: P2) -> Option<String> {
+        self.segments.iter().find(|(a, b, _, rail)| !rail && el::geom::on_segment(q, *a, *b, el::model::TOL)).map(|s| s.2.clone())
+    }
+    /// A camada de um segmento novo de `a` até `b`: o tipo escolhido pela opção T;
+    /// senão a desta sequência; senão, como no AutoCAD Electrical, a do fio
+    /// existente em que o fio novo se liga (trilhos da escada não contam); senão
+    /// o tipo padrão.
+    fn layer_for(&mut self, a: P2, b: P2) -> String {
+        if let Some(c) = &self.chosen {
+            return c.clone();
+        }
+        if let Some(l) = &self.run_layer {
+            return l.clone();
+        }
+        let l = self.wire_layer_at(a).or_else(|| self.wire_layer_at(b)).unwrap_or_else(|| self.layer.clone());
+        self.run_layer = Some(l.clone());
+        l
+    }
+    /// O tipo de fio que o texto `t` escolhe: o nome da camada, o texto de
+    /// identificação ou o número na lista (1, 2, ...).
+    fn type_from(&self, t: &str) -> Option<String> {
+        let t = t.trim();
+        if let Ok(n) = t.parse::<usize>() {
+            return self.types.get(n.checked_sub(1)?).map(|x| x.0.clone());
+        }
+        self.types.iter().find(|(l, label)| l.eq_ignore_ascii_case(t) || label.eq_ignore_ascii_case(t)).map(|x| x.0.clone())
     }
     fn finish(&mut self) -> CmdResult {
         // Os pontos entram no passo de desfazer dos fios.
@@ -1100,16 +1155,55 @@ impl CadCommand for WireCmd {
         "AEWIRE"
     }
     fn prompt(&self) -> String {
-        if self.last.is_none() { crate::t!("Start wire at:").into() } else { crate::t!("To point (Enter to finish):").into() }
+        if self.choosing {
+            return crate::t!("Wire type (current %{type}):", type = self.chosen.as_deref().unwrap_or(&self.layer)).into();
+        }
+        if self.last.is_none() { crate::t!("Start wire at or [Type]:").into() } else { crate::t!("To point (Enter to finish) or [Type]:").into() }
+    }
+    fn options(&self) -> Vec<crate::command::CmdOption> {
+        if self.choosing {
+            // Os rótulos são dados do desenho (cor e seção), não textos a traduzir.
+            self.types.iter().map(|(layer, label)| crate::command::CmdOption { label: label.clone(), keyword: layer.clone() }).collect()
+        } else {
+            vec![crate::command::CmdOption::new("Type", "T")]
+        }
+    }
+    fn wants_text_input(&self) -> bool {
+        true
+    }
+    fn on_text_input(&mut self, text: &str) -> Option<CmdResult> {
+        let t = text.trim();
+        if self.choosing {
+            if let Some(layer) = self.type_from(t) {
+                self.chosen = Some(layer);
+                self.choosing = false;
+            }
+            return Some(CmdResult::NeedPoint);
+        }
+        if ["T", "TYPE", "TIPO"].iter().any(|k| k.eq_ignore_ascii_case(t)) {
+            self.choosing = true;
+            return Some(CmdResult::NeedPoint);
+        }
+        None
     }
     fn on_point(&mut self, pt: DVec3) -> CmdResult {
+        if self.choosing {
+            self.choosing = false;
+        }
         let q = self.snap(dv3(pt));
-        let Some(a) = self.last.replace(q) else { return CmdResult::NeedPoint };
-        let lines: Vec<document::EntityType> = Self::run(a, q)
+        let Some(a) = self.last else {
+            self.last = Some(q);
+            self.vertical_first = None;
+            return CmdResult::NeedPoint;
+        };
+        let route = Self::run(a, q, self.vertical_first(a, q));
+        let layer = if route.is_empty() { self.layer.clone() } else { self.layer_for(a, q) };
+        let lines: Vec<document::EntityType> = route
+            .clone()
             .into_iter()
             .map(|(x, y)| {
                 let mut l = document::entities::Line::from_points(document::types::Vector3::new(x.x, x.y, 0.0), document::types::Vector3::new(y.x, y.y, 0.0));
-                l.common.layer = self.layer.clone();
+                l.common.layer = layer.clone();
                 let mut e = document::EntityType::Line(l);
                 super::drawing::stamp_id(&mut e, "WIRE");
                 e
@@ -1118,23 +1212,40 @@ impl CadCommand for WireCmd {
         if lines.is_empty() {
             return CmdResult::NeedPoint;
         }
+        self.last = Some(q);
+        self.vertical_first = None;
         self.drawn = true;
         self.targets.push(q);
-        self.segments.extend(Self::run(a, q));
+        self.segments.extend(route.into_iter().map(|(x, y)| (x, y, layer.clone(), false)));
         CmdResult::Edit(DocumentEdit::CommitEntities(lines))
     }
     fn on_preview_wires(&mut self, pt: DVec3) -> Vec<WireModel> {
         let q = self.snap(dv3(pt));
-        let mut prims: Vec<Prim> = self.last.map(|a| Self::run(a, q).into_iter().map(|(a, b)| Prim::Line { a, b }).collect()).unwrap_or_default();
+        if let Some(a) = self.last {
+            if a.dist(q) < WIRE_DIR_RADIUS {
+                self.vertical_first = None;
+            } else if self.vertical_first.is_none() {
+                self.vertical_first = Some((q.y - a.y).abs() > (q.x - a.x).abs());
+            }
+        }
+        let mut prims: Vec<Prim> = self.last.map(|a| Self::run(a, q, self.vertical_first(a, q)).into_iter().map(|(a, b)| Prim::Line { a, b }).collect()).unwrap_or_default();
         if self.targets.iter().any(|t| t.approx(q, 1e-9)) {
             prims.push(Prim::Circle { c: q, r: 1.0 });
         }
         preview(&prims)
     }
     fn on_enter(&mut self) -> CmdResult {
+        if self.choosing {
+            self.choosing = false;
+            return CmdResult::NeedPoint;
+        }
         self.finish()
     }
     fn on_escape(&mut self) -> CmdResult {
+        if self.choosing {
+            self.choosing = false;
+            return CmdResult::NeedPoint;
+        }
         self.finish()
     }
     fn commit_preferences(&self) -> Option<&dyn crate::command::CommitPreferences> {
@@ -1148,18 +1259,32 @@ impl crate::command::CommitPreferences for WireCmd {
     }
 }
 
+/// Os tipos de fio de `s` para escolher: (camada, texto de identificação), na
+/// ordem da lista (o padrão primeiro); curingas (`RED_*`) ficam de fora.
+pub(super) fn wire_type_choices(s: &Settings) -> Vec<(String, String)> {
+    s.wire_layers.iter().filter(|l| !l.contains(['*', '?'])).map(|l| (l.clone(), s.wire_type_label(l))).collect()
+}
+
 fn start_wire(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
-    if super::drawing::ensure_layers(&mut app.tabs[i].scene.session.document) {
+    let settings = app.electrical_snapshot(i).schematic.settings;
+    let doc = &mut app.tabs[i].scene.session.document;
+    let made = super::drawing::ensure_layers(doc) | super::drawing::ensure_wire_type_layers(doc, &settings);
+    if made {
         app.sync_layer_panel(i);
     }
     let snap = app.electrical_snapshot(i);
     let s = &snap.schematic;
     let mut targets: Vec<P2> = s.components.iter().flat_map(|c| c.pins.iter().copied()).collect();
     targets.extend(s.wires.iter().flat_map(|w| [w.a, w.b]));
-    let segments = s.wires.iter().map(|w| (w.a, w.b)).collect();
-    let layer = s.settings.wire_layers.first().cloned().unwrap_or_else(|| "WIRES".into());
+    let segments = s.wires.iter().map(|w| (w.a, w.b, w.layer.clone(), w.rail)).collect();
+    let layer = s.settings.default_wire_layer();
+    let types = wire_type_choices(&s.settings);
     let q = app.el_queue(i);
-    start_with(app, i, Box::new(WireCmd { q, last: None, targets, segments, drawn: false, layer }))
+    start_with(
+        app,
+        i,
+        Box::new(WireCmd { q, last: None, targets, segments, drawn: false, layer, types, chosen: None, choosing: false, run_layer: None, vertical_first: None }),
+    )
 }
 
 // ── AEWIRENO ─────────────────────────────────────────────────────────────
@@ -1221,6 +1346,336 @@ impl OneDialog for WireNumberDialog {
     fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
         q.push(Request::EditWireNumber { key: self.key, text: a.text("text").unwrap_or_else(|| self.text.clone()), fixed: a.flag("fixed").unwrap_or(self.fixed) })
     }
+}
+
+// ── Tipos de fio: AEWIRETYPE, AECONVERTWIRETYPE, AEWIRECOLORLABEL ───────
+
+/// O que a grade de tipos de fio mostra para `s`: uma linha por camada de fio.
+fn wire_type_rows(s: &Settings, used: &[String]) -> Vec<Vec<String>> {
+    let default = s.default_wire_layer();
+    s.wire_layers
+        .iter()
+        .map(|l| {
+            let t = s.wire_type(l);
+            let yes_no = |b: bool| if b { crate::t!("Yes").into_owned() } else { crate::t!("No").into_owned() };
+            vec![
+                if l.eq_ignore_ascii_case(&default) { "*".into() } else { String::new() },
+                if used.iter().any(|u| u.eq_ignore_ascii_case(l)) { "x".into() } else { String::new() },
+                t.map(|t| t.color.clone()).unwrap_or_default(),
+                t.map(|t| el::settings::wire_size_display(&t.size)).unwrap_or_default(),
+                l.clone(),
+                yes_no(s.wire_numbered(l)),
+            ]
+        })
+        .collect()
+}
+
+/// A caixa Criar/editar tipo de fio: a grade dos tipos do desenho e os botões
+/// para acrescentar, remover e marcar o padrão. Nada é gravado antes do OK.
+struct WireTypesDialog {
+    s: Settings,
+    /// Camadas de fio com linhas no desenho (coluna "Usado").
+    used: Vec<String>,
+    selected: Option<usize>,
+    color: usize,
+    size: usize,
+    numbered: bool,
+    message: Option<String>,
+}
+
+impl WireTypesDialog {
+    fn sizes() -> Vec<String> {
+        el::settings::WIRE_SIZES.iter().map(|s| el::settings::wire_size_display(s)).collect()
+    }
+    /// Lê as escolhas do formulário "Novo tipo" para não perdê-las ao redesenhar.
+    fn remember(&mut self, values: &HashMap<String, DialogValue>) {
+        let a = Answers::new(values.clone());
+        self.color = a.index("color").unwrap_or(self.color);
+        self.size = a.index("size").unwrap_or(self.size);
+        self.numbered = a.flag("numbered").unwrap_or(self.numbered);
+    }
+    fn selected_layer(&self) -> Option<String> {
+        self.s.wire_layers.get(self.selected?).cloned()
+    }
+}
+
+impl OneDialog for WireTypesDialog {
+    fn name(&self) -> &'static str {
+        "AEWIRETYPE"
+    }
+    fn def(&self) -> DialogDef {
+        let colors: Vec<&str> = el::settings::WIRE_COLORS.iter().map(|(c, _)| *c).collect();
+        let sizes = Self::sizes();
+        let sizes: Vec<&str> = sizes.iter().map(String::as_str).collect();
+        let button = |id: &str, label: &str| DialogControl::Button { id: id.into(), label: label.into(), action: None, align_h: None, width: None };
+        let mut rows = vec![
+            DialogRow::single(DialogControl::StyledText {
+                text: crate::t!("* default wire type; x layer with wires in this drawing. Select a row to remove it or mark it as the default.").into(),
+                style: TextStyle::Muted,
+                align_h: None,
+            }),
+            DialogRow::single(DialogControl::Table {
+                id: "types".into(),
+                label: None,
+                headers: vec![
+                    crate::t!("Default").into(),
+                    crate::t!("Used").into(),
+                    crate::t!("Wire color").into(),
+                    crate::t!("Wire size").into(),
+                    crate::t!("Layer name").into(),
+                    crate::t!("Wire numbering").into(),
+                ],
+                rows: wire_type_rows(&self.s, &self.used),
+                allow_add: false,
+                allow_delete: false,
+            }),
+            fields(
+                "new",
+                &crate::t!("New wire type"),
+                vec![
+                    choice("color", &crate::t!("Wire color"), &colors, self.color.min(colors.len() - 1)),
+                    choice("size", &crate::t!("Wire size"), &sizes, self.size.min(sizes.len() - 1)),
+                    check("numbered", &crate::t!("Wire numbering"), self.numbered),
+                ],
+            ),
+            DialogRow::single(DialogControl::Row {
+                controls: vec![button("add", &crate::t!("Add wire type")), button("remove", &crate::t!("Remove wire type")), button("default", &crate::t!("Mark as default"))],
+                align_h: None,
+                align_v: None,
+            }),
+        ];
+        if let Some(m) = &self.message {
+            rows.push(DialogRow::single(DialogControl::StyledText { text: m.clone(), style: TextStyle::Warning, align_h: None }));
+        }
+        let mut d = dialog(&crate::t!("Create/Edit Wire Type"), rows, 640.0);
+        d.column_widths.insert("types".into(), vec![60, 60, 130, 90, 170, 110]);
+        d
+    }
+    fn action(&mut self, e: DialogEvent) -> DialogActionResponse {
+        self.remember(&e.current_values);
+        if e.control_id == "types" {
+            if let Some(DialogValue::Choice { index, .. }) = e.value {
+                self.selected = Some(index);
+            }
+            return DialogActionResponse::None;
+        }
+        if e.action != "click" {
+            return DialogActionResponse::None;
+        }
+        self.message = None;
+        match e.control_id.as_str() {
+            "add" => {
+                let color = el::settings::WIRE_COLORS.get(self.color).map_or("PRETO", |c| c.0);
+                let size = el::settings::WIRE_SIZES.get(self.size).copied().unwrap_or("1.5");
+                match self.s.add_wire_type(color, size, self.numbered) {
+                    Ok(layer) => self.selected = self.s.wire_layers.iter().position(|l| *l == layer),
+                    Err(err) => self.message = Some(super::messages::localize(&err)),
+                }
+            }
+            "remove" => match self.selected_layer() {
+                None => self.message = Some(crate::t!("Select a wire type in the list first.").into()),
+                Some(l) if self.used.iter().any(|u| u.eq_ignore_ascii_case(&l)) => {
+                    self.message = Some(crate::t!("%{layer} has wires in this drawing; change them to another type with Change/Convert Wire Type first.", layer = l).into())
+                }
+                Some(l) => match self.s.remove_wire_type(&l) {
+                    Ok(()) => self.selected = None,
+                    Err(err) => self.message = Some(super::messages::localize(&err)),
+                },
+            },
+            "default" => match self.selected_layer() {
+                None => self.message = Some(crate::t!("Select a wire type in the list first.").into()),
+                Some(l) => {
+                    if let Err(err) = self.s.set_default_wire_type(&l) {
+                        self.message = Some(super::messages::localize(&err));
+                    }
+                    self.selected = Some(0);
+                }
+            },
+            _ => return DialogActionResponse::None,
+        }
+        DialogActionResponse::ReplaceDialog(Box::new(self.def()))
+    }
+    fn answer(&mut self, q: &DocQueue, _a: Answers) -> CmdResult {
+        q.push(Request::WireTypes(self.s.clone()))
+    }
+}
+
+fn start_wire_types(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    let snap = app.electrical_snapshot(i);
+    let s = snap.schematic.settings.clone();
+    let mut used: Vec<String> = snap.schematic.wires.iter().map(|w| w.layer.clone()).collect();
+    used.sort();
+    used.dedup();
+    // A cor e a seção mais comuns de partida: PRETO 1,5 mm².
+    let size = el::settings::WIRE_SIZES.iter().position(|s| *s == "1.5").unwrap_or(0);
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(Dialog::new(q, WireTypesDialog { s, used, selected: None, color: 0, size, numbered: true, message: None })))
+}
+
+/// AECONVERTWIRETYPE: escolhe o tipo de destino numa caixa e depois os fios
+/// (os já selecionados entram de imediato); Enter troca a camada de todos num
+/// passo de desfazer.
+struct ConvertWireTypeCmd {
+    q: DocQueue,
+    types: Vec<(String, String)>,
+    chosen: Option<String>,
+    /// A caixa já foi respondida: agora se escolhem fios.
+    picking: bool,
+    wires: Vec<u64>,
+    picked: Vec<u64>,
+}
+
+impl CadCommand for ConvertWireTypeCmd {
+    fn name(&self) -> &'static str {
+        "AECONVERTWIRETYPE"
+    }
+    fn prompt(&self) -> String {
+        if !self.picking {
+            return String::new();
+        }
+        crate::t!("Select wires to change to %{type} (%{count} selected, Enter to finish):", type = self.chosen.as_deref().unwrap_or(""), count = self.picked.len()).into()
+    }
+    fn needs_entity_pick(&self) -> bool {
+        self.picking
+    }
+    fn on_point(&mut self, _pt: DVec3) -> CmdResult {
+        CmdResult::NeedPoint
+    }
+    fn on_entity_pick(&mut self, handle: Handle, _pt: DVec3) -> CmdResult {
+        let key = handle.value();
+        if handle != Handle::NULL && self.wires.contains(&key) && !self.picked.contains(&key) {
+            self.picked.push(key);
+        }
+        CmdResult::NeedPoint
+    }
+    fn on_enter(&mut self) -> CmdResult {
+        match (&self.chosen, self.picked.is_empty()) {
+            (Some(layer), false) => self.q.push(Request::ConvertWireType { keys: std::mem::take(&mut self.picked), layer: layer.clone() }),
+            _ => CmdResult::Cancel,
+        }
+    }
+    fn dialog_command(&self) -> Option<&dyn crate::command::DialogCommand> {
+        Some(self)
+    }
+    fn dialog_command_mut(&mut self) -> Option<&mut dyn crate::command::DialogCommand> {
+        Some(self)
+    }
+}
+
+impl crate::command::DialogCommand for ConvertWireTypeCmd {
+    fn modal_dialog(&self) -> Option<DialogDef> {
+        if self.picking {
+            return None;
+        }
+        let labels: Vec<String> = self.types.iter().map(|(l, label)| if label == l { l.clone() } else { format!("{label} ({l})") }).collect();
+        let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let rows = vec![DialogRow::single(choice("type", &crate::t!("Change wires to"), &labels, 0))];
+        let mut d = dialog(&crate::t!("Change/Convert Wire Type"), rows, 420.0);
+        d.submit_label = crate::t!("Select wires").into();
+        Some(d)
+    }
+    fn on_dialog_response(&mut self, response: DialogResponse) -> CmdResult {
+        let DialogResponse::Submitted(values) = response else { return CmdResult::Cancel };
+        let k = Answers::new(values).index("type").unwrap_or(0);
+        let Some((layer, _)) = self.types.get(k) else { return CmdResult::Cancel };
+        self.chosen = Some(layer.clone());
+        self.picking = true;
+        // Fios já selecionados antes do comando: troca de imediato.
+        if !self.picked.is_empty() {
+            return self.on_enter();
+        }
+        CmdResult::NeedPoint
+    }
+}
+
+fn start_convert_wire_type(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    let snap = app.electrical_snapshot(i);
+    let types = wire_type_choices(&snap.schematic.settings);
+    let wires: Vec<u64> = snap.schematic.wires.iter().map(|w| w.key).collect();
+    let picked: Vec<u64> = app.tabs[i].scene.session.selection_set.selected.iter().map(|h| h.value()).filter(|k| wires.contains(k)).collect();
+    if !picked.is_empty() {
+        app.tabs[i].scene.session.selection_set.selected.clear();
+    }
+    let q = app.el_queue(i);
+    start_with(app, i, Box::new(ConvertWireTypeCmd { q, types, chosen: None, picking: false, wires, picked }))
+}
+
+/// AEWIRECOLORLABEL: um ponto sobre o fio (a ponta da linha de chamada) e o
+/// ponto do texto; repete até Enter.
+struct WireLabelCmd {
+    /// Os fios do desenho: (pontas, texto do tipo).
+    wires: Vec<(P2, P2, String)>,
+    /// A ponta da etiqueta em curso e o texto do fio sob ela.
+    tip: Option<(P2, String)>,
+    text_h: f64,
+}
+
+impl WireLabelCmd {
+    /// O ponto do fio mais próximo de `q` (até 2 unidades) e o texto do seu tipo.
+    fn on_wire(&self, q: P2) -> Option<(P2, String)> {
+        self.wires
+            .iter()
+            .map(|(a, b, label)| {
+                let (d, t) = el::geom::seg_dist(q, *a, *b);
+                (d, a.add(b.sub(*a).scale(t)), label)
+            })
+            .filter(|(d, _, _)| *d <= 2.0)
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, at, label)| (at, label.clone()))
+    }
+}
+
+impl CadCommand for WireLabelCmd {
+    fn name(&self) -> &'static str {
+        "AEWIRECOLORLABEL"
+    }
+    fn prompt(&self) -> String {
+        if self.tip.is_none() { crate::t!("Select the wire to label (Enter to finish):").into() } else { crate::t!("Label location:").into() }
+    }
+    fn on_point(&mut self, pt: DVec3) -> CmdResult {
+        let q = dv3(pt);
+        match self.tip.take() {
+            None => match self.on_wire(q) {
+                Some(found) => {
+                    self.tip = Some(found);
+                    CmdResult::NeedPoint
+                }
+                None => CmdResult::ReportError(crate::t!("That is not a wire.").into()),
+            },
+            // A etiqueta entra no desenho e o comando segue para a próxima.
+            Some((tip, text)) => CmdResult::Edit(DocumentEdit::CommitEntities(super::drawing::wire_label_entities(tip, q, &text, self.text_h))),
+        }
+    }
+    fn on_preview_wires(&mut self, pt: DVec3) -> Vec<WireModel> {
+        let q = dv3(pt);
+        match &self.tip {
+            Some((tip, _)) => preview(&[Prim::Line { a: *tip, b: q }]),
+            None => self.on_wire(q).map(|(at, _)| preview(&[Prim::Circle { c: at, r: 1.0 }])).unwrap_or_default(),
+        }
+    }
+    fn on_enter(&mut self) -> CmdResult {
+        CmdResult::Done
+    }
+    fn commit_preferences(&self) -> Option<&dyn crate::command::CommitPreferences> {
+        Some(self)
+    }
+}
+
+impl crate::command::CommitPreferences for WireLabelCmd {
+    fn preserve_commit_layer(&self) -> bool {
+        true
+    }
+}
+
+fn start_wire_label(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    let (name, aci) = super::drawing::WIRE_LABEL_LAYER;
+    if super::drawing::ensure_layer(&mut app.tabs[i].scene.session.document, name, aci) {
+        app.sync_layer_panel(i);
+    }
+    let snap = app.electrical_snapshot(i);
+    let s = &snap.schematic;
+    let wires = s.wires.iter().map(|w| (w.a, w.b, s.settings.wire_type_label(&w.layer))).collect();
+    start_with(app, i, Box::new(WireLabelCmd { wires, tip: None, text_h: s.settings.text_height }))
 }
 
 // ── Relatórios e auditoria ───────────────────────────────────────────────
@@ -1501,6 +1956,8 @@ fn report_header(h: &str) -> String {
         "FROM" => crate::tr!("electrical-cmd", "hdr-from"),
         "TO" => crate::tr!("electrical-cmd", "hdr-to"),
         "WIRE LAYER" => crate::tr!("electrical-cmd", "hdr-wire-layer"),
+        "WIRE COLOR" => crate::tr!("electrical-cmd", "hdr-wire-color"),
+        "WIRE SIZE" => crate::tr!("electrical-cmd", "hdr-wire-size"),
         "STRIP" => crate::tr!("electrical-cmd", "hdr-strip"),
         "TERMINAL" => crate::tr!("electrical-cmd", "hdr-terminal"),
         "CONNECTS TO" => crate::tr!("electrical-cmd", "hdr-connects-to"),
@@ -1659,6 +2116,9 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEPROPERTIES"],
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AELADDER"], start_ladder));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AECOMPONENT"], start_component));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRE"], start_wire));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRETYPE"], start_wire_types));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AECONVERTWIRETYPE"], start_convert_wire_type));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRECOLORLABEL"], start_wire_label));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AERUNG"], start_rung));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRENO"], start_wireno));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AESCHEMATICREPORT"], start_report));

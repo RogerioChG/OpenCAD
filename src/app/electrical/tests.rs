@@ -326,6 +326,46 @@ fn aewire_and_its_dots_undo_and_redo_as_one_step() {
     assert_eq!((wires(&app), dots(&app)), (wires1, dots1), "REDO brings both back");
 }
 
+/// AEWIRE: o primeiro trecho do fio segue o primeiro movimento do cursor.
+/// Antes de 14/12/2026 ele saía sempre na horizontal, mesmo com o mouse
+/// indo para cima.
+#[test]
+fn aewire_first_leg_follows_the_cursor() {
+    let (mut app, i) = app();
+    let wires = |app: &OpenCADStudio| {
+        let mut w: Vec<_> = app.electrical_snapshot(i).schematic.wires.iter().map(|w| ((w.a.x, w.a.y), (w.b.x, w.b.y))).collect();
+        w.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        w
+    };
+    let wire = |app: &mut OpenCADStudio, pts: &[(f64, f64)], previews: &[(f64, f64)]| {
+        let _ = app.dispatch_command("AEWIRE");
+        let cmd = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs");
+        let _ = cmd.on_point(glam::DVec3::new(pts[0].0, pts[0].1, 0.0));
+        for (x, y) in previews {
+            let _ = cmd.on_preview_wires(glam::DVec3::new(*x, *y, 0.0));
+        }
+        let r = cmd.on_point(glam::DVec3::new(pts[1].0, pts[1].1, 0.0));
+        let _ = app.apply_cmd_result(r);
+        let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_enter();
+        let _ = app.apply_cmd_result(r);
+        app.finish_all_pending_history();
+    };
+    // O mouse sai para cima e depois vai para a direita: vertical, depois horizontal,
+    // mesmo com o ponto final mais longe na horizontal.
+    wire(&mut app, &[(0.0, 0.0), (60.0, 40.0)], &[(0.0, 3.0), (0.5, 10.0), (60.0, 40.0)]);
+    assert_eq!(wires(&app), [((0.0, 0.0), (0.0, 40.0)), ((0.0, 40.0), (60.0, 40.0))]);
+    // O mouse sai para a direita: horizontal, depois vertical, como antes.
+    wire(&mut app, &[(200.0, 0.0), (240.0, 60.0)], &[(203.0, 0.0), (240.0, 60.0)]);
+    assert!(wires(&app).contains(&((200.0, 0.0), (240.0, 0.0))));
+    assert!(wires(&app).contains(&((240.0, 0.0), (240.0, 60.0))));
+    // Voltar para perto do ponto inicial desfaz a escolha: sai na vertical.
+    wire(&mut app, &[(400.0, 0.0), (430.0, 80.0)], &[(405.0, 0.0), (400.5, 0.5), (400.0, 5.0), (430.0, 80.0)]);
+    assert!(wires(&app).contains(&((400.0, 0.0), (400.0, 80.0))));
+    // Sem movimento do cursor (comando digitado ou automação): vale o eixo dominante.
+    wire(&mut app, &[(600.0, 0.0), (610.0, 50.0)], &[]);
+    assert!(wires(&app).contains(&((600.0, 0.0), (600.0, 50.0))));
+}
+
 // ── Uma caixa de diálogo respondida enquanto outro desenho é exibido ─────
 
 /// Desenho A com a caixa de diálogo do AEPROPERTIES aberta, desenho B
@@ -726,3 +766,287 @@ fn a_new_contact_suggests_the_coil_on_its_own_rung() {
     assert_eq!(commands::suggested_parent(s, &family, p(60.0, 500.0)), None, "outside every ladder");
 }
 
+
+// ── Tipos de fio ─────────────────────────────────────────────────────────
+
+/// As linhas de fio (fora os trilhos) por camada, como (início, fim, camada).
+fn wire_layers(app: &OpenCADStudio, i: usize) -> Vec<((f64, f64), (f64, f64), String)> {
+    let mut w: Vec<_> = app.electrical_snapshot(i).schematic.wires.iter().filter(|w| !w.rail).map(|w| ((w.a.x, w.a.y), (w.b.x, w.b.y), w.layer.clone())).collect();
+    w.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    w
+}
+
+/// Um fio do AEWIRE pelos pontos `pts`, com o texto `typed` antes do primeiro ponto.
+fn draw_wire(app: &mut OpenCADStudio, i: usize, typed: &[&str], pts: &[(f64, f64)]) {
+    let _ = app.dispatch_command("AEWIRE");
+    for t in typed {
+        let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_text_input(t);
+        assert!(matches!(r, Some(crate::command::CmdResult::NeedPoint)), "AEWIRE takes {t}");
+    }
+    for (x, y) in pts {
+        let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_point(glam::DVec3::new(*x, *y, 0.0));
+        let _ = app.apply_cmd_result(r);
+    }
+    let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRE runs").on_enter();
+    let _ = app.apply_cmd_result(r);
+    app.finish_all_pending_history();
+}
+
+/// Tipos PRETO 1,5 mm² (padrão) e AZUL-CLARO 0,75 mm² (sem numeração) gravados no desenho.
+fn with_wire_types(app: &mut OpenCADStudio, i: usize) -> (String, String) {
+    let mut s = app.electrical_snapshot(i).schematic.settings;
+    let black = s.add_wire_type("PRETO", "1.5", true).unwrap();
+    let blue = s.add_wire_type("AZUL-CLARO", "0.75", false).unwrap();
+    s.set_default_wire_type(&black).unwrap();
+    app.electrical(i, Request::WireTypes(s));
+    (black, blue)
+}
+
+/// AEWIRETYPE grava os tipos no `WD_M`, cria as camadas na cor do condutor e é
+/// um passo de desfazer.
+#[test]
+fn wire_types_are_stored_with_their_layers_in_one_undo_step() {
+    let (mut app, i) = app();
+    let before = steps(&app, i);
+    let (black, blue) = with_wire_types(&mut app, i);
+    app.finish_all_pending_history();
+    assert_eq!(steps(&app, i), before + 1);
+    let s = app.electrical_snapshot(i).schematic.settings;
+    assert_eq!(s.wire_layers, [black.as_str(), "WIRES", blue.as_str()]);
+    assert_eq!(s.wire_type_label(&black), "PRETO 1,5 mm²");
+    assert!(!s.wire_numbered(&blue));
+    let doc = &app.tabs[i].scene.session.document;
+    let color = |name: &str| doc.layers.get(name).map(|l| l.color.clone());
+    assert_eq!(color(&black), Some(document::types::Color::from_index(7)));
+    assert_eq!(color(&blue), Some(document::types::Color::from_index(4)));
+    app.undo_steps(1);
+    assert!(app.electrical_snapshot(i).schematic.settings.wire_types.is_empty(), "UNDO takes the types back");
+}
+
+/// AEWIRE: um fio novo usa o tipo padrão; ligado a um fio existente herda o tipo
+/// dele (trilho de escada não conta); a opção T escolhe o tipo e vale sobre a herança.
+#[test]
+fn aewire_uses_the_default_inherits_a_joined_wire_and_t_picks_a_type() {
+    let (mut app, i) = app();
+    app.electrical(i, Request::InsertLadder(ladder()));
+    let (black, blue) = with_wire_types(&mut app, i);
+    // Do trilho esquerdo para o meio do degrau vazio: o padrão, não a camada do trilho.
+    draw_wire(&mut app, i, &[], &[(0.0, -30.0), (60.0, -30.0)]);
+    assert!(wire_layers(&app, i).contains(&((0.0, -30.0), (60.0, -30.0), black.clone())));
+    // Opção T pelo número na lista (3 = AZUL-CLARO), num lugar livre.
+    draw_wire(&mut app, i, &["T", "3"], &[(300.0, 0.0), (340.0, 0.0)]);
+    assert!(wire_layers(&app, i).contains(&((300.0, 0.0), (340.0, 0.0), blue.clone())));
+    // Começando sobre o fio azul: herda o azul, mesmo com outro padrão.
+    draw_wire(&mut app, i, &[], &[(320.0, 0.0), (320.0, -40.0)]);
+    assert!(wire_layers(&app, i).contains(&((320.0, 0.0), (320.0, -40.0), blue.clone())));
+    // T com o nome da camada vale sobre a herança.
+    draw_wire(&mut app, i, &["tipo", "WIRES"], &[(340.0, 0.0), (340.0, -40.0)]);
+    assert!(wire_layers(&app, i).contains(&((340.0, 0.0), (340.0, -40.0), "WIRES".to_string())));
+}
+
+/// AECONVERTWIRETYPE troca a camada dos fios num passo de desfazer e reescreve
+/// a etiqueta de cor/seção (AEWIRECOLORLABEL) que aponta para eles.
+#[test]
+fn converting_wires_changes_their_layer_and_rewrites_their_label_in_one_step() {
+    let (mut app, i) = app();
+    let (black, blue) = with_wire_types(&mut app, i);
+    draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
+    // A etiqueta: um ponto perto do fio e o ponto do texto; o comando segue até Enter.
+    let _ = app.dispatch_command("AEWIRECOLORLABEL");
+    for (x, y) in [(40.0, 0.6), (60.0, 15.0)] {
+        let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRECOLORLABEL runs").on_point(glam::DVec3::new(x, y, 0.0));
+        let _ = app.apply_cmd_result(r);
+    }
+    assert_eq!(app.tabs[i].active_cmd.as_ref().map(|c| c.name()), Some("AEWIRECOLORLABEL"), "ready for the next label");
+    let r = app.tabs[i].active_cmd.as_mut().unwrap().on_enter();
+    let _ = app.apply_cmd_result(r);
+    app.finish_all_pending_history();
+    let labels = app.electrical_snapshot(i).wire_labels;
+    assert_eq!(labels.len(), 1);
+    assert_eq!(labels[0].value, "PRETO 1,5 mm²");
+    assert!((labels[0].tip.x - 40.0).abs() < 1e-9 && labels[0].tip.y.abs() < 1e-9, "the tip snaps onto the wire: {:?}", labels[0].tip);
+    // As etiquetas e o fio não se confundem: continua um só fio.
+    assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), black.clone())]);
+
+    let key = app.electrical_snapshot(i).schematic.wires[0].key;
+    let before = steps(&app, i);
+    app.electrical(i, Request::ConvertWireType { keys: vec![key], layer: blue.clone() });
+    app.finish_all_pending_history();
+    assert_eq!(steps(&app, i), before + 1, "one undo step");
+    assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), blue.clone())]);
+    assert_eq!(app.electrical_snapshot(i).wire_labels[0].value, "AZUL-CLARO 0,75 mm²");
+    app.undo_steps(1);
+    assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), black)]);
+    assert_eq!(app.electrical_snapshot(i).wire_labels[0].value, "PRETO 1,5 mm²", "UNDO brings the label back too");
+}
+
+/// "Numerar fios = Não": o AEWIRENO não numera uma rede só com fios desse tipo.
+#[test]
+fn wire_numbers_skip_networks_of_types_without_numbering() {
+    let (mut app, i) = app();
+    app.electrical(i, Request::InsertLadder(ladder()));
+    let (_, blue) = with_wire_types(&mut app, i);
+    // Dois fios com um sinaleiro entre eles não precisam de componente: um fio
+    // solto do trilho até o meio é uma rede com pino nenhum; use dois fios livres.
+    draw_wire(&mut app, i, &[], &[(300.0, 0.0), (340.0, 0.0)]);
+    draw_wire(&mut app, i, &["T", &blue], &[(300.0, -40.0), (340.0, -40.0)]);
+    app.electrical(i, Request::WireNumbers { all: true, fixed: false });
+    let snap = app.electrical_snapshot(i);
+    let numbered_at = |y: f64| snap.wire_numbers.iter().any(|n| (n.at.y - y).abs() < 5.0 && n.at.x > 290.0);
+    assert!(numbered_at(0.0), "the black wire gets a number");
+    assert!(!numbered_at(-40.0), "the light-blue wire does not");
+}
+
+/// As linhas da grade de tipos de fio e os avisos de uma caixa AEWIRETYPE.
+fn wire_type_grid(def: &ocs_plugin_api::dialog::DialogDef) -> (Vec<Vec<String>>, Vec<String>) {
+    use ocs_plugin_api::dialog::{DialogControl, TextStyle};
+    let mut rows = Vec::new();
+    let mut warnings = Vec::new();
+    for c in def.rows.iter().flat_map(|r| r.controls.iter()) {
+        match c {
+            DialogControl::Table { id, rows: r, .. } if id == "types" => rows = r.clone(),
+            DialogControl::StyledText { text, style: TextStyle::Warning, .. } => warnings.push(text.clone()),
+            _ => {}
+        }
+    }
+    (rows, warnings)
+}
+
+/// A caixa AEWIRETYPE: acrescentar, recusar a remoção do padrão, marcar outro
+/// como padrão; nada vai para o desenho antes do OK.
+#[test]
+fn the_wire_type_dialog_adds_marks_the_default_and_refuses_removing_it() {
+    use ocs_plugin_api::dialog::{DialogActionResponse, DialogEvent, DialogResponse, DialogValue};
+    let (mut app, i) = app();
+    let _ = app.dispatch_command("AEWIRETYPE");
+    let cmd = app.tabs[i].active_cmd.as_mut().expect("AEWIRETYPE runs");
+    let dlg = cmd.dialog_command_mut().expect("a dialog");
+    let event = |id: &str, action: &str, value: Option<DialogValue>| DialogEvent {
+        control_id: id.into(),
+        action: action.into(),
+        value,
+        current_values: [
+            ("color".to_string(), DialogValue::Choice { index: 1, text: "VERMELHO".into() }),
+            ("size".to_string(), DialogValue::Choice { index: 4, text: "2,5 mm²".into() }),
+            ("numbered".to_string(), DialogValue::Bool(false)),
+        ]
+        .into_iter()
+        .collect(),
+    };
+    let def = |r: DialogActionResponse| match r {
+        DialogActionResponse::ReplaceDialog(d) => *d,
+        _ => panic!("the dialog is redrawn"),
+    };
+    let (rows, _) = wire_type_grid(&def(dlg.on_dialog_action(event("add", "click", None))));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1][2..5], ["VERMELHO".to_string(), "2,5 mm²".into(), "VERMELHO_2_5MM2".into()]);
+    // A linha 0 é a WIRES, padrão: não sai.
+    assert!(matches!(dlg.on_dialog_action(event("types", "select", Some(DialogValue::Choice { index: 0, text: String::new() }))), DialogActionResponse::None));
+    let (rows, warnings) = wire_type_grid(&def(dlg.on_dialog_action(event("remove", "click", None))));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(warnings.len(), 1, "a warning says why");
+    // A vermelha vira o padrão (marcada com *).
+    let _ = dlg.on_dialog_action(event("types", "select", Some(DialogValue::Choice { index: 1, text: String::new() })));
+    let (rows, _) = wire_type_grid(&def(dlg.on_dialog_action(event("default", "click", None))));
+    assert_eq!((rows[0][0].as_str(), rows[0][4].as_str()), ("*", "VERMELHO_2_5MM2"));
+    assert!(app.electrical_snapshot(i).schematic.settings.wire_types.is_empty(), "nothing saved before OK");
+    let r = app.tabs[i].active_cmd.as_mut().unwrap().dialog_command_mut().unwrap().on_dialog_response(DialogResponse::Submitted(Default::default()));
+    let _ = app.apply_cmd_result(r);
+    let s = app.electrical_snapshot(i).schematic.settings;
+    assert_eq!(s.default_wire_layer(), "VERMELHO_2_5MM2");
+    assert!(!s.wire_numbered("VERMELHO_2_5MM2"));
+}
+
+/// AECONVERTWIRETYPE pela caixa: escolhe o tipo, os fios já selecionados são
+/// trocados ao responder.
+#[test]
+fn convert_wire_type_takes_the_preselected_wires() {
+    use ocs_plugin_api::dialog::{DialogResponse, DialogValue};
+    let (mut app, i) = app();
+    let (_, blue) = with_wire_types(&mut app, i);
+    draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
+    let key = app.electrical_snapshot(i).schematic.wires[0].key;
+    app.tabs[i].scene.session.selection_set.selected = vec![document::Handle::new(key)].into_iter().collect();
+    let _ = app.dispatch_command("AECONVERTWIRETYPE");
+    let dlg = app.tabs[i].active_cmd.as_mut().expect("AECONVERTWIRETYPE runs").dialog_command_mut().expect("a dialog");
+    assert!(dlg.modal_dialog().is_some());
+    // A ordem da lista: PRETO (padrão), WIRES, AZUL-CLARO.
+    let values = [("type".to_string(), DialogValue::Choice { index: 2, text: String::new() })].into_iter().collect();
+    let r = dlg.on_dialog_response(DialogResponse::Submitted(values));
+    let _ = app.apply_cmd_result(r);
+    assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), blue)]);
+}
+
+/// Muitos tipos de fio: o `OCS_WIRETYPES` e o `WIRELAYS` passam de 255
+/// caracteres e precisam voltar inteiros do DXF e do DWG.
+#[test]
+fn many_wire_types_survive_save_and_reopen() {
+    let (mut app, i) = app();
+    let mut s = app.electrical_snapshot(i).schematic.settings;
+    let mut layers = Vec::new();
+    for size in el::settings::WIRE_SIZES {
+        for color in ["PRETO", "AZUL-CLARO"] {
+            layers.push(s.add_wire_type(color, size, true).unwrap());
+        }
+    }
+    app.electrical(i, Request::WireTypes(s));
+    app.finish_all_pending_history();
+    let pairs = app.electrical_snapshot(i).schematic.settings.to_pairs();
+    let long = pairs.iter().find(|(k, _)| k == "OCS_WIRETYPES").unwrap().1.len();
+    assert!(long > 255, "{long}");
+    let dir = std::env::temp_dir().join(format!("ocs_ae_manytypes_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("tipos.{ext}")).to_string_lossy().replace('\\', "/");
+        assert_eq!(app.automation_op(&format!(r#"{{"op":"save","path":"{path}"}}"#))["ok"], true, "{ext}");
+        let mut back = OpenCADStudio::new_for_test();
+        assert_eq!(back.automation_op(&format!(r#"{{"op":"open","path":"{path}"}}"#))["ok"], true, "{ext}");
+        let j = back.active_tab;
+        let s = back.electrical_snapshot(j).schematic.settings;
+        assert_eq!(s.wire_types.len(), layers.len(), "{ext}");
+        for layer in &layers {
+            assert!(s.is_wire_layer(layer), "{ext}: {layer}");
+        }
+        assert_eq!(s.wire_type_label(layers.last().unwrap()), "AZUL-CLARO 35 mm²", "{ext}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Tipos de fio, camadas dos fios e etiquetas de cor/seção voltam iguais depois
+/// de salvar e reabrir (DXF e DWG); um AEASSIGNIDS depois disso não muda nada.
+#[test]
+fn wire_types_and_labels_survive_save_and_reopen() {
+    let (mut app, i) = app();
+    let (black, blue) = with_wire_types(&mut app, i);
+    draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
+    let _ = app.dispatch_command("AEWIRECOLORLABEL");
+    for (x, y) in [(40.0, 0.0), (60.0, 15.0)] {
+        let r = app.tabs[i].active_cmd.as_mut().unwrap().on_point(glam::DVec3::new(x, y, 0.0));
+        let _ = app.apply_cmd_result(r);
+    }
+    let r = app.tabs[i].active_cmd.as_mut().unwrap().on_enter();
+    let _ = app.apply_cmd_result(r);
+    app.finish_all_pending_history();
+    let dir = std::env::temp_dir().join(format!("ocs_ae_wiretypes_{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    for ext in ["dxf", "dwg"] {
+        let path = dir.join(format!("tipos.{ext}")).to_string_lossy().replace('\\', "/");
+        let saved = app.automation_op(&format!(r#"{{"op":"save","path":"{path}"}}"#));
+        assert_eq!(saved["ok"], true, "{ext}: {saved}");
+        let mut back = OpenCADStudio::new_for_test();
+        let opened = back.automation_op(&format!(r#"{{"op":"open","path":"{path}"}}"#));
+        assert_eq!(opened["ok"], true, "{ext}: {opened}");
+        let j = back.active_tab;
+        let snap = back.electrical_snapshot(j);
+        let s = &snap.schematic.settings;
+        assert_eq!(s.default_wire_layer(), black, "{ext}");
+        assert_eq!(s.wire_type_label(&blue), "AZUL-CLARO 0,75 mm²", "{ext}");
+        assert!(!s.wire_numbered(&blue), "{ext}");
+        assert_eq!(wire_layers(&back, j), [((0.0, 0.0), (80.0, 0.0), black.clone())], "{ext}");
+        assert_eq!(snap.wire_labels.len(), 1, "{ext}");
+        assert_eq!(snap.wire_labels[0].value, "PRETO 1,5 mm²", "{ext}");
+        assert_eq!(back.el_assign_ids(j), 0, "{ext}: every label part keeps its own id");
+        assert_eq!(back.electrical_snapshot(j).wire_labels.len(), 1, "{ext}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

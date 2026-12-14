@@ -37,6 +37,89 @@ pub enum Standard {
     Jic,
 }
 
+/// Um tipo de fio (o *wire type* do AutoCAD Electrical, §4.2 da especificação):
+/// a camada de fio das suas linhas, com a cor e a seção do condutor e se as
+/// redes desse tipo recebem número de fio.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WireType {
+    /// A camada das linhas deste tipo (também listada em [`Settings::wire_layers`]).
+    pub layer: String,
+    /// A cor do condutor, em maiúsculas e só com ASCII (`PRETO`, `AZUL-CLARO`).
+    pub color: String,
+    /// A seção em mm², com ponto decimal (`1.5`); vazia quando não informada.
+    pub size: String,
+    /// "Numerar fios": uma rede só com fios de tipos que não numeram não
+    /// recebe número de fio (§4.2).
+    pub numbered: bool,
+}
+
+/// As seções padronizadas oferecidas (mm², série da NBR NM 280).
+pub const WIRE_SIZES: &[&str] = &["0.5", "0.75", "1", "1.5", "2.5", "4", "6", "10", "16", "25", "35"];
+
+/// As cores de condutor oferecidas e a cor (ACI) da camada de cada uma.
+pub const WIRE_COLORS: &[(&str, i16)] = &[
+    ("PRETO", 7),
+    ("VERMELHO", 1),
+    ("AZUL", 5),
+    ("AZUL-CLARO", 4),
+    ("BRANCO", 9),
+    ("VERDE", 3),
+    ("VERDE-AMARELO", 62),
+    ("AMARELO", 2),
+    ("MARROM", 34),
+    ("CINZA", 8),
+    ("LARANJA", 30),
+    ("VIOLETA", 6),
+    ("ROSA", 221),
+];
+
+/// A cor (ACI) da camada de um tipo de fio da cor `color`; 7 para uma cor fora da lista.
+pub fn wire_color_aci(color: &str) -> i16 {
+    WIRE_COLORS.iter().find(|(c, _)| c.eq_ignore_ascii_case(color.trim())).map_or(7, |(_, aci)| *aci)
+}
+
+/// A seção `size` (`1.5`) como é mostrada: `1,5 mm²`. Vazia continua vazia.
+pub fn wire_size_display(size: &str) -> String {
+    let size = size.trim();
+    if size.is_empty() {
+        String::new()
+    } else {
+        format!("{} mm²", size.replace('.', ","))
+    }
+}
+
+/// A seção digitada (`1,5`, `1.5`, `1,5 mm²`, `1.5MM2`) normalizada com ponto
+/// decimal e sem zeros à direita (`1.5`); vazia continua vazia.
+pub fn normalize_wire_size(size: &str) -> Result<String, String> {
+    let t = size.trim().to_ascii_lowercase().replace("mm²", "").replace("mm2", "").replace("mm", "").replace(',', ".");
+    let t = t.trim();
+    if t.is_empty() {
+        return Ok(String::new());
+    }
+    match t.parse::<f64>() {
+        Ok(n) if n.is_finite() && n > 0.0 => Ok(fmt_num(n)),
+        _ => Err(format!("Invalid wire size: {}", size.trim())),
+    }
+}
+
+/// O nome da camada de um tipo de fio, no formato `%C_%S` do AutoCAD Electrical
+/// (`PRETO_1_5MM2`). Só letras, dígitos, `-` e `_`, que valem até no DWG R14:
+/// o separador decimal vira `_`. Sem seção, só a cor.
+pub fn wire_type_layer(color: &str, size: &str) -> String {
+    let color = color.trim().to_ascii_uppercase();
+    if size.trim().is_empty() {
+        color
+    } else {
+        format!("{color}_{}MM2", size.trim().replace('.', "_"))
+    }
+}
+
+/// Se `color` serve como cor de um tipo de fio: não vazia e só com letras ASCII,
+/// dígitos e `-` (entra no nome da camada).
+fn valid_wire_color(color: &str) -> bool {
+    !color.is_empty() && color.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
 /// Propriedades do desenho + padrões do projeto (a caixa de diálogo Propriedades
 /// do desenho do ACADE e o bloco `WD_M`).
 #[derive(Debug, Clone, PartialEq)]
@@ -81,8 +164,12 @@ pub struct Settings {
     pub wire_increment: u32,
     pub wire_suffixes: Vec<String>,
     pub wire_placement: WirePlacement,
-    /// Camadas cujas linhas são fios (`WIRELAYS`).
+    /// Camadas cujas linhas são fios (`WIRELAYS`). A primeira é o tipo de fio padrão.
     pub wire_layers: Vec<String>,
+    /// Cor, seção e numeração das camadas de fio que as têm (`OCS_WIRETYPES`).
+    /// Uma camada de fio sem tipo (a `WIRES` dos desenhos antigos) é fio, sem
+    /// cor nem seção, e numera.
+    pub wire_types: Vec<WireType>,
     // ── Referências cruzadas ───────────────────────────────────────────
     /// `%N` a referência de linha do componente relacionado, `%S` a sua folha.
     pub xref_format: String,
@@ -122,6 +209,7 @@ impl Default for Settings {
                 .collect(),
             wire_placement: WirePlacement::Above,
             wire_layers: vec!["WIRES".into()],
+            wire_types: Vec::new(),
             xref_format: "%N".into(),
             text_height: 2.5,
         }
@@ -172,6 +260,14 @@ impl Settings {
                 .into(),
             ),
             ("WIRELAYS", self.wire_layers.join(",")),
+            (
+                "OCS_WIRETYPES",
+                self.wire_types
+                    .iter()
+                    .map(|t| format!("{}|{}|{}|{}", t.layer, t.color, t.size, yes(t.numbered)))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ),
             ("XREFFMT", self.xref_format.clone()),
             ("OCS_TEXTH", fmt_num(self.text_height)),
         ];
@@ -257,6 +353,20 @@ impl Settings {
                 let l = list(value);
                 self.wire_layers = if l.is_empty() { vec!["WIRES".into()] } else { l };
             }
+            "WIRE_TYPES" | "OCS_WIRETYPES" => {
+                let mut types = Vec::new();
+                for entry in value.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+                    let f: Vec<&str> = entry.split('|').map(str::trim).collect();
+                    let (Some(layer), Some(color)) = (f.first().filter(|l| !l.is_empty()), f.get(1)) else {
+                        return Err(format!("{key}: invalid wire type '{entry}'"));
+                    };
+                    let size = normalize_wire_size(f.get(2).copied().unwrap_or(""))?;
+                    let numbered = f.get(3).is_none_or(|n| !matches!(*n, "0" | "N" | "NO" | "NAO" | "NÃO"));
+                    types.retain(|t: &WireType| !t.layer.eq_ignore_ascii_case(layer));
+                    types.push(WireType { layer: layer.to_string(), color: color.to_ascii_uppercase(), size, numbered });
+                }
+                self.wire_types = types;
+            }
             "XREF_FORMAT" | "XREFFMT" => self.xref_format = value.into(),
             "TEXT_HEIGHT" | "OCS_TEXTH" => self.text_height = num(value)?,
             other => return Err(format!("unknown setting '{other}'")),
@@ -267,6 +377,75 @@ impl Settings {
     /// Se as linhas na camada `layer` são fios.
     pub fn is_wire_layer(&self, layer: &str) -> bool {
         self.wire_layers.iter().any(|l| crate::wildcard(l, layer))
+    }
+
+    /// O tipo de fio da camada `layer`, se ela tiver um.
+    pub fn wire_type(&self, layer: &str) -> Option<&WireType> {
+        self.wire_types.iter().find(|t| t.layer.eq_ignore_ascii_case(layer))
+    }
+
+    /// Se os fios da camada `layer` pedem número de fio ("Numerar fios").
+    pub fn wire_numbered(&self, layer: &str) -> bool {
+        self.wire_type(layer).is_none_or(|t| t.numbered)
+    }
+
+    /// O texto de identificação do tipo de fio de `layer`: `PRETO 1,5 mm²`, só a
+    /// cor ou só a seção quando falta a outra; sem tipo, o nome da camada.
+    pub fn wire_type_label(&self, layer: &str) -> String {
+        match self.wire_type(layer) {
+            Some(t) => [t.color.clone(), wire_size_display(&t.size)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
+            None => layer.to_string(),
+        }
+        .trim()
+        .to_string()
+    }
+
+    /// A camada de fio padrão: a primeira de [`Settings::wire_layers`] que não
+    /// é um curinga (`WIRES` se não houver).
+    pub fn default_wire_layer(&self) -> String {
+        self.wire_layers.iter().find(|l| !l.contains(['*', '?'])).cloned().unwrap_or_else(|| "WIRES".into())
+    }
+
+    /// Acrescenta o tipo de fio `color` + `size` (seção em mm², vazia se não
+    /// houver) e devolve a sua camada. Recusa uma cor inválida ou um tipo cuja
+    /// camada já é de fio.
+    pub fn add_wire_type(&mut self, color: &str, size: &str, numbered: bool) -> Result<String, String> {
+        let color = color.trim().to_ascii_uppercase();
+        if !valid_wire_color(&color) {
+            return Err(format!("Invalid wire color: {color}"));
+        }
+        let size = normalize_wire_size(size)?;
+        let layer = wire_type_layer(&color, &size);
+        if self.wire_layers.iter().any(|l| l.eq_ignore_ascii_case(&layer)) {
+            return Err(format!("Wire type already exists: {layer}"));
+        }
+        self.wire_layers.push(layer.clone());
+        self.wire_types.push(WireType { layer: layer.clone(), color, size, numbered });
+        Ok(layer)
+    }
+
+    /// Tira a camada de fio `layer` (e o seu tipo) da lista. A camada padrão
+    /// não sai: outro tipo precisa ser marcado como padrão antes.
+    pub fn remove_wire_type(&mut self, layer: &str) -> Result<(), String> {
+        if self.default_wire_layer().eq_ignore_ascii_case(layer) {
+            return Err("The default wire type cannot be removed".into());
+        }
+        if !self.wire_layers.iter().any(|l| l.eq_ignore_ascii_case(layer)) {
+            return Err(format!("Wire type not found: {layer}"));
+        }
+        self.wire_layers.retain(|l| !l.eq_ignore_ascii_case(layer));
+        self.wire_types.retain(|t| !t.layer.eq_ignore_ascii_case(layer));
+        Ok(())
+    }
+
+    /// Torna a camada de fio `layer` o tipo padrão (a primeira da lista).
+    pub fn set_default_wire_type(&mut self, layer: &str) -> Result<(), String> {
+        let Some(k) = self.wire_layers.iter().position(|l| l.eq_ignore_ascii_case(layer)) else {
+            return Err(format!("Wire type not found: {layer}"));
+        };
+        let l = self.wire_layers.remove(k);
+        self.wire_layers.insert(0, l);
+        Ok(())
     }
 
     /// Uma listagem legível para a linha de comando.
@@ -316,6 +495,53 @@ mod tests {
         let pairs = s.to_pairs();
         let back = Settings::from_pairs(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())));
         assert_eq!(back, s);
+    }
+
+    /// Tipos de fio: cor, seção e numeração voltam iguais, e um desenho antigo
+    /// (sem `OCS_WIRETYPES`) continua com `WIRES` como fio, sem tipo.
+    #[test]
+    fn wire_types_round_trip_and_old_drawings_keep_wires() {
+        let old = Settings::from_pairs([("WIRELAYS", "WIRES")]);
+        assert_eq!(old.wire_layers, ["WIRES"]);
+        assert!(old.wire_types.is_empty() && old.wire_numbered("WIRES") && old.is_wire_layer("WIRES"));
+        assert_eq!(old.wire_type_label("WIRES"), "WIRES");
+
+        let mut s = Settings::default();
+        assert_eq!(s.add_wire_type("preto", "1,5", true).unwrap(), "PRETO_1_5MM2");
+        assert_eq!(s.add_wire_type("AZUL-CLARO", "0.75 mm²", false).unwrap(), "AZUL-CLARO_0_75MM2");
+        assert_eq!(s.add_wire_type("VERDE-AMARELO", "", true).unwrap(), "VERDE-AMARELO");
+        assert!(s.add_wire_type("PRETO", "1.50", true).is_err(), "o mesmo tipo duas vezes");
+        assert!(s.add_wire_type("PRE;TO", "1", true).is_err() && s.add_wire_type("PRETO", "abc", true).is_err());
+        assert_eq!(s.wire_layers, ["WIRES", "PRETO_1_5MM2", "AZUL-CLARO_0_75MM2", "VERDE-AMARELO"]);
+        assert!(s.is_wire_layer("preto_1_5mm2") && !s.wire_numbered("AZUL-CLARO_0_75MM2"));
+        assert_eq!(s.wire_type_label("PRETO_1_5MM2"), "PRETO 1,5 mm²");
+        assert_eq!(s.wire_type_label("VERDE-AMARELO"), "VERDE-AMARELO");
+
+        let back = Settings::from_pairs(s.to_pairs().iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        assert_eq!(back, s);
+
+        // O padrão é o primeiro; ele não sai da lista.
+        assert_eq!(s.default_wire_layer(), "WIRES");
+        assert!(s.remove_wire_type("WIRES").is_err());
+        s.set_default_wire_type("PRETO_1_5MM2").unwrap();
+        assert_eq!(s.default_wire_layer(), "PRETO_1_5MM2");
+        s.remove_wire_type("WIRES").unwrap();
+        assert!(s.remove_wire_type("PRETO_1_5MM2").is_err());
+        assert_eq!(s.wire_layers, ["PRETO_1_5MM2", "AZUL-CLARO_0_75MM2", "VERDE-AMARELO"]);
+        // Curingas da lista (`RED_*`) não são o padrão.
+        let w = Settings::from_pairs([("WIRELAYS", "RED_*,WIRES")]);
+        assert_eq!(w.default_wire_layer(), "WIRES");
+    }
+
+    #[test]
+    fn wire_sizes_and_colors() {
+        assert_eq!(normalize_wire_size("2,50").unwrap(), "2.5");
+        assert_eq!(normalize_wire_size("10mm2").unwrap(), "10");
+        assert_eq!(wire_size_display("0.75"), "0,75 mm²");
+        assert_eq!(wire_type_layer("PRETO", "0.5"), "PRETO_0_5MM2");
+        assert_eq!(wire_color_aci("vermelho"), 1);
+        assert_eq!(wire_color_aci("OUTRA"), 7);
+        assert!(WIRE_SIZES.iter().all(|s| normalize_wire_size(s).unwrap() == *s));
     }
 
     #[test]

@@ -151,3 +151,21 @@ fn authored_wdp_example_parses_all_twenty_sheets_descriptions_and_prefixes() {
                    (&after.path, &after.description, &after.section, &after.subsection, &after.folder));
     }
 }
+/// Validação de 14/12/2026, passo B15: copiar ou restaurar um projeto para uma
+/// pasta que ainda não existe criava "No such file or directory (os error 2)".
+/// Destinos novos criam a pasta; abrir um projeto numa pasta inexistente é
+/// recusado com uma mensagem que passa pelo catálogo.
+#[test]
+fn new_project_destinations_create_a_missing_folder(){
+ let dir=tempfile::tempdir().unwrap();let base=tempfile::tempdir().unwrap();
+ let missing=base.path().join("nova/subpasta");
+ let manifest=missing.join("copia.ocep").to_string_lossy().into_owned();
+ let error=Repository::new(manifest.clone()).unwrap_err();
+ assert!(error.starts_with("Project folder not found: "),"{error}");assert!(!missing.exists());
+ let session=run(repo(dir.path()).create(Manifest::new("Original".into()).unwrap())).unwrap();let bytes=run(session.package()).unwrap();
+ let copied=run(Repository::new_destination(manifest).unwrap().copy_independent(&bytes,"Cópia".into())).unwrap();
+ assert!(missing.join("copia.ocep").is_file());assert_eq!(copied.manifest.name,"Cópia");assert_ne!(copied.manifest.id,session.manifest.id);
+ let restored=base.path().join("restaurado/r.ocep").to_string_lossy().into_owned();
+ let back=run(Repository::new_destination(restored).unwrap().restore(&bytes)).unwrap();assert_eq!(back.manifest.id,session.manifest.id);
+ assert_eq!(Repository::new_destination(base.path().join("x/y.txt").to_string_lossy().into_owned()).unwrap_err(),"Select an .ocep project");assert!(!base.path().join("x").exists());
+}

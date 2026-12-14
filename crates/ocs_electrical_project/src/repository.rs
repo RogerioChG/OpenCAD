@@ -19,8 +19,16 @@ pub struct Session {
 impl Repository {
     pub fn new(manifest:String)->Result<Self> {
         if !manifest.to_ascii_lowercase().ends_with(".ocep"){return Err("Select an .ocep project".into());}
-        let manifest={let path=Path::new(&manifest);let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."));let root=std::fs::canonicalize(parent).map_err(|e|e.to_string())?;root.join(path.file_name().ok_or("Missing manifest filename")?).to_string_lossy().into_owned()};
+        let manifest={let path=Path::new(&manifest);let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."));let root=std::fs::canonicalize(parent).map_err(|e|if e.kind()==std::io::ErrorKind::NotFound{format!("Project folder not found: {}",parent.display())}else{e.to_string()})?;root.join(path.file_name().ok_or("Missing manifest filename")?).to_string_lossy().into_owned()};
         Ok(Self{manifest})
+    }
+    /// Como `new`, mas cria a pasta do manifesto se ela faltar. Só para destinos
+    /// de projeto novo (criar, copiar, restaurar, importar WDP); abrir um projeto
+    /// existente continua usando `new`, que recusa uma pasta inexistente.
+    pub fn new_destination(manifest:String)->Result<Self> {
+        if !manifest.to_ascii_lowercase().ends_with(".ocep"){return Err("Select an .ocep project".into());}
+        if let Some(parent)=Path::new(&manifest).parent().filter(|p|!p.as_os_str().is_empty()&&!p.exists()){std::fs::create_dir_all(parent).map_err(|e|format!("Could not create the project folder {}: {e}",parent.display()))?;}
+        Self::new(manifest)
     }
     pub fn filename(&self)->Result<&str> {self.manifest.rsplit(['/', '\\']).next().filter(|s|!s.is_empty()).ok_or("Missing manifest filename".into())}
     pub fn root(&self)->&Path {Path::new(&self.manifest).parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or_else(||Path::new("."))}

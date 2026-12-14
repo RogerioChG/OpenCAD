@@ -305,7 +305,7 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `WIPEOUT` | `WO` | Creates a polygonal background mask object that conceals underlying objects with the current background color. *Tip:* Run WIPEOUT -> Frames -> Off before final plotting to hide boundary outlines while keeping objects concealed underneath. |
 | `XLINE` | `XL` | Creates an infinite construction line in both directions. *Tip:* Sub-options include H (Horizontal), V (Vertical), A (Angle), B (Bisect angle), and O (Offset distance). |
 
-### Electrical (31)
+### Electrical (34)
 
 | Command | Aliases | Description |
 |---|---|---|
@@ -313,6 +313,7 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `AEAUDIT` | — | Electrical Audit. Checks tags, contacts, terminals, wires and wire numbers (10 checks: `NO_TAG`, `DUP_TAG`, `DUP_TERMINAL`, `MIXED_WIRENO`, `DUP_WIRENO`, `NO_PARENT`, `DANGLING_WIRE`, `ZERO_WIRE`, `NO_CHILD`, `OPEN_PIN`) and lists the issues; double-click one to zoom to it. |
 | `AECOMPONENT` | — | Icon Menu: inserts a schematic component from the 31-symbol library (10 categories, horizontal or vertical). Dropped on a wire, it breaks the wire and turns to its direction; the Insert Component dialog sets tag, descriptions, catalog data, location and pins. |
 | `AECOMPONENTVIEW` | — | Opens the Electrical Components pallet: the current drawing's components in a tree by installation/location or by family, with a filter, zoom to and Edit Component. |
+| `AECONVERTWIRETYPE` | — | Change/Convert Wire Type: moves the selected wires to another wire type's layer and updates their color/gauge labels, in one undo step. |
 | `AEDESTINATION` | — | Destination signal arrow on a wire end, continuing the network of the source arrow with the same code (within the drawing). |
 | `AEDOTTEE` | — | Places a connection dot on every wire tee that lacks one and removes dots no longer on a tee. |
 | `AEEDITCOMPONENT` | — | Edits a component's tag, descriptions, catalog data, location and pin numbers in the Edit Component dialog; cross-references follow. |
@@ -337,7 +338,9 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `AETERMINALMENU` | — | Opens the AECOMPONENT icon menu on the Terminals/Connectors page (terminal number and strip instead of a tag). |
 | `AETOGGLENONC` | — | Toggle NO/NC: swaps a contact for its opposite (`HCR21` ↔ `HCR22`), keeping its attributes and ID. |
 | `AEUPDATESIGREF` | — | Updates the references (`XREF`) and wire numbers (`WIRENO`) shown on the signal arrows. |
-| `AEWIRE` | — | Draws electrical wires as orthogonal runs that snap to pins and wires; dots are placed on new tees when it ends. |
+| `AEWIRE` | — | Draws electrical wires as orthogonal runs that snap to pins and wires; the first leg follows the cursor (across or up/down), a wire joined to another takes its wire type and `T` picks one; dots are placed on new tees when it ends. |
+| `AEWIRECOLORLABEL` | — | Wire Color/Gauge Labels: leadered labels with the wire type's color and size (`PRETO 1,5 mm²`) of the wire they point to. |
+| `AEWIRETYPE` | — | Create/Edit Wire Type: the drawing's wire types (wire layers with conductor color, size in mm² and wire numbering on/off); add, remove, mark the default. |
 | `AEWIRENO` | — | Wire Numbers: numbers each wire network by ladder reference or sequentially (new wires only, or all), keeping fixed numbers. |
 | `AEXREF` | — | Component Cross-Reference: rewrites `XREFNO`/`XREFNC` on parents and `XREF` on contacts. |
 

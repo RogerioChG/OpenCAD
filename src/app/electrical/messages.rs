@@ -91,6 +91,8 @@ pub(crate) const TEMPLATES: &[&str] = &[
     "Unsupported WDP entry: {line}",
     "Project source exceeds remaining byte budget: {path}",
     "Project destination already exists: {path}",
+    "Project folder not found: {}",
+    "Could not create the project folder {}: {e}",
     // ocs_electrical (`Settings::set`), mostradas pelas Propriedades do projeto
     "{key}: a positive number is expected, got '{v}'",
     "{key}: a whole number is expected, got '{v}'",
@@ -99,6 +101,12 @@ pub(crate) const TEMPLATES: &[&str] = &[
     "{key}: the format must contain %N",
     "{key}: ABOVE, INLINE or BELOW",
     "unknown setting '{other}'",
+    // ocs_electrical (tipos de fio, `Settings::add_wire_type` e companhia)
+    "Invalid wire size: {}",
+    "Invalid wire color: {color}",
+    "Wire type already exists: {layer}",
+    "Wire type not found: {layer}",
+    "{key}: invalid wire type '{entry}'",
     // ocs_io (desenho modelo de uma folha nova)
     "Unsupported file format: .{ext}",
 ];

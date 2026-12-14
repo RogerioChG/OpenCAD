@@ -191,18 +191,24 @@ fn wires(s: &Schematic, nets: &[Network]) -> Report {
     for (k, net) in nets.iter().enumerate() {
         let names = net_ends(s, net);
         let number = numbers[k].clone().unwrap_or_default();
-        let layer = net.wires.first().map(|w| s.wires[*w].layer.clone()).unwrap_or_default();
+        // O tipo de fio da rede: o do seu primeiro fio que não é trilho (os trilhos
+        // da escada ficam na camada `WIRES`), senão o do primeiro fio.
+        let layer = net.wires.iter().find(|w| !s.wires[**w].rail).or(net.wires.first()).map(|w| s.wires[*w].layer.clone()).unwrap_or_default();
+        let (color, size) = match s.settings.wire_type(&layer) {
+            Some(t) => (dash(&t.color), dash(&crate::settings::wire_size_display(&t.size))),
+            None => ("-".to_string(), "-".to_string()),
+        };
         // Uma cadeia de ligações: cada par consecutivo de pontas é um fio.
         if names.len() < 2 {
-            rows.push(vec![dash(&number), names.first().cloned().unwrap_or_else(|| "-".into()), "-".into(), layer]);
+            rows.push(vec![dash(&number), names.first().cloned().unwrap_or_else(|| "-".into()), "-".into(), color, size, layer]);
             continue;
         }
         for pair in names.windows(2) {
-            rows.push(vec![dash(&number), pair[0].clone(), pair[1].clone(), layer.clone()]);
+            rows.push(vec![dash(&number), pair[0].clone(), pair[1].clone(), color.clone(), size.clone(), layer.clone()]);
         }
     }
     rows.sort_by(|a, b| natural(&a[0]).cmp(&natural(&b[0])));
-    Report { kind: ReportKind::WireFromTo, header: strs(&["WIRENO", "FROM", "TO", "WIRE LAYER"]), rows }
+    Report { kind: ReportKind::WireFromTo, header: strs(&["WIRENO", "FROM", "TO", "WIRE COLOR", "WIRE SIZE", "WIRE LAYER"]), rows }
 }
 
 /// As pontas de componente de uma rede, da esquerda para a direita e depois de cima para baixo.
@@ -287,6 +293,24 @@ mod tests {
         let bytes = r.to_csv_file().into_bytes();
         assert!(bytes.starts_with(b"\xEF\xBB\xBFTAG,DESC1\r\n"), "{bytes:?}");
         assert!(String::from_utf8(bytes).unwrap().contains("K1,Relé ação\r\n"));
+    }
+
+    /// O De/Para traz a cor e a seção do tipo de fio da rede; um fio sem tipo
+    /// (camada `WIRES`) mostra "-".
+    #[test]
+    fn wire_from_to_lists_color_and_size() {
+        use crate::geom::p;
+        use crate::model::{Schematic, Wire};
+        let w = |key: u64, y: f64, layer: &str| Wire { key, a: p(0.0, y), b: p(50.0, y), rail: false, fixed: None, label: None, layer: layer.into() };
+        let mut s = Schematic { wires: vec![w(1, 100.0, "WIRES"), w(2, 80.0, "WIRES")], ..Default::default() };
+        let layer = s.settings.add_wire_type("PRETO", "1,5", true).unwrap();
+        s.wires[1].layer = layer.clone();
+        let r = Report::build(ReportKind::WireFromTo, &s);
+        assert_eq!(r.header, strs(&["WIRENO", "FROM", "TO", "WIRE COLOR", "WIRE SIZE", "WIRE LAYER"]));
+        let typed = r.rows.iter().find(|row| row[5] == layer).expect("a linha do fio com tipo");
+        assert_eq!((typed[3].as_str(), typed[4].as_str()), ("PRETO", "1,5 mm²"));
+        let plain = r.rows.iter().find(|row| row[5] == "WIRES").expect("a linha do fio sem tipo");
+        assert_eq!((plain[3].as_str(), plain[4].as_str()), ("-", "-"));
     }
 
     #[test]

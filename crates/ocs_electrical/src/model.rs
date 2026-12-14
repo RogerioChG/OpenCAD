@@ -251,9 +251,13 @@ impl Schematic {
 
     /// Se uma rede recebe número de fio: não é um trilho da escada (um barramento
     /// de alimentação), nem um fio que só toca trilhos sem nenhum pino de componente
-    /// (um degrau vazio).
+    /// (um degrau vazio), nem uma rede só com fios de tipos com "Numerar fios"
+    /// desligado (§4.2 do AutoCAD Electrical: basta um fio de tipo que numera).
     pub fn numbered(&self, net: &Network) -> bool {
         if net.wires.is_empty() || net.wires.iter().all(|w| self.wires[*w].rail) {
+            return false;
+        }
+        if net.wires.iter().all(|w| !self.settings.wire_numbered(&self.wires[*w].layer)) {
             return false;
         }
         if net.pins.is_empty() {
@@ -504,6 +508,26 @@ mod tests {
         assert_eq!(s.wire_numbers(&nets), vec![Some("100".into()), Some("100A".into())]);
         s.components[0].passthrough = true;
         assert_eq!(s.networks().len(), 1);
+    }
+
+    /// "Numerar fios = Não": uma rede só com fios desse tipo fica sem número;
+    /// basta um fio de um tipo que numera para a rede receber número (§4.2).
+    #[test]
+    fn wire_types_without_numbering_leave_their_networks_unnumbered() {
+        let mut s = Schematic {
+            wires: vec![wire(1, 0.0, 100.0, 40.0, 100.0), wire(2, 50.0, 100.0, 100.0, 100.0), wire(3, 100.0, 100.0, 100.0, 80.0)],
+            components: vec![comp(9, "K100", [p(40.0, 100.0), p(50.0, 100.0)], false)],
+            ladders: vec![ladder()],
+            ..Default::default()
+        };
+        let off = s.settings.add_wire_type("CINZA", "0.5", false).unwrap();
+        s.wires[0].layer = off.clone();
+        s.wires[1].layer = off.clone();
+        s.wires[2].layer = off;
+        let nets = s.networks();
+        assert_eq!(s.wire_numbers(&nets), vec![None, None]);
+        s.wires[2].layer = "WIRES".into();
+        assert_eq!(s.wire_numbers(&nets), vec![None, Some("100".into())]);
     }
 
     #[test]

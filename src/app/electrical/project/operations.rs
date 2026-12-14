@@ -49,7 +49,7 @@ impl OpenCADStudio {
     return self.project_task(async move {
      let manifest=Manifest::new(name.clone())?;
      let path=if path.trim().is_empty(){match rfd::AsyncFileDialog::new().add_filter(crate::t!("OpenCAD Electrical Project").into_owned(),&["ocep"]).set_file_name(format!("{name}.ocep")).save_file().await{Some(file)=>file.path().to_string_lossy().into_owned(),None=>return Ok(Completion::default())}}else{path};
-     let session=Repository::new(path)?.create(manifest).await?;
+     let session=Repository::new_destination(path)?.create(manifest).await?;
      Ok(Completion::session(session,Ok(crate::t!("Project created").into_owned())).await)
     });
    }
@@ -188,7 +188,7 @@ impl OpenCADStudio {
    let manifest=Manifest::parse(&files["project.ocep"])?;
    let name=crate::tf!("{} copy",manifest.name).into_owned();
    let path=match rfd::AsyncFileDialog::new().add_filter(crate::t!("OpenCAD Electrical Project").into_owned(),&["ocep"]).set_file_name(format!("{name}.ocep")).save_file().await{Some(path)=>path.path().to_string_lossy().into_owned(),None=>return Ok(Completion::default())};
-   let session=copy::restore_as_new(Repository::new(path)?,&bytes).await?;
+   let session=copy::restore_as_new(Repository::new_destination(path)?,&bytes).await?;
    Ok(Completion::session(session,Ok(crate::t!("Project package restored").into_owned())).await)
   })
  }
@@ -200,7 +200,7 @@ impl OpenCADStudio {
   self.project_task(async move{
    let (bytes,warnings)=copy::capture(&session,&pattern).await?;
    let path=if path.trim().is_empty(){match rfd::AsyncFileDialog::new().set_file_name(format!("{name}.ocep")).save_file().await{Some(file)=>file.path().to_string_lossy().into_owned(),None=>return Ok(Completion::default())}}else{path};
-   let copy=Repository::new(path)?.copy_independent(&bytes,name).await?;
+   let copy=Repository::new_destination(path)?.copy_independent(&bytes,name).await?;
    let mut status=crate::t!("Independent project copy created").into_owned();if !warnings.is_empty(){status.push('\n');status.push_str(&copy::user_warnings(&warnings).join("\n"));}Ok(Completion::session(copy,Ok(status)).await)
   })
  }
@@ -226,7 +226,7 @@ impl OpenCADStudio {
    let warnings=prepared.warnings.clone();
    let session=if mode=="merge" {wdp_import::import_merge(session.ok_or(crate::t!("Missing merge project").into_owned())?,prepared).await?}else{
     let path=if path.trim().is_empty(){match rfd::AsyncFileDialog::new().add_filter(crate::t!("OpenCAD Electrical Project").into_owned(),&["ocep"]).set_file_name(format!("{name}.ocep")).save_file().await{Some(file)=>file.path().to_string_lossy().into_owned(),None=>return Ok(Completion::default())}}else{path};
-    wdp_import::import_new(Repository::new(path)?,prepared).await?
+    wdp_import::import_new(Repository::new_destination(path)?,prepared).await?
    };
    let mut status=if mode=="merge"{crate::t!("WDP merged; native permanent data preserved.").into_owned()}else{crate::t!("Native project imported from WDP.").into_owned()};if !warnings.is_empty(){status.push('\n');status.push_str(&warnings.join("\n"));}
    Ok(Completion::mutation(session,Ok(status)).await)

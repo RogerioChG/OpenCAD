@@ -44,6 +44,25 @@ pub(super) const LAYERS: &[(&str, i16)] = &[
     ("REPORTS", 7),
 ];
 
+/// A camada das etiquetas de cor/seção de fio (`AEWIRECOLORLABEL`) e a sua cor (ACI).
+pub(super) const WIRE_LABEL_LAYER: (&str, i16) = ("WIRELABEL", 3);
+
+/// O tipo de registro das etiquetas de cor/seção de fio.
+pub(super) const WIRE_LABEL: &str = "WCLABEL";
+
+/// Uma etiqueta de cor/seção de fio no desenho: uma linha de chamada cuja ponta
+/// fica sobre o fio, uma seta e um texto, cada um com o seu registro
+/// [`WIRE_LABEL`] e o seu GUID. O texto pertence à linha de chamada cuja ponta
+/// solta está mais perto dele, e a etiqueta segue o fio que estiver sob a ponta
+/// (o identificador do fio muda quando um símbolo o corta): o par não depende de
+/// ids, então sobrevive a COPY, MOVE e `AEASSIGNIDS`.
+#[derive(Debug, Clone)]
+pub(super) struct WireLabelRef {
+    pub tip: P2,
+    pub text: Option<Handle>,
+    pub value: String,
+}
+
 /// Um bloco de número de fio no desenho.
 #[derive(Debug, Clone)]
 pub(super) struct WireNumberRef {
@@ -66,6 +85,8 @@ pub(super) struct Snapshot {
     /// Os nomes curtos das escadas (`L1`): seu `NAME`, ou um id local legado.
     pub ladder_ids: Vec<String>,
     pub wire_numbers: Vec<WireNumberRef>,
+    /// As etiquetas de cor/seção de fio.
+    pub wire_labels: Vec<WireLabelRef>,
     pub dots: Vec<(Handle, P2)>,
     pub settings_insert: Option<Handle>,
     /// Identificador do componente → se sua tag é fixa (`TAG1F`).
@@ -165,8 +186,27 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
         }
     }
     let mut ladder_found: Vec<LadderPartRef> = Vec::new();
+    // Etiquetas de cor/seção: linhas de chamada (ponta, ponta solta) e textos.
+    let mut leaders: Vec<(P2, P2)> = Vec::new();
+    let mut label_texts: Vec<(Handle, String, P2)> = Vec::new();
     for e in doc.entities() {
         let rec = record_of(e);
+        if rec.as_ref().is_some_and(|r| r.kind == WIRE_LABEL) {
+            if include_wires {
+                match e {
+                    EntityType::Line(l) => leaders.push((pt(&l.start), pt(&l.end))),
+                    EntityType::Text(t) => {
+                        let at = match (&t.horizontal_alignment, &t.alignment_point) {
+                            (document::entities::TextHorizontalAlignment::Left, _) | (_, None) => pt(&t.insertion_point),
+                            (_, Some(a)) => pt(a),
+                        };
+                        label_texts.push((t.common.handle, t.value.clone(), at));
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
         if let Some(r) = &rec {
             if r.kind == "LADDER" {
                 snap.ladder_parts.entry(r.id.clone()).or_default().push(e.common().handle);
@@ -243,6 +283,15 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
             }
         }
     }
+    // Cada texto fica com a linha de chamada de ponta solta mais próxima.
+    let reach = 3.0 * settings_text_height(&snap.schematic.settings);
+    snap.wire_labels = label_texts
+        .into_iter()
+        .filter_map(|(handle, value, at)| {
+            let (tip, far) = leaders.iter().copied().min_by(|a, b| a.1.dist(at).total_cmp(&b.1.dist(at)))?;
+            (far.dist(at) <= reach).then_some(WireLabelRef { tip, text: Some(handle), value })
+        })
+        .collect();
     // As setas de sinal levam redes de uma origem até seus destinos.
     if include_wires { super::signals::augment(doc, &mut snap); }
     snap
@@ -500,6 +549,60 @@ pub(super) fn ensure_layers(doc: &mut document::Document) -> bool {
         }
     }
     made
+}
+
+/// Cria a camada `name` com a cor `aci` se o desenho não a tiver.
+pub(super) fn ensure_layer(doc: &mut document::Document, name: &str, aci: i16) -> bool {
+    if doc.layers.contains(name) {
+        return false;
+    }
+    let mut layer = document::tables::Layer::new(name);
+    layer.handle = doc.allocate_handle();
+    layer.color = Color::from_index(aci);
+    layer.line_type = "Continuous".into();
+    doc.layers.add(layer).is_ok()
+}
+
+/// Cria as camadas dos tipos de fio de `settings` que o desenho ainda não tem,
+/// cada uma na cor (ACI) do seu condutor.
+pub(super) fn ensure_wire_type_layers(doc: &mut document::Document, settings: &Settings) -> bool {
+    let mut made = false;
+    for t in &settings.wire_types {
+        made |= ensure_layer(doc, &t.layer, el::settings::wire_color_aci(&t.color));
+    }
+    made
+}
+
+/// As entidades de uma etiqueta de cor/seção de fio: a linha de chamada da
+/// ponta `tip` (sobre o fio) até `at`, com uma seta na ponta, e o texto ao lado
+/// de `at`, do lado para onde a chamada aponta.
+pub(super) fn wire_label_entities(tip: P2, at: P2, text: &str, text_h: f64) -> Vec<EntityType> {
+    let layer = WIRE_LABEL_LAYER.0;
+    let mut out = vec![entity(&Prim::Line { a: tip, b: at }, layer)];
+    // A seta: um triângulo cheio de comprimento `text_h` na direção da ponta.
+    let d = at.sub(tip);
+    let len = tip.dist(at);
+    if len > 1e-9 {
+        let u = d.scale(1.0 / len);
+        let n = p(-u.y, u.x);
+        let (l, w) = (text_h.min(len / 2.0), text_h / 3.0);
+        let base = tip.add(u.scale(l));
+        out.push(entity(&Prim::Poly { pts: vec![tip, base.add(n.scale(w)), base.sub(n.scale(w))], filled: true }, layer));
+    }
+    let right = at.x >= tip.x;
+    let gap = text_h / 2.0;
+    let label_at = p(if right { at.x + gap } else { at.x - gap }, at.y - text_h / 2.0);
+    let align = if right { HAlign::Left } else { HAlign::Right };
+    out.push(entity(&Prim::Text { at: label_at, h: text_h, text: text.to_string(), align, rot: 0.0 }, layer));
+    for e in &mut out {
+        set_record(e, &Record::new(WIRE_LABEL, &new_guid().to_string()));
+    }
+    out
+}
+
+/// A altura de texto das configurações (2,5 se não for positiva).
+fn settings_text_height(s: &Settings) -> f64 {
+    if s.text_height > 0.0 { s.text_height } else { 2.5 }
 }
 
 fn v3(q: P2) -> Vector3 {
