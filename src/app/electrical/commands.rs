@@ -1667,6 +1667,79 @@ impl crate::command::CommitPreferences for WireLabelCmd {
     }
 }
 
+/// AEWIRESIZEMARK: um clique no fio põe um traço oblíquo e a seção do tipo do
+/// fio ao lado (IEC 60617); repete até Enter.
+struct WireSizeMarkCmd {
+    /// Os fios do desenho: (pontas, seção mostrada do tipo, vazia se não houver).
+    wires: Vec<(P2, P2, String)>,
+    text_h: f64,
+}
+
+impl WireSizeMarkCmd {
+    /// O ponto do fio mais próximo de `q` (até 2 unidades) e a seção do seu tipo.
+    fn on_wire(&self, q: P2) -> Option<(P2, String)> {
+        self.wires
+            .iter()
+            .map(|(a, b, size)| {
+                let (d, t) = el::geom::seg_dist(q, *a, *b);
+                (d, a.add(b.sub(*a).scale(t)), size)
+            })
+            .filter(|(d, _, _)| *d <= 2.0)
+            .min_by(|x, y| x.0.total_cmp(&y.0))
+            .map(|(_, at, size)| (at, size.clone()))
+    }
+}
+
+impl CadCommand for WireSizeMarkCmd {
+    fn name(&self) -> &'static str {
+        "AEWIRESIZEMARK"
+    }
+    fn prompt(&self) -> String {
+        crate::t!("Select the wire to mark (Enter to finish):").into()
+    }
+    fn on_point(&mut self, pt: DVec3) -> CmdResult {
+        match self.on_wire(dv3(pt)) {
+            None => CmdResult::ReportError(crate::t!("That is not a wire.").into()),
+            Some((_, size)) if size.is_empty() => CmdResult::ReportError(crate::t!("This wire type has no size; set one with Create/Edit Wire Type.").into()),
+            // A marca entra no desenho e o comando segue para a próxima.
+            Some((at, size)) => CmdResult::Edit(DocumentEdit::CommitEntities(super::drawing::wire_size_mark_entities(at, &size, self.text_h))),
+        }
+    }
+    fn on_preview_wires(&mut self, pt: DVec3) -> Vec<WireModel> {
+        match self.on_wire(dv3(pt)) {
+            Some((at, _)) => {
+                let k = self.text_h * 0.6;
+                let d = p(std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
+                preview(&[Prim::Line { a: at.sub(d.scale(k)), b: at.add(d.scale(k)) }])
+            }
+            None => Vec::new(),
+        }
+    }
+    fn on_enter(&mut self) -> CmdResult {
+        CmdResult::Done
+    }
+    fn commit_preferences(&self) -> Option<&dyn crate::command::CommitPreferences> {
+        Some(self)
+    }
+}
+
+impl crate::command::CommitPreferences for WireSizeMarkCmd {
+    fn preserve_commit_layer(&self) -> bool {
+        true
+    }
+}
+
+fn start_wire_size_mark(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
+    let (name, aci) = super::drawing::WIRE_LABEL_LAYER;
+    if super::drawing::ensure_layer(&mut app.tabs[i].scene.session.document, name, aci) {
+        app.sync_layer_panel(i);
+    }
+    let snap = app.electrical_snapshot(i);
+    let s = &snap.schematic;
+    let wires = s.wires.iter().map(|w| (w.a, w.b, s.settings.wire_size_label(&w.layer))).collect();
+    start_with(app, i, Box::new(WireSizeMarkCmd { wires, text_h: s.settings.text_height }))
+}
+
 fn start_wire_label(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<Message>> {
     let (name, aci) = super::drawing::WIRE_LABEL_LAYER;
     if super::drawing::ensure_layer(&mut app.tabs[i].scene.session.document, name, aci) {
@@ -2119,6 +2192,7 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRE"], start
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRETYPE"], start_wire_types));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AECONVERTWIRETYPE"], start_convert_wire_type));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRECOLORLABEL"], start_wire_label));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRESIZEMARK"], start_wire_size_mark));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AERUNG"], start_rung));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEWIRENO"], start_wireno));
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AESCHEMATICREPORT"], start_report));

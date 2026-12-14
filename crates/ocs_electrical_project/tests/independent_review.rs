@@ -9,7 +9,7 @@ fn make(dir:&Path,count:usize)->Session {
  for n in 0..count {m.sheets.push(Sheet{id:guid().unwrap(),path:format!("sheets/{n}.dwg"),number:n.to_string(),drawing:String::new(),description:String::new(),folder:String::new(),section:String::new(),subsection:String::new(),overrides:BTreeMap::new()})}
  let s=run(repo(dir,"plant.ocep").create(m)).unwrap();for sheet in &s.manifest.sheets{run(s.repo.write(&sheet.path,b"before",None,true)).unwrap()}s
 }
-fn update(s:&Session)->Update {Update{files:s.manifest.sheets.iter().map(|sheet|FileChange{sheet:sheet.id.clone(),path:sheet.path.clone(),before:b"before".to_vec(),after:b"after".to_vec()}).collect(),forward:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:Some("planned".into())}],reverse:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:None}]}}
+fn update(s:&Session)->Update {Update{manifest:None,files:s.manifest.sheets.iter().map(|sheet|FileChange{sheet:sheet.id.clone(),path:sheet.path.clone(),before:b"before".to_vec(),after:b"after".to_vec()}).collect(),forward:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:Some("planned".into())}],reverse:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:None}]}}
 fn property(s:&Session,key:&str)->serde_json::Value {run(s.repo.logical(&s.manifest,json!({"op":"property","key":key}))).unwrap()}
 fn task(s:&Session,id:&db::Guid)->db::PendingTask {serde_json::from_value(run(s.repo.logical(&s.manifest,json!({"op":"task","guid":id}))).unwrap()).unwrap()}
 

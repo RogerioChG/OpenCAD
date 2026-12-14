@@ -78,14 +78,32 @@ pub fn wire_color_aci(color: &str) -> i16 {
     WIRE_COLORS.iter().find(|(c, _)| c.eq_ignore_ascii_case(color.trim())).map_or(7, |(_, aci)| *aci)
 }
 
-/// A seção `size` (`1.5`) como é mostrada: `1,5 mm²`. Vazia continua vazia.
+/// Separador decimal das seções mostradas: vírgula (pt-BR) ou ponto (inglês).
+/// Esta crate não depende do i18n; o app ajusta conforme o idioma da interface
+/// (decisão do usuário, 14/12/2026: a seção segue o idioma).
+static DECIMAL_COMMA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Usa vírgula (`true`) ou ponto (`false`) como separador decimal das seções mostradas.
+pub fn set_decimal_comma(comma: bool) {
+    DECIMAL_COMMA.store(comma, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A seção `size` (`1.5`) como é mostrada, sempre com ao menos uma casa
+/// decimal: `1,0 mm²`, `1,5 mm²`, `0,75 mm²` (ou `1.0 mm²` com ponto, conforme
+/// [`set_decimal_comma`]). Vazia continua vazia.
 pub fn wire_size_display(size: &str) -> String {
+    wire_size_display_with(size, DECIMAL_COMMA.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// [`wire_size_display`] com o separador decimal explícito: vírgula se `comma`.
+pub fn wire_size_display_with(size: &str, comma: bool) -> String {
     let size = size.trim();
     if size.is_empty() {
-        String::new()
-    } else {
-        format!("{} mm²", size.replace('.', ","))
+        return String::new();
     }
+    let digits = if size.contains('.') { size.to_string() } else { format!("{size}.0") };
+    let digits = if comma { digits.replace('.', ",") } else { digits };
+    format!("{digits} mm²")
 }
 
 /// A seção digitada (`1,5`, `1.5`, `1,5 mm²`, `1.5MM2`) normalizada com ponto
@@ -380,6 +398,12 @@ impl Settings {
     }
 
     /// O tipo de fio da camada `layer`, se ela tiver um.
+    /// A seção mostrada do tipo de fio da camada `layer` (`1,5 mm²`); vazia se
+    /// a camada não tiver tipo ou o tipo não tiver seção.
+    pub fn wire_size_label(&self, layer: &str) -> String {
+        self.wire_type(layer).map(|t| wire_size_display(&t.size)).unwrap_or_default()
+    }
+
     pub fn wire_type(&self, layer: &str) -> Option<&WireType> {
         self.wire_types.iter().find(|t| t.layer.eq_ignore_ascii_case(layer))
     }
@@ -538,6 +562,12 @@ mod tests {
         assert_eq!(normalize_wire_size("2,50").unwrap(), "2.5");
         assert_eq!(normalize_wire_size("10mm2").unwrap(), "10");
         assert_eq!(wire_size_display("0.75"), "0,75 mm²");
+        assert_eq!(wire_size_display("1"), "1,0 mm²");
+        assert_eq!(wire_size_display("35"), "35,0 mm²");
+        assert_eq!(wire_size_display(""), "");
+        assert_eq!(wire_size_display_with("1", false), "1.0 mm²");
+        assert_eq!(wire_size_display_with("0.75", false), "0.75 mm²");
+        assert_eq!(wire_size_display_with("2.5", true), "2,5 mm²");
         assert_eq!(wire_type_layer("PRETO", "0.5"), "PRETO_0_5MM2");
         assert_eq!(wire_color_aci("vermelho"), 1);
         assert_eq!(wire_color_aci("OUTRA"), 7);

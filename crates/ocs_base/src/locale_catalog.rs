@@ -3,6 +3,7 @@
 
 pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static str)> {
     match source {
+        "Conflicting parent tag attributes; repair the drawing before updating." => Some(("electrical-f1-tag-ambiguity", "message")),
         "Import mode" => Some(("electrical-project-wdp-import", "label-001")),
         "New project name (blank uses WDP name)" => Some(("electrical-project-wdp-import", "label-002")),
         "New project file" => Some(("electrical-project-wdp-import", "label-003")),
@@ -368,6 +369,10 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "The default wire type cannot be removed" => Some(("electrical-wire-types", "label-031")),
         "Wire type not found: {layer}" => Some(("electrical-wire-types", "label-032")),
         "{key}: invalid wire type '{entry}'" => Some(("electrical-wire-types", "label-033")),
+        "Wire Size Mark" => Some(("electrical-wire-types", "label-034")),
+        "Select the wire to mark (Enter to finish):" => Some(("electrical-wire-types", "label-035")),
+        "This wire type has no size; set one with Create/Edit Wire Type." => Some(("electrical-wire-types", "label-036")),
+        "Marks the wire size on the wire with an oblique stroke and the value beside it, such as 1,5 mm² (IEC 60617)." => Some(("electrical-command-summaries", "label-035")),
         "Creates and edits the drawing's wire types: wire layers with the conductor color, the size in mm² and wire numbering on or off." => Some(("electrical-command-summaries", "label-032")),
         "Changes the selected wires to another wire type, moving them to its layer and updating their color/gauge labels." => Some(("electrical-command-summaries", "label-033")),
         "Inserts leadered labels with the color and size of the wire they point to, such as PRETO 1,5 mm²." => Some(("electrical-command-summaries", "label-034")),

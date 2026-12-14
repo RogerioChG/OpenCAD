@@ -14465,6 +14465,7 @@ electrical-command-summaries =
     .label-032 = Cria e edita os tipos de fio do desenho: camadas de fio com a cor do condutor, a seção em mm² e a numeração de fios ligada ou desligada.
     .label-033 = Passa os fios selecionados para outro tipo de fio, movendo-os para a camada dele e atualizando as etiquetas de cor/seção.
     .label-034 = Insere etiquetas com linha de chamada com a cor e a seção do fio para o qual apontam, como PRETO 1,5 mm².
+    .label-035 = Marca a seção no fio com um traço oblíquo e o valor ao lado, como 1,5 mm² (IEC 60617).
 
 electrical-f1-interface =
     .label-001 = Projetos recentes
@@ -15644,3 +15645,9 @@ electrical-wire-types =
     .label-031 = O tipo de fio padrão não pode ser removido
     .label-032 = Tipo de fio não encontrado: __ocs_fmt_0__
     .label-033 = __ocs_fmt_0__: tipo de fio inválido '__ocs_fmt_1__'
+    .label-034 = Marca de seção do fio
+    .label-035 = Selecione o fio a marcar (Enter para terminar):
+    .label-036 = Este tipo de fio não tem seção; defina uma em Criar/editar tipo de fio.
+
+electrical-f1-tag-ambiguity =
+    .message = Atributos de tag pai conflitantes; repare o desenho antes de atualizar.

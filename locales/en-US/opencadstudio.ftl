@@ -14462,6 +14462,7 @@ electrical-command-summaries =
     .label-032 = Creates and edits the drawing's wire types: wire layers with the conductor color, the size in mm² and wire numbering on or off.
     .label-033 = Changes the selected wires to another wire type, moving them to its layer and updating their color/gauge labels.
     .label-034 = Inserts leadered labels with the color and size of the wire they point to, such as PRETO 1,5 mm².
+    .label-035 = Marks the wire size on the wire with an oblique stroke and the value beside it, such as 1,5 mm² (IEC 60617).
 
 electrical-f1-interface =
     .label-001 = Recent projects
@@ -15641,3 +15642,9 @@ electrical-wire-types =
     .label-031 = The default wire type cannot be removed
     .label-032 = Wire type not found: __ocs_fmt_0__
     .label-033 = __ocs_fmt_0__: invalid wire type '__ocs_fmt_1__'
+    .label-034 = Wire Size Mark
+    .label-035 = Select the wire to mark (Enter to finish):
+    .label-036 = This wire type has no size; set one with Create/Edit Wire Type.
+
+electrical-f1-tag-ambiguity =
+    .message = Conflicting parent tag attributes; repair the drawing before updating.

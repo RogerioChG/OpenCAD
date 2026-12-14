@@ -73,6 +73,7 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 fn pending(s: &mut Session) -> (db::Guid, Update) {
     let update = Update {
+            manifest: None,
         files: s
             .manifest
             .sheets

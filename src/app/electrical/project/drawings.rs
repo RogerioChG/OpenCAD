@@ -74,6 +74,32 @@ pub(super) fn apply_settings(doc:&mut Document,values:&BTreeMap<String,String>){
  else{let _=doc.add_entity(entity);}
 }
 
+/// Prepara todas as fontes antes de publicar qualquer cópia. Uma segunda fonte
+/// inválida não deixa a primeira fora do manifesto.
+pub(super) async fn add_files(session:&mut Session,files:Vec<(String,Vec<u8>)>)->Result<(),String>{
+ let mut docs=vec![];
+ for (name,bytes) in files{let ext=if name.to_ascii_lowercase().ends_with(".dxf"){"dxf"}else{"dwg"};docs.push((name.clone(),parse(&name,bytes).await?,ext));}
+ add_documents(session,docs).await
+}
+async fn add_documents(session:&mut Session,docs:Vec<(String,Document,&str)>)->Result<(),String>{
+ let mut next=session.manifest.clone();let mut files=vec![];
+ for (name,mut doc,ext) in docs{
+  fresh_copy(&mut doc)?;let id=project::guid()?;
+  let sheet=project::Sheet{id:id.clone(),path:format!("sheets/{id}.{ext}"),number:next.next_sheet_number(),drawing:String::new(),description:name,folder:String::new(),section:String::new(),subsection:String::new(),overrides:Default::default()};
+  apply_settings(&mut doc,&next.effective(&sheet));let bytes=ocs_save::serialize_document(&doc,ext)?;
+  files.push((sheet.path.clone(),bytes));next.sheets.push(sheet);
+ }
+ next.validate()?;
+ next.revision.checked_add(1).ok_or(crate::t!("Project revision overflow").into_owned())?;
+ // Confere o manifesto e todos os destinos antes da primeira gravação. Nunca
+ // remove arquivos alheios, inclusive os preservados ao remover uma folha.
+ if project::hash(&session.repo.read(session.repo.filename()?).await?)!=session.manifest_hash{return Err(crate::t!("Project source changed outside the active session; rebuild the index").into_owned());}
+ for (path,_) in &files{if session.repo.exists(path).await?{return Err(crate::t!("Project source changed outside the active session; rebuild the index").into_owned());}}
+ for (path,bytes) in files{session.repo.write(&path,&bytes,None,true).await?;}
+ session.save_manifest(next).await?;
+ session.stale(crate::t!("Project sheet list changed; rebuild the index").as_ref()).await
+}
+
 pub(super) fn ensure_ids(doc:&mut Document)->Result<(),String>{
  ensure_app_id(doc);
  let settings=drawing::read(doc).schematic.settings;
@@ -233,20 +259,14 @@ impl OpenCADStudio {
   self.project_task(async move{
    // O filtro do GTK diferencia maiúsculas: sem "DWG"/"DXF", arquivos como F0.DWG somem do seletor.
    let Some(files)=rfd::AsyncFileDialog::new().add_filter(crate::t!("CAD drawings").into_owned(),&["dwg","dxf","DWG","DXF"]).pick_files().await else{return Ok(Completion::default());};
-   let result=async{let mut next=session.manifest.clone();for file in files{
-    let name=file.file_name();let ext=if name.to_ascii_lowercase().ends_with(".dxf"){"dxf"}else{"dwg"};let id=project::guid()?;
-    let mut doc=parse(&name,file.read().await).await?;fresh_copy(&mut doc)?;
-    let sheet=project::Sheet{id:id.clone(),path:format!("sheets/{id}.{ext}"),number:(next.sheets.len()+1).to_string(),drawing:String::new(),description:name,folder:String::new(),section:String::new(),subsection:String::new(),overrides:Default::default()};
-    apply_settings(&mut doc,&next.effective(&sheet));let bytes=ocs_save::serialize_document(&doc,ext)?;
-    session.repo.write(&sheet.path,&bytes,None,true).await?;next.sheets.push(sheet);
-   }session.save_manifest(next).await?;session.stale(crate::t!("Project sheet list changed; rebuild the index").as_ref()).await?;Ok(crate::t!("Drawings copied into the project; source drawings were preserved").into_owned())}.await;
+   let mut sources=vec![];for file in files{sources.push((file.file_name(),file.read().await));}
+   let result=add_files(&mut session,sources).await.map(|()|crate::t!("Drawings copied into the project; source drawings were preserved").into_owned());
    Ok(Completion::mutation(session,result).await)
   })
  }
  pub(super) fn project_add_current(&mut self)->Task<Message>{
-  let Some(mut session)=self.palettes.electrical.project.session.clone()else{return Task::none();};let mut doc=self.tabs[self.active_tab].scene.session.document.clone();let name=self.tabs[self.active_tab].tab_title.clone();
-  self.project_task(async move{let result=async{fresh_copy(&mut doc)?;let id=project::guid()?;let mut next=session.manifest.clone();let sheet=project::Sheet{id:id.clone(),path:format!("sheets/{id}.dwg"),number:(next.sheets.len()+1).to_string(),drawing:String::new(),description:name,folder:String::new(),section:String::new(),subsection:String::new(),overrides:Default::default()};
-   apply_settings(&mut doc,&next.effective(&sheet));let bytes=ocs_save::serialize_document(&doc,"dwg")?;session.repo.write(&sheet.path,&bytes,None,true).await?;next.sheets.push(sheet);session.save_manifest(next).await?;session.stale(crate::t!("Project sheet list changed; rebuild the index").as_ref()).await?;Ok(crate::t!("Current drawing copied into the project").into_owned())}.await;Ok(Completion::mutation(session,result).await)})
+  let Some(mut session)=self.palettes.electrical.project.session.clone()else{return Task::none();};let doc=self.tabs[self.active_tab].scene.session.document.clone();let name=self.tabs[self.active_tab].tab_title.clone();
+  self.project_task(async move{let result=add_documents(&mut session,vec![(name,doc,"dwg")]).await.map(|()|crate::t!("Current drawing copied into the project").into_owned());Ok(Completion::mutation(session,result).await)})
  }
  pub(super) fn project_save_all(&mut self)->Task<Message>{
   self.project_save_all_with_close(None)

@@ -285,6 +285,7 @@ fn empty_pattern_normalizes_absolute_internal_references_in_current_and_pending_
     let task = run(s.queue_update(
         "rename-free",
         Update {
+            manifest: None,
             files: vec![FileChange {
                 sheet: sheet.id.clone(),
                 path: sheet.path.clone(),
@@ -354,6 +355,7 @@ fn renamed_pending_update_restores_and_recovers_with_consistent_codec_versions()
     let task = run(s.queue_update(
         "CAD-update",
         Update {
+            manifest: None,
             files: vec![FileChange {
                 sheet: sheet.id.clone(),
                 path: sheet.path.clone(),
@@ -584,6 +586,7 @@ fn opaque_future_update_is_preserved_without_parsing_its_images_and_warns_explic
     let sheet = s.manifest.sheets[0].clone();
     let id = project::guid().unwrap();
     let mut payload = serde_json::to_value(Update {
+            manifest: None,
         files: vec![FileChange {
             sheet: sheet.id,
             path: sheet.path,
@@ -684,6 +687,7 @@ fn cad_api_determinism_guard_is_active_without_renames_and_preserves_sources_on_
     run(s.queue_update(
         "determinism",
         Update {
+            manifest: None,
             files: vec![FileChange {
                 sheet: sheet.id,
                 path: sheet.path,

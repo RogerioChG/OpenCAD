@@ -305,7 +305,7 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `WIPEOUT` | `WO` | Creates a polygonal background mask object that conceals underlying objects with the current background color. *Tip:* Run WIPEOUT -> Frames -> Off before final plotting to hide boundary outlines while keeping objects concealed underneath. |
 | `XLINE` | `XL` | Creates an infinite construction line in both directions. *Tip:* Sub-options include H (Horizontal), V (Vertical), A (Angle), B (Bisect angle), and O (Offset distance). |
 
-### Electrical (34)
+### Electrical (35)
 
 | Command | Aliases | Description |
 |---|---|---|
@@ -340,6 +340,7 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `AEUPDATESIGREF` | — | Updates the references (`XREF`) and wire numbers (`WIRENO`) shown on the signal arrows. |
 | `AEWIRE` | — | Draws electrical wires as orthogonal runs that snap to pins and wires; the first leg follows the cursor (across or up/down), a wire joined to another takes its wire type and `T` picks one; dots are placed on new tees when it ends. |
 | `AEWIRECOLORLABEL` | — | Wire Color/Gauge Labels: leadered labels with the wire type's color and size (`PRETO 1,5 mm²`) of the wire they point to. |
+| `AEWIRESIZEMARK` | — | Wire Size Mark: an oblique stroke across the wire with the size of its type beside it (`1,5 mm²`, IEC 60617). |
 | `AEWIRETYPE` | — | Create/Edit Wire Type: the drawing's wire types (wire layers with conductor color, size in mm² and wire numbering on/off); add, remove, mark the default. |
 | `AEWIRENO` | — | Wire Numbers: numbers each wire network by ladder reference or sequentially (new wires only, or all), keeping fixed numbers. |
 | `AEXREF` | — | Component Cross-Reference: rewrites `XREFNO`/`XREFNC` on parents and `XREF` on contacts. |

@@ -235,7 +235,7 @@ fn f1_confirmed_archive_keeps_sources_and_restores_interrupted_update_idempotent
  let (dir,mut app)=fixture(1);let function=project::guid().unwrap();
  let (manifest_path,logical_path,source_path,manifest_before,logical_before,source_before,task_id,project_id)={
   let session=app.palettes.electrical.project.session.as_mut().unwrap();let sheet=session.manifest.sheets[0].clone();let before=run(session.repo.read(&sheet.path)).unwrap();let mut doc=crate::io::load_bytes(&sheet.path,before.clone()).unwrap();doc.add_entity(EntityType::Text(document::entities::Text::with_value("Interrupted author edit",document::types::Vector3::new(20.0,-140.0,0.0)))).unwrap();let after=ocs_save::serialize_document(&doc,"dwg").unwrap();
-  let update=project::updates::Update{files:vec![project::updates::FileChange{sheet:sheet.id,path:sheet.path.clone(),before,after:after.clone()}],forward:vec![db::LogicalOp::PutFunction(db::Function{guid:function.clone(),device:None,definition:"HCR1".into(),role:db::FunctionRole::Standalone,placement:db::Placement::Unplaced,properties:BTreeMap::from([("DESC1".into(),"Retained author data".into())])})],reverse:vec![]};let task_id=run(session.queue_update("interrupted-host-fixture",update)).unwrap();run(session.repo.write(&sheet.path,&after,None,false)).unwrap();
+  let update=project::updates::Update{manifest:None,files:vec![project::updates::FileChange{sheet:sheet.id,path:sheet.path.clone(),before,after:after.clone()}],forward:vec![db::LogicalOp::PutFunction(db::Function{guid:function.clone(),device:None,definition:"HCR1".into(),role:db::FunctionRole::Standalone,placement:db::Placement::Unplaced,properties:BTreeMap::from([("DESC1".into(),"Retained author data".into())])})],reverse:vec![]};let task_id=run(session.queue_update("interrupted-host-fixture",update)).unwrap();run(session.repo.write(&sheet.path,&after,None,false)).unwrap();
   (session.repo.manifest.clone(),session.manifest.logical.clone(),sheet.path,run(session.repo.read(session.repo.filename().unwrap())).unwrap(),run(session.repo.read(&session.manifest.logical)).unwrap(),after,task_id,session.manifest.id.clone())
  };
  app.palettes.electrical.project.recents.push(manifest_path.clone());let task=app.project_command("AEDELETEPROJECT","");drive(&mut app,task);let task=app.project_submit();drive(&mut app,task);assert_eq!(std::fs::read(&manifest_path).unwrap(),manifest_before,"wrong confirmation cannot remove a manifest");
@@ -480,6 +480,9 @@ mod validation_restore_tests;
 
 #[path = "validation_ops_tests.rs"]
 mod validation_ops_tests;
+
+#[path = "acceptance_fixes_tests.rs"]
+mod acceptance_fixes_tests;
 
 /// Um erro do painel vai uma vez para o histórico. Antes, cada observação de
 /// manutenção (a cada atualização da tela) o reemitia enquanto ele ficava no

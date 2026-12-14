@@ -9,6 +9,11 @@ fn change(doc:&mut Document,key:u64,values:&[(&str,String)]) {
  if let Some(EntityType::Insert(insert))=doc.get_entity_mut(Handle::new(key)){drawing::set_attributes(insert,values);}
 }
 fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bool,wires:bool,xref:bool,title:bool,start:u32,functions:&[db::Function],ladders:Option<(u32,u32)>,inherit_modes:bool)->Result<(),String>{
+ // Normaliza antes de ler tags para que reservas e referências usem o mesmo
+ // atributo que ficará no DWG. Uma ambiguidade recusa o plano sem publicação.
+ for source in docs.iter_mut(){for entity in source.doc.entities_mut(){if let EntityType::Insert(insert)=entity{
+  drawing::normalize_parent_tag(insert).map_err(|()|crate::t!("Conflicting parent tag attributes; repair the drawing before updating.").into_owned())?;
+ }}}
  // Resolve a herança atual antes de expandir tags ou quaisquer referências.
  for source in docs.iter_mut(){drawings::apply_settings(&mut source.doc,&session.manifest.effective(&source.sheet));}
  if let Some((first,increment))=ladders{renumber::ladders(docs,first,increment)?;}
@@ -39,7 +44,7 @@ fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bo
   if !reserved_fixed&&!taken.insert(tag.to_ascii_uppercase()){return Err(crate::tf!("Tag conflicts with a planned function: {tag}").into_owned());}renames.insert(old,tag);
  }}}
  for source in docs.iter_mut(){let snapshot=drawing::read(&source.doc);
-  if tags {for c in &snapshot.schematic.components{if let Some(tag)=renames.get(&c.tag.to_ascii_uppercase()){change(&mut source.doc,c.key,&[(if c.role==Role::Child{"TAG2"}else{"TAG1"},tag.clone())]);}}}
+  if tags {for c in &snapshot.schematic.components{if let Some(tag)=renames.get(&c.tag.to_ascii_uppercase()){change(&mut source.doc,c.key,&[(if c.role==Role::Child{"TAG2"}else if snapshot.fixed_tags.get(&c.key)==Some(&true){"TAG1F"}else{"TAG1"},tag.clone())]);}}}
  }
  // Resolve referências de todas as folhas, usando a localização de cada folha.
  let snapshots:Vec<_>=docs.iter().map(|d|drawing::read(&d.doc)).collect();
@@ -148,7 +153,8 @@ impl OpenCADStudio {
   let snapshots=match self.project_capture_snapshots(&session){Ok(value)=>value,Err(error)=>{self.el_error(error);return Task::none();}};let kind=kind.to_string();
   self.project_task(async move{
    let _leases:Vec<_>=update.files.iter().filter(|f|!snapshots.iter().any(|s|s.sheet==f.sheet)).map(|f|crate::io::edit_lock::EditLease::acquire(&session.repo.root().join(&f.path)).map_err(|e|e.to_string())).collect::<Result<_,_>>()?;
-   let result=async{let id=session.queue_update(&kind,update.clone()).await?;session.recover_update(&id).await?;Ok(crate::t!("Project operation applied").into_owned())}.await;
+   let mut update=update;
+   let result=async{let id=session.queue_update(&kind,update.clone()).await?;update=session.recover_update(&id).await?;Ok(crate::t!("Project operation applied").into_owned())}.await;
    // Mesmo quando a conclusão no SQLite falhou, reflete todo arquivo realmente
    // publicado; a tarefa durável guarda o resto para recuperação explícita.
    let replacements=published_replacements(&session,&update,&snapshots).await?;
@@ -166,14 +172,27 @@ impl OpenCADStudio {
   self.project_update_drawings_plan(tags,wires,xref,title,start,None,false,operation)
  }
  pub(super) fn project_update_drawings_options(&mut self,tags:bool,wires:bool,xref:bool,title:bool,start:u32,ladders:Option<(u32,u32)>)->Task<Message>{
-  self.project_update_drawings_plan(tags,wires,xref,title,start,ladders,true,Publish::Update)
+  self.project_update_drawings_candidate(tags,wires,xref,title,start,ladders,None)
+ }
+ pub(super) fn project_update_drawings_candidate(&mut self,tags:bool,wires:bool,xref:bool,title:bool,start:u32,ladders:Option<(u32,u32)>,mode:Option<String>)->Task<Message>{
+  self.project_update_drawings_plan_candidate(tags,wires,xref,title,start,ladders,true,Publish::Update,mode)
  }
  pub(super) fn project_update_drawings_plan(&mut self,tags:bool,wires:bool,xref:bool,title:bool,start:u32,ladders:Option<(u32,u32)>,inherit_modes:bool,operation:Publish)->Task<Message>{
+  self.project_update_drawings_plan_candidate(tags,wires,xref,title,start,ladders,inherit_modes,operation,None)
+ }
+ fn project_update_drawings_plan_candidate(&mut self,tags:bool,wires:bool,xref:bool,title:bool,start:u32,ladders:Option<(u32,u32)>,inherit_modes:bool,operation:Publish,mode:Option<String>)->Task<Message>{
   let Some(session)=self.palettes.electrical.project.session.clone()else{return Task::none();};if !self.project_mutation_ready(&session,operation){return Task::none();}
   let snapshots=match self.project_capture_snapshots(&session){Ok(value)=>value,Err(error)=>{self.el_error(error);return Task::none();}};let captured=snapshots.iter().map(|snapshot|snapshot.identity.clone()).collect();let functions=self.palettes.electrical.project.functions.clone();
   self.project_task(async move{
-   let mut docs=drawings::load(&session,snapshots.clone()).await?;update_documents(&session,&mut docs,tags,wires,xref,title,start,&functions,ladders,inherit_modes)?;
-   let mut update=Update{files:vec![],forward:vec![],reverse:vec![]};
+   let mut candidate=session.clone();
+   if let Some(mode)=mode{if mode!=project_tag_mode(&session.manifest){candidate.manifest.defaults.insert("TAGMODE".into(),mode);}}
+   let mut docs=drawings::load(&session,snapshots.clone()).await?;update_documents(&candidate,&mut docs,tags,wires,xref,title,start,&functions,ladders,inherit_modes)?;
+   let mut update=Update{manifest:None,files:vec![],forward:vec![],reverse:vec![]};
+   if candidate.manifest.defaults!=session.manifest.defaults{
+    // O plano inteiro já passou. O manifesto participa da mesma tarefa durável,
+    // com comparação de bytes, recuperação e desfazer/refazer dos desenhos.
+    update.manifest=Some(FileChange{sheet:session.manifest.id.clone(),path:session.repo.filename()?.into(),before:session.repo.read(session.repo.filename()?).await?,after:candidate.manifest.bytes()?});
+   }
    for source in docs {let after=ocs_save::serialize_document(&source.doc,if source.sheet.path.ends_with(".dxf"){"dxf"}else{"dwg"})?;update.files.push(FileChange{sheet:source.sheet.id,path:source.sheet.path,before:source.source_bytes,after});}
    // Preparação e publicação são mensagens separadas: a thread principal
    // confere de novo cada revisão aberta antes de executar a gravação durável.
@@ -208,7 +227,7 @@ impl OpenCADStudio {
    let mut placed=function.clone();placed.placement=db::Placement::Placed{sheet:sheet.id.clone(),representation};
    let represented:HashSet<_>=oriented.attrs.iter().map(|a|a.tag.to_ascii_uppercase()).chain(["TAG1".into(),"TAG1F".into(),"TAG2".into()]).collect();placed.properties.retain(|key,_|!represented.contains(&key.to_ascii_uppercase()));
    let after=ocs_save::serialize_document(&doc,if sheet.path.ends_with(".dxf"){"dxf"}else{"dwg"})?;
-   let update=Update{files:vec![FileChange{sheet:sheet.id,path:sheet.path,before,after}],forward:vec![db::LogicalOp::PutFunction(placed)],reverse:vec![db::LogicalOp::PutFunction(function)]};
+   let update=Update{manifest:None,files:vec![FileChange{sheet:sheet.id,path:sheet.path,before,after}],forward:vec![db::LogicalOp::PutFunction(placed)],reverse:vec![db::LogicalOp::PutFunction(function)]};
    Ok(Completion{prepared:Some((session,update,"place_function".into(),captured)),..Default::default()})
   })
  }
@@ -221,7 +240,7 @@ impl OpenCADStudio {
    let mut unplaced=function.clone();if let Some(EntityType::Insert(insert))=doc.get_entity(handle){unplaced.properties.extend(insert.attributes.iter().map(|a|(a.tag.clone(),a.value.clone())));unplaced.definition=insert.block_name.clone();}unplaced.placement=db::Placement::Unplaced;doc.remove_entity(handle);
    let mut forward=vec![db::LogicalOp::PutFunction(unplaced.clone())];let mut reverse=vec![db::LogicalOp::PutFunction(function.clone())];
    if function.role==db::FunctionRole::Main{if let Some(id)=&function.device{let original:db::Device=serde_json::from_value(session.repo.logical(&session.manifest,json!({"op":"device","guid":id})).await?).map_err(|e|e.to_string())?;let mut device=original.clone();if let Some(tag)=unplaced.properties.get("TAG1").or_else(||unplaced.properties.get("TAG2")){device.refdes=tag.clone();}forward.push(db::LogicalOp::PutDevice(device));reverse.push(db::LogicalOp::PutDevice(original));}}
-   let after=ocs_save::serialize_document(&doc,if sheet.path.ends_with(".dxf"){"dxf"}else{"dwg"})?;let update=Update{files:vec![FileChange{sheet:sheet.id,path:sheet.path,before,after}],forward,reverse};Ok(Completion{prepared:Some((session,update,"unplace_function".into(),captured)),..Default::default()})
+   let after=ocs_save::serialize_document(&doc,if sheet.path.ends_with(".dxf"){"dxf"}else{"dwg"})?;let update=Update{manifest:None,files:vec![FileChange{sheet:sheet.id,path:sheet.path,before,after}],forward,reverse};Ok(Completion{prepared:Some((session,update,"unplace_function".into(),captured)),..Default::default()})
   })
  }
  pub(super) fn project_undo(&mut self,redo:bool)->Task<Message>{let Some(session)=self.palettes.electrical.project.session.clone()else{return Task::none();};if !self.project_mutation_ready(&session,if redo{Publish::Redo}else{Publish::Undo}){return Task::none();}let host=&self.palettes.electrical.project;let update=if redo{host.redo.last().cloned()}else{host.undo.last().map(Update::reversed)};match update{Some(update)=>self.project_commit_update(session,update,if redo{"redo_project"}else{"undo_project"},if redo{2}else{-1}),None=>{self.project_refuse(if redo{crate::t!("Nothing to redo in the project")}else{crate::t!("Nothing to undo in the project")}.into_owned());Task::none()}}}

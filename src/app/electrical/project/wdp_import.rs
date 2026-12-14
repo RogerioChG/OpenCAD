@@ -837,6 +837,7 @@ mod tests {
         let pending = run(session.queue_update(
             "preserve pending",
             project::updates::Update {
+            manifest: None,
                 files: vec![],
                 forward: vec![],
                 reverse: vec![],

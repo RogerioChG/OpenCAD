@@ -46,11 +46,8 @@ struct Completion {session:Option<Session>,functions:Vec<db::Function>,status:St
  source_key:Option<String>,invalidate_sources:bool,save_close:Option<SaveClose>,
  opened:Option<(String,String,Vec<u8>)>,artifact:Option<(String,Vec<u8>)>,close:bool,
  saved:Vec<drawings::SavedIdentity>,replacements:Vec<Replacement>,bases:Vec<SavedBase>,
- update:Option<(i8,project::updates::Update)>,prepared:Option<(Session,project::updates::Update,String,Vec<drawings::SavedIdentity>)>,surf:Option<(String,String)>,preview:Option<(String,ui::Preview)>,clear_form:bool,surf_position:Option<(String,usize)>,function_display:BTreeMap<db::Guid,(String,String)>,browser_projects:Option<Vec<(String,String)>>,removed_recent:Option<String>,
- /// Atualização a executar depois de gravar o modo de tag escolhido no formulário.
- then_update:Option<UpdateOptions>}
-/// (renumerar tags, fios, referências, carimbos, número inicial, referências das escadas).
-type UpdateOptions=(bool,bool,bool,bool,u32,Option<(u32,u32)>);
+ update:Option<(i8,project::updates::Update)>,prepared:Option<(Session,project::updates::Update,String,Vec<drawings::SavedIdentity>)>,surf:Option<(String,String)>,preview:Option<(String,ui::Preview)>,clear_form:bool,surf_position:Option<(String,usize)>,function_display:BTreeMap<db::Guid,(String,String)>,browser_projects:Option<Vec<(String,String)>>,removed_recent:Option<String>}
+
 /// Modo de tag do projeto ("R" ou "S"); sem valor gravado é o padrão R.
 fn project_tag_mode(manifest:&project::Manifest)->String{manifest.defaults.get("TAGMODE").map(|v|v.trim().to_ascii_uppercase()).filter(|v|!v.is_empty()).unwrap_or_else(||"R".into())}
 #[derive(Debug)]
@@ -163,12 +160,12 @@ impl OpenCADStudio {
         let fresh=done.error.clone();
         host.status=done.status;host.error=done.error;
         if done.close{
-         host.session=None;host.functions.clear();host.state=Default::default();host.undo.clear();host.redo.clear();host.surf=None;
+         host.session=None;host.functions.clear();host.state=Default::default();host.undo.clear();host.redo.clear();host.surf=None;host.surf_query.clear();host.surf_cursor=0;
         }
         if let Some(path)=done.removed_recent{sheet_tabs::forget(&path);host.recents.retain(|entry|entry!=&path);host.browser_projects.retain(|(entry,_)|entry!=&path);}
         if let Some(session)=done.session {
-          if host.session.as_ref().is_none_or(|old|old.repo!=session.repo){
-           host.undo.clear();host.redo.clear();host.source_key=None;host.source_poll=None;
+          if host.session.as_ref().is_none_or(|old|old.repo!=session.repo||old.manifest.id!=session.manifest.id){
+           host.undo.clear();host.redo.clear();host.source_key=None;host.source_poll=None;host.surf=None;host.surf_query.clear();host.surf_cursor=0;
           }
           let path=session.repo.manifest.clone();sheet_tabs::learn(&path,&session.manifest);host.learned.insert(path.clone());host.recents.retain(|p|p!=&path);host.recents.insert(0,path);host.recents.truncate(20);
           host.functions=done.functions;host.function_display=done.function_display;host.session=Some(session);host.state.choose_project=false;
@@ -181,7 +178,6 @@ impl OpenCADStudio {
         let save_success=host.error.is_none();
         if let Some(error)=fresh{self.el_error(error);}
         self.save_config();
-        if let Some((tags,wires,xref,title,start,ladders))=done.then_update{return self.project_update_drawings_options(tags,wires,xref,title,start,ladders);}
         if let Some((name,bytes))=done.artifact{return self.project_export(name,bytes);}
         if let Some((id,path,bytes))=done.opened {
           if self.file_jobs.opening.is_some(){self.el_error(crate::t!("Finish the current file open first").into_owned());return Task::none();}
@@ -249,7 +245,7 @@ impl OpenCADStudio {
   match name {
    "AECLOSEPROJECT"=>return self.project_task(async move {session.close().await?;drop(session);Ok(Completion{close:true,status:crate::t!("Project closed").into_owned(),..Default::default()})}),
    "AEPROJECTPROPERTIES"=>{
-    let defaults=&session.manifest.defaults;
+    let defaults=session.manifest.resolved_defaults();
     let value=|key:&str,fallback:&str|defaults.get(key).cloned().unwrap_or_else(||fallback.into());
     self.project_form(name,"Project Properties",vec![("name","Name",session.manifest.name.clone(),0),("description","Description",session.manifest.description.clone(),0),("folders","Folders",session.manifest.folders.join(";"),0),
       ("TAGFMT","Tag format",value("TAGFMT","%F%N"),1),("TAGMODE","Tag mode",value("TAGMODE","R").to_ascii_uppercase(),1),("FEATURE_SCL","Symbol scale",value("FEATURE_SCL","1"),1),
@@ -261,7 +257,7 @@ impl OpenCADStudio {
     // Como no AutoCAD Electrical (Componentes → formato da tag): referência de linha ou sequencial.
     self.project_form_choices("TAGMODE",&[("R","Line reference"),("S","Sequential")]);
    }
-   "AENEWSHEET"=>self.project_form(name,"New sheet",vec![("number","Sheet",(session.manifest.sheets.len()+1).to_string(),0),("description","Description",String::new(),0),("folder","Folder",String::new(),0),("template","Template drawing",String::new(),0)],vec![]),
+   "AENEWSHEET"=>self.project_form(name,"New sheet",vec![("number","Sheet",session.manifest.next_sheet_number(),0),("description","Description",String::new(),0),("folder","Folder",String::new(),0),("template","Template drawing",String::new(),0)],vec![]),
    "AESHEETPROPERTIES"=>{
     let sheet=self.project_selected(&session);
     if let Some(sheet)=sheet {let sheet=sheet.clone();self.project_form(name,"Drawing Properties",vec![("number","Sheet",sheet.number,0),("drawing","Drawing",sheet.drawing,0),("description","Description",sheet.description,0),("folder","Folder",sheet.folder,0),("section","Section",sheet.section,0),("subsection","Sub-section",sheet.subsection,0),

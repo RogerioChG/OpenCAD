@@ -162,7 +162,8 @@ where
 {
     let mut ops = Vec::new();
     for mut task in tasks {
-        if task.kind == "manifest" && task.state != db::TaskState::Done {
+        if task.state != db::TaskState::Done && (task.kind == "manifest"
+            || serde_json::from_str::<Update>(&task.payload).is_ok_and(|u|u.manifest.is_some())) {
             return Err("Recover pending manifest edits before creating a package".into());
         }
         if changes.is_empty() && !rewrite_unchanged {

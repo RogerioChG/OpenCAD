@@ -92,7 +92,7 @@ fn twenty_sheet_task_recovers_partial_publish_and_replays_idempotently(){
  for number in 1..=20 {let id=guid().unwrap();manifest.sheets.push(Sheet{id:id.clone(),path:format!("sheets/{id}.dwg"),number:number.to_string(),drawing:String::new(),description:String::new(),folder:String::new(),section:String::new(),subsection:String::new(),overrides:Default::default()});}
  let mut session=run(repo(dir.path()).create(manifest)).unwrap();let mut files=vec![];
  for sheet in &session.manifest.sheets {let before=format!("before {}",sheet.number).into_bytes();let after=format!("after {}",sheet.number).into_bytes();run(session.repo.write(&sheet.path,&before,None,true)).unwrap();files.push(FileChange{sheet:sheet.id.clone(),path:sheet.path.clone(),before,after});}
- let update=Update{files,forward:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:Some("after".into())}],reverse:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:None}]};
+ let update=Update{manifest:None,files,forward:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:Some("after".into())}],reverse:vec![db::LogicalOp::SetProperty{key:"phase".into(),value:None}]};
  let id=run(session.queue_update("test_multisheet",update.clone())).unwrap();
  // Simula uma interrupção depois do primeiro arquivo, antes de concluir o SQLite.
  run(session.repo.write(&update.files[0].path,&update.files[0].after,None,false)).unwrap();drop(session);
@@ -106,7 +106,7 @@ fn twenty_sheet_task_recovers_partial_publish_and_replays_idempotently(){
 fn update_conflict_preserves_every_drawing_and_pending_task(){
  use ocs_electrical_project::{guid,Sheet,updates::{Update,FileChange}};
  let dir=tempfile::tempdir().unwrap();let mut manifest=Manifest::new("Conflict".into()).unwrap();let sheet=Sheet{id:guid().unwrap(),path:"sheet.dwg".into(),number:"1".into(),drawing:String::new(),description:String::new(),folder:String::new(),section:String::new(),subsection:String::new(),overrides:Default::default()};manifest.sheets.push(sheet.clone());let mut session=run(repo(dir.path()).create(manifest)).unwrap();
- run(session.repo.write(&sheet.path,b"before",None,true)).unwrap();let id=run(session.queue_update("conflict",Update{files:vec![FileChange{sheet:sheet.id,path:sheet.path.clone(),before:b"before".to_vec(),after:b"after".to_vec()}],forward:vec![],reverse:vec![]})).unwrap();
+ run(session.repo.write(&sheet.path,b"before",None,true)).unwrap();let id=run(session.queue_update("conflict",Update{manifest:None,files:vec![FileChange{sheet:sheet.id,path:sheet.path.clone(),before:b"before".to_vec(),after:b"after".to_vec()}],forward:vec![],reverse:vec![]})).unwrap();
  run(session.repo.write(&sheet.path,b"external",None,false)).unwrap();assert!(run(session.recover_update(&id)).is_err());assert_eq!(run(session.repo.read(&sheet.path)).unwrap(),b"external");assert!(session.tasks.iter().any(|t|t.op_id==id&&t.state==db::TaskState::Pending));
 }
 

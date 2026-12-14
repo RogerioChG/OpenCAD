@@ -50,6 +50,10 @@ pub(super) const WIRE_LABEL_LAYER: (&str, i16) = ("WIRELABEL", 3);
 /// O tipo de registro das etiquetas de cor/seção de fio.
 pub(super) const WIRE_LABEL: &str = "WCLABEL";
 
+/// O tipo de registro das marcas de seção de fio (`AEWIRESIZEMARK`): um traço
+/// oblíquo cruzando o fio e o valor ao lado, como na IEC 60617.
+pub(super) const WIRE_SIZE_MARK: &str = "WSMARK";
+
 /// Uma etiqueta de cor/seção de fio no desenho: uma linha de chamada cuja ponta
 /// fica sobre o fio, uma seta e um texto, cada um com o seu registro
 /// [`WIRE_LABEL`] e o seu GUID. O texto pertence à linha de chamada cuja ponta
@@ -87,6 +91,8 @@ pub(super) struct Snapshot {
     pub wire_numbers: Vec<WireNumberRef>,
     /// As etiquetas de cor/seção de fio.
     pub wire_labels: Vec<WireLabelRef>,
+    /// As marcas de seção de fio; `tip` é o centro do traço, sobre o fio.
+    pub wire_size_marks: Vec<WireLabelRef>,
     pub dots: Vec<(Handle, P2)>,
     pub settings_insert: Option<Handle>,
     /// Identificador do componente → se sua tag é fixa (`TAG1F`).
@@ -189,8 +195,25 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
     // Etiquetas de cor/seção: linhas de chamada (ponta, ponta solta) e textos.
     let mut leaders: Vec<(P2, P2)> = Vec::new();
     let mut label_texts: Vec<(Handle, String, P2)> = Vec::new();
+    // Marcas de seção: traços (centro, ponta de cima) e textos.
+    let mut strokes: Vec<(P2, P2)> = Vec::new();
+    let mut mark_texts: Vec<(Handle, String, P2)> = Vec::new();
     for e in doc.entities() {
         let rec = record_of(e);
+        if rec.as_ref().is_some_and(|r| r.kind == WIRE_SIZE_MARK) {
+            if include_wires {
+                match e {
+                    EntityType::Line(l) => {
+                        let (a, b) = (pt(&l.start), pt(&l.end));
+                        let top = if b.y >= a.y { b } else { a };
+                        strokes.push((a.add(b).scale(0.5), top));
+                    }
+                    EntityType::Text(t) => mark_texts.push((t.common.handle, t.value.clone(), pt(&t.insertion_point))),
+                    _ => {}
+                }
+            }
+            continue;
+        }
         if rec.as_ref().is_some_and(|r| r.kind == WIRE_LABEL) {
             if include_wires {
                 match e {
@@ -290,6 +313,14 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
         .filter_map(|(handle, value, at)| {
             let (tip, far) = leaders.iter().copied().min_by(|a, b| a.1.dist(at).total_cmp(&b.1.dist(at)))?;
             (far.dist(at) <= reach).then_some(WireLabelRef { tip, text: Some(handle), value })
+        })
+        .collect();
+    // Cada texto de marca fica com o traço cuja ponta de cima está mais perto.
+    snap.wire_size_marks = mark_texts
+        .into_iter()
+        .filter_map(|(handle, value, at)| {
+            let (center, top) = strokes.iter().copied().min_by(|a, b| a.1.dist(at).total_cmp(&b.1.dist(at)))?;
+            (top.dist(at) <= reach).then_some(WireLabelRef { tip: center, text: Some(handle), value })
         })
         .collect();
     // As setas de sinal levam redes de uma origem até seus destinos.
@@ -600,6 +631,23 @@ pub(super) fn wire_label_entities(tip: P2, at: P2, text: &str, text_h: f64) -> V
     out
 }
 
+/// As entidades de uma marca de seção de fio: um traço oblíquo (`/`, a 45°)
+/// com centro `c` sobre o fio e o texto à direita da ponta de cima.
+pub(super) fn wire_size_mark_entities(c: P2, text: &str, text_h: f64) -> Vec<EntityType> {
+    let layer = WIRE_LABEL_LAYER.0;
+    let k = text_h * 0.6;
+    let d = p(std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2);
+    let (a, b) = (c.sub(d.scale(k)), c.add(d.scale(k)));
+    let mut out = vec![
+        entity(&Prim::Line { a, b }, layer),
+        entity(&Prim::Text { at: p(b.x + text_h / 3.0, b.y), h: text_h, text: text.to_string(), align: HAlign::Left, rot: 0.0 }, layer),
+    ];
+    for e in &mut out {
+        set_record(e, &Record::new(WIRE_SIZE_MARK, &new_guid().to_string()));
+    }
+    out
+}
+
 /// A altura de texto das configurações (2,5 se não for positiva).
 fn settings_text_height(s: &Settings) -> f64 {
     if s.text_height > 0.0 { s.text_height } else { 2.5 }
@@ -760,7 +808,11 @@ pub(super) fn make_insert(doc: &document::Document, block: &str, at: P2, scale: 
 /// quando o bloco não o tem). Retorna se algo mudou.
 pub(super) fn set_attributes(ins: &mut Insert, values: &[(&str, String)]) -> bool {
     let mut changed = false;
+    if values.iter().any(|(tag,_)|tag.eq_ignore_ascii_case("TAG1")||tag.eq_ignore_ascii_case("TAG1F")) {
+        match normalize_parent_tag(ins) {Ok(repaired)=>changed|=repaired,Err(())=>return false}
+    }
     for (tag, value) in values {
+        let tag=if tag.eq_ignore_ascii_case("TAG1")&&ins.attributes.iter().any(|a|a.tag.eq_ignore_ascii_case("TAG1F")){&"TAG1F"}else{tag};
         match ins.attributes.iter_mut().find(|a| a.tag.eq_ignore_ascii_case(tag)) {
             Some(a) => {
                 if a.value != *value {
@@ -780,6 +832,22 @@ pub(super) fn set_attributes(ins: &mut Insert, values: &[(&str, String)]) -> boo
         }
     }
     changed
+}
+
+/// Remove apenas duplicatas cuja autoridade é inequívoca: valores iguais, ou
+/// um atributo do autor acompanhado só das cópias invisíveis criadas pelo antigo
+/// set_attributes (camada MISC, na origem do INSERT). Valores conflitantes de
+/// dois atributos do autor são preservados e exigem reparo explícito.
+pub(super) fn normalize_parent_tag(ins:&mut Insert)->Result<bool,()> {
+    let tags:Vec<_>=ins.attributes.iter().enumerate().filter(|(_,a)|a.tag.eq_ignore_ascii_case("TAG1")||a.tag.eq_ignore_ascii_case("TAG1F")).map(|(i,_)|i).collect();
+    if tags.len()<2{return Ok(false);}
+    let authored:Vec<_>=tags.iter().copied().filter(|i|{let a=&ins.attributes[*i];!(a.tag.eq_ignore_ascii_case("TAG1")&&a.flags.invisible&&a.common.layer.eq_ignore_ascii_case("MISC")&&a.insertion_point==ins.insert_point)}).collect();
+    let same=tags.iter().all(|i|ins.attributes[*i].value==ins.attributes[tags[0]].value);
+    let keep=if authored.len()==1{authored[0]}else if same{authored.first().copied().unwrap_or(tags[0])}else{return Err(());};
+    let fixed=tags.iter().any(|i|ins.attributes[*i].tag.eq_ignore_ascii_case("TAG1F"));
+    ins.attributes[keep].tag=if fixed{"TAG1F"}else{"TAG1"}.into();
+    let mut index=0;ins.attributes.retain(|_|{let retain=!tags.contains(&index)||index==keep;index+=1;retain});
+    Ok(true)
 }
 
 /// A inserção `WD_M` que guarda `settings`, nova ou atualizada.

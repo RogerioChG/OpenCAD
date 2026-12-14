@@ -224,6 +224,9 @@ impl OpenCADStudio {
     }
 
     pub(in crate::app::electrical) fn electrical_snapshot(&self, i: usize) -> drawing::Snapshot {
+        // A seção dos fios segue o idioma da interface: vírgula em pt-BR, ponto nos demais.
+        let comma = ocs_base::i18n::loader().current_languages().first().is_some_and(|l| l.language.as_str() == "pt");
+        el::settings::set_decimal_comma(comma);
         live::snapshot(&self.tabs[i])
     }
 
@@ -329,6 +332,9 @@ impl OpenCADStudio {
             Request::ToggleNoNc(key) => self.el_toggle_nonc(i, key),
             Request::FixTag(key) => {
                 let Some(mut ins) = self.el_insert(i, key) else { return };
+                if drawing::normalize_parent_tag(&mut ins).is_err(){
+                    self.el_error(crate::t!("Conflicting parent tag attributes; repair the drawing before updating."));return;
+                }
                 let Some(a) = ins.attributes.iter_mut().find(|a| ["TAG1", "TAG1F"].iter().any(|t| a.tag.eq_ignore_ascii_case(t))) else {
                     self.el_error(crate::t!("Only a parent component's tag can be fixed."));
                     return;
@@ -479,6 +485,20 @@ impl OpenCADStudio {
             let Some(w) = s.wire_near(label.tip, 1.0) else { continue };
             let text = s.settings.wire_type_label(&s.wires[w].layer);
             if text == label.value {
+                continue;
+            }
+            if let Some(EntityType::Text(mut t)) = self.tabs[i].scene.session.document.get_entity(handle).cloned() {
+                t.value = text;
+                self.el_update(i, EntityType::Text(t));
+                changed += 1;
+            }
+        }
+        // As marcas de seção: só a seção do tipo do fio ("—" num tipo sem seção).
+        for mark in &snap.wire_size_marks {
+            let Some(handle) = mark.text else { continue };
+            let Some(w) = s.wire_near(mark.tip, 1.0) else { continue };
+            let text = Some(s.settings.wire_size_label(&s.wires[w].layer)).filter(|t| !t.is_empty()).unwrap_or_else(|| "—".into());
+            if text == mark.value {
                 continue;
             }
             if let Some(EntityType::Text(mut t)) = self.tabs[i].scene.session.document.get_entity(handle).cloned() {

@@ -40,6 +40,7 @@ const ALLOWED: &[(&str, &str)] = &[
         "descrição interna de migração do banco",
     ),
     ("String", "atributo serde (tipo), não é texto de interface"),
+    ("Option::is_none", "atributo serde (predicado de serialização), não é texto de interface"),
     (
         "Electrical",
         "título do módulo; a aba é traduzida por ribbon_module_title pelo id",

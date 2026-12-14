@@ -143,14 +143,7 @@ impl OpenCADStudio {
       Ok(options)=>{
        self.palettes.electrical.project.update_form=Some(values.clone());
        let (tags,wires,xref,title,start,ladders)=options;
-       if !mode.is_empty()&&mode!=super::project_tag_mode(&session.manifest){
-        // O modo escolhido vale para o projeto (como nas propriedades do projeto):
-        // grava primeiro e, se der certo, atualiza com ele.
-        if !self.project_mutation_ready(&session,mutations::Publish::Update){return Task::none();}
-        let mut next=session.manifest.clone();next.defaults.insert("TAGMODE".into(),mode);
-        return self.project_task(async move{let result=session.save_manifest(next).await.map(|()|String::new());let mut done=Completion::mutation(session,result).await;if done.error.is_none(){done.clear_form=false;done.then_update=Some(options);}Ok(done)});
-       }
-       self.project_update_drawings_options(tags,wires,xref,title,start,ladders)
+       self.project_update_drawings_candidate(tags,wires,xref,title,start,ladders,(!mode.is_empty()).then_some(mode))
       }
       Err(error)=>{self.palettes.electrical.project.error=Some(error.clone());self.el_error(error);Task::none()}
      }

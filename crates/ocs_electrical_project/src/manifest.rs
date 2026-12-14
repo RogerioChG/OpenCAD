@@ -96,8 +96,25 @@ impl Manifest {
     }
     pub fn parse(bytes:&[u8])->Result<Self> {let out:Self=serde_json::from_slice(bytes).map_err(|e|e.to_string())?;out.validate()?;Ok(out)}
     pub fn effective(&self,sheet:&Sheet)->BTreeMap<String,String> {
-        let mut values=self.defaults.clone();values.extend(sheet.overrides.clone());
+        let mut values=self.resolved_defaults();values.extend(sheet.overrides.clone());
         values.insert("SHEET".into(),sheet.number.clone());values.insert("SHEETDWGNAME".into(),sheet.drawing.clone());values
+    }
+    /// Padrões do projeto, compartilhados pelo painel e pelas operações multifolha.
+    /// Não altera manifestos antigos nem exige abrir e aplicar Propriedades.
+    pub fn resolved_defaults(&self)->BTreeMap<String,String> {
+        let mut values=BTreeMap::from([
+            ("TAGFMT".into(),"%F%N".into()),("TAGMODE".into(),"R".into()),
+            ("FEATURE_SCL".into(),"1".into()),("WIREFMT".into(),"%N".into()),
+            ("WIRE-START".into(),"1".into()),("XREFFMT".into(),"%S-%N".into()),
+            ("OCS_STANDARD".into(),"IEC".into()),("RUNGDIST".into(),"20".into()),
+            ("DLADW".into(),"200".into()),
+        ]);
+        values.extend(self.defaults.clone());values
+    }
+    /// Primeiro inteiro positivo livre no manifesto; arquivos preservados de folhas
+    /// removidas não reservam números e nunca são apagados por esta consulta.
+    pub fn next_sheet_number(&self)->String {
+        (1u64..).map(|n|n.to_string()).find(|n|!self.sheets.iter().any(|s|s.number.eq_ignore_ascii_case(n))).unwrap()
     }
     pub fn move_sheet(&mut self,id:&Guid,offset:isize)->Result<()> {
         let from=self.sheets.iter().position(|sheet|&sheet.id==id).ok_or("Sheet no longer exists")?;

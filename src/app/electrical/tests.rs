@@ -792,6 +792,13 @@ fn draw_wire(app: &mut OpenCADStudio, i: usize, typed: &[&str], pts: &[(f64, f64
     app.finish_all_pending_history();
 }
 
+/// A seção mostrada segue o idioma da interface (vírgula em pt-BR, ponto em
+/// inglês), e um teste da Mecânica troca o idioma enquanto os outros rodam:
+/// as comparações de seção usam sempre o ponto.
+fn dot(text: &str) -> String {
+    text.replace(',', ".")
+}
+
 /// Tipos PRETO 1,5 mm² (padrão) e AZUL-CLARO 0,75 mm² (sem numeração) gravados no desenho.
 fn with_wire_types(app: &mut OpenCADStudio, i: usize) -> (String, String) {
     let mut s = app.electrical_snapshot(i).schematic.settings;
@@ -813,7 +820,7 @@ fn wire_types_are_stored_with_their_layers_in_one_undo_step() {
     assert_eq!(steps(&app, i), before + 1);
     let s = app.electrical_snapshot(i).schematic.settings;
     assert_eq!(s.wire_layers, [black.as_str(), "WIRES", blue.as_str()]);
-    assert_eq!(s.wire_type_label(&black), "PRETO 1,5 mm²");
+    assert_eq!(dot(&s.wire_type_label(&black)), "PRETO 1.5 mm²");
     assert!(!s.wire_numbered(&blue));
     let doc = &app.tabs[i].scene.session.document;
     let color = |name: &str| doc.layers.get(name).map(|l| l.color.clone());
@@ -863,7 +870,7 @@ fn converting_wires_changes_their_layer_and_rewrites_their_label_in_one_step() {
     app.finish_all_pending_history();
     let labels = app.electrical_snapshot(i).wire_labels;
     assert_eq!(labels.len(), 1);
-    assert_eq!(labels[0].value, "PRETO 1,5 mm²");
+    assert_eq!(dot(&labels[0].value), "PRETO 1.5 mm²");
     assert!((labels[0].tip.x - 40.0).abs() < 1e-9 && labels[0].tip.y.abs() < 1e-9, "the tip snaps onto the wire: {:?}", labels[0].tip);
     // As etiquetas e o fio não se confundem: continua um só fio.
     assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), black.clone())]);
@@ -874,10 +881,50 @@ fn converting_wires_changes_their_layer_and_rewrites_their_label_in_one_step() {
     app.finish_all_pending_history();
     assert_eq!(steps(&app, i), before + 1, "one undo step");
     assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), blue.clone())]);
-    assert_eq!(app.electrical_snapshot(i).wire_labels[0].value, "AZUL-CLARO 0,75 mm²");
+    assert_eq!(dot(&app.electrical_snapshot(i).wire_labels[0].value), "AZUL-CLARO 0.75 mm²");
     app.undo_steps(1);
     assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), black)]);
-    assert_eq!(app.electrical_snapshot(i).wire_labels[0].value, "PRETO 1,5 mm²", "UNDO brings the label back too");
+    assert_eq!(dot(&app.electrical_snapshot(i).wire_labels[0].value), "PRETO 1.5 mm²", "UNDO brings the label back too");
+}
+
+/// AEWIRESIZEMARK: um traço oblíquo cruzando o fio e a seção do tipo ao lado
+/// (IEC 60617, pedido do usuário em 14/12/2026). A marca acompanha o
+/// AECONVERTWIRETYPE e o UNDO; um fio de tipo sem seção é recusado.
+#[test]
+fn wire_size_marks_show_the_size_and_follow_the_wire_type() {
+    let (mut app, i) = app();
+    let (black, blue) = with_wire_types(&mut app, i);
+    draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
+    let _ = app.dispatch_command("AEWIRESIZEMARK");
+    let r = app.tabs[i].active_cmd.as_mut().expect("AEWIRESIZEMARK runs").on_point(glam::DVec3::new(30.0, 0.8, 0.0));
+    let _ = app.apply_cmd_result(r);
+    assert_eq!(app.tabs[i].active_cmd.as_ref().map(|c| c.name()), Some("AEWIRESIZEMARK"), "ready for the next mark");
+    let r = app.tabs[i].active_cmd.as_mut().unwrap().on_enter();
+    let _ = app.apply_cmd_result(r);
+    app.finish_all_pending_history();
+    let marks = app.electrical_snapshot(i).wire_size_marks;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(dot(&marks[0].value), "1.5 mm²");
+    assert!((marks[0].tip.x - 30.0).abs() < 1e-9 && marks[0].tip.y.abs() < 1e-9, "the stroke is centered on the wire: {:?}", marks[0].tip);
+    // O traço e o texto não viram fio: continua um só fio.
+    assert_eq!(wire_layers(&app, i), [((0.0, 0.0), (80.0, 0.0), black.clone())]);
+
+    let key = app.electrical_snapshot(i).schematic.wires[0].key;
+    app.electrical(i, Request::ConvertWireType { keys: vec![key], layer: blue });
+    app.finish_all_pending_history();
+    assert_eq!(dot(&app.electrical_snapshot(i).wire_size_marks[0].value), "0.75 mm²");
+    app.undo_steps(1);
+    assert_eq!(dot(&app.electrical_snapshot(i).wire_size_marks[0].value), "1.5 mm²", "UNDO brings the mark back too");
+
+    // Um fio da camada WIRES (sem tipo, sem seção) não recebe marca.
+    draw_wire(&mut app, i, &[], &[(0.0, 100.0), (80.0, 100.0)]);
+    let mut s = app.electrical_snapshot(i).schematic.settings;
+    s.set_default_wire_type("WIRES").unwrap();
+    app.electrical(i, Request::WireTypes(s));
+    draw_wire(&mut app, i, &[], &[(0.0, 200.0), (80.0, 200.0)]);
+    let _ = app.dispatch_command("AEWIRESIZEMARK");
+    let r = app.tabs[i].active_cmd.as_mut().unwrap().on_point(glam::DVec3::new(40.0, 200.0, 0.0));
+    assert!(matches!(r, crate::command::CmdResult::ReportError(_)), "a wire without size is refused");
 }
 
 /// "Numerar fios = Não": o AEWIRENO não numera uma rede só com fios desse tipo.
@@ -939,7 +986,7 @@ fn the_wire_type_dialog_adds_marks_the_default_and_refuses_removing_it() {
     };
     let (rows, _) = wire_type_grid(&def(dlg.on_dialog_action(event("add", "click", None))));
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1][2..5], ["VERMELHO".to_string(), "2,5 mm²".into(), "VERMELHO_2_5MM2".into()]);
+    assert_eq!(rows[1][2..5].iter().map(|c| dot(c)).collect::<Vec<_>>(), ["VERMELHO", "2.5 mm²", "VERMELHO_2_5MM2"]);
     // A linha 0 é a WIRES, padrão: não sai.
     assert!(matches!(dlg.on_dialog_action(event("types", "select", Some(DialogValue::Choice { index: 0, text: String::new() }))), DialogActionResponse::None));
     let (rows, warnings) = wire_type_grid(&def(dlg.on_dialog_action(event("remove", "click", None))));
@@ -1007,7 +1054,7 @@ fn many_wire_types_survive_save_and_reopen() {
         for layer in &layers {
             assert!(s.is_wire_layer(layer), "{ext}: {layer}");
         }
-        assert_eq!(s.wire_type_label(layers.last().unwrap()), "AZUL-CLARO 35 mm²", "{ext}");
+        assert_eq!(dot(&s.wire_type_label(layers.last().unwrap())), "AZUL-CLARO 35.0 mm²", "{ext}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1040,11 +1087,11 @@ fn wire_types_and_labels_survive_save_and_reopen() {
         let snap = back.electrical_snapshot(j);
         let s = &snap.schematic.settings;
         assert_eq!(s.default_wire_layer(), black, "{ext}");
-        assert_eq!(s.wire_type_label(&blue), "AZUL-CLARO 0,75 mm²", "{ext}");
+        assert_eq!(dot(&s.wire_type_label(&blue)), "AZUL-CLARO 0.75 mm²", "{ext}");
         assert!(!s.wire_numbered(&blue), "{ext}");
         assert_eq!(wire_layers(&back, j), [((0.0, 0.0), (80.0, 0.0), black.clone())], "{ext}");
         assert_eq!(snap.wire_labels.len(), 1, "{ext}");
-        assert_eq!(snap.wire_labels[0].value, "PRETO 1,5 mm²", "{ext}");
+        assert_eq!(dot(&snap.wire_labels[0].value), "PRETO 1.5 mm²", "{ext}");
         assert_eq!(back.el_assign_ids(j), 0, "{ext}: every label part keeps its own id");
         assert_eq!(back.electrical_snapshot(j).wire_labels.len(), 1, "{ext}");
     }
