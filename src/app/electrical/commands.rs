@@ -1414,20 +1414,22 @@ impl OneDialog for WireTypesDialog {
                 style: TextStyle::Muted,
                 align_h: None,
             }),
-            DialogRow::single(DialogControl::Table {
+            // A lista é somente leitura: células editáveis de Table consomem
+            // o clique antes da seleção. ListBox seleciona e realça a linha.
+            DialogRow::single(DialogControl::ListBox {
                 id: "types".into(),
-                label: None,
-                headers: vec![
-                    crate::t!("Default").into(),
-                    crate::t!("Used").into(),
-                    crate::t!("Wire color").into(),
-                    crate::t!("Wire size").into(),
-                    crate::t!("Layer name").into(),
-                    crate::t!("Wire numbering").into(),
-                ],
-                rows: wire_type_rows(&self.s, &self.used),
-                allow_add: false,
-                allow_delete: false,
+                label: [
+                    crate::t!("Default").into_owned(),
+                    crate::t!("Used").into_owned(),
+                    crate::t!("Wire color").into_owned(),
+                    crate::t!("Wire size").into_owned(),
+                    crate::t!("Layer name").into_owned(),
+                    crate::t!("Wire numbering").into_owned(),
+                ].join(" | "),
+                options: wire_type_rows(&self.s, &self.used).iter().map(|r| r.join(" | ")).collect(),
+                default_selected: self.selected.into_iter().collect(),
+                multi_select: false,
+                height: Some(150.0),
             }),
             fields(
                 "new",
@@ -1447,9 +1449,7 @@ impl OneDialog for WireTypesDialog {
         if let Some(m) = &self.message {
             rows.push(DialogRow::single(DialogControl::StyledText { text: m.clone(), style: TextStyle::Warning, align_h: None }));
         }
-        let mut d = dialog(&crate::t!("Create/Edit Wire Type"), rows, 640.0);
-        d.column_widths.insert("types".into(), vec![60, 60, 130, 90, 170, 110]);
-        d
+        dialog(&crate::t!("Create/Edit Wire Type"), rows, 640.0)
     }
     fn action(&mut self, e: DialogEvent) -> DialogActionResponse {
         self.remember(&e.current_values);
@@ -1478,7 +1478,8 @@ impl OneDialog for WireTypesDialog {
                     self.message = Some(crate::t!("%{layer} has wires in this drawing; change them to another type with Change/Convert Wire Type first.", layer = l).into())
                 }
                 Some(l) => match self.s.remove_wire_type(&l) {
-                    Ok(()) => self.selected = None,
+                    // ListBox volta à primeira linha ao reconstruir a caixa.
+                    Ok(()) => self.selected = Some(0),
                     Err(err) => self.message = Some(super::messages::localize(&err)),
                 },
             },
@@ -1509,7 +1510,7 @@ fn start_wire_types(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<
     // A cor e a seção mais comuns de partida: PRETO 1,5 mm².
     let size = el::settings::WIRE_SIZES.iter().position(|s| *s == "1.5").unwrap_or(0);
     let q = app.el_queue(i);
-    start_with(app, i, Box::new(Dialog::new(q, WireTypesDialog { s, used, selected: None, color: 0, size, numbered: true, message: None })))
+    start_with(app, i, Box::new(Dialog::new(q, WireTypesDialog { s, used, selected: Some(0), color: 0, size, numbered: true, message: None })))
 }
 
 /// AECONVERTWIRETYPE: escolhe o tipo de destino numa caixa e depois os fios

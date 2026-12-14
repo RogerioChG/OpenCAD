@@ -952,11 +952,82 @@ fn wire_type_grid(def: &ocs_plugin_api::dialog::DialogDef) -> (Vec<Vec<String>>,
     for c in def.rows.iter().flat_map(|r| r.controls.iter()) {
         match c {
             DialogControl::Table { id, rows: r, .. } if id == "types" => rows = r.clone(),
+            DialogControl::ListBox { id, options, .. } if id == "types" => {
+                rows = options.iter().map(|r| r.split(" | ").map(str::to_string).collect()).collect();
+            }
             DialogControl::StyledText { text, style: TextStyle::Warning, .. } => warnings.push(text.clone()),
             _ => {}
         }
     }
     (rows, warnings)
+}
+
+/// F0-N01: o clique atravessa os widgets reais e o despacho do aplicativo,
+/// antes de testar padrão, remoção livre e recusa de um tipo em uso.
+#[test]
+fn f0_n01_clicks_existing_wire_types_before_default_remove_and_in_use_refusal() {
+    use crate::ui::window::plugin_dialog::PluginDialogMsg;
+    use iced_test::Simulator;
+    use ocs_plugin_api::dialog::DialogControl;
+
+    fn click(app: &mut OpenCADStudio, label: &str) {
+        let state = app.plugins.plugin_dialog_state.as_ref().expect("caixa aberta");
+        let mut ui = Simulator::with_size(Default::default(), (950.0, 800.0), state.view());
+        ui.click(label.to_string()).expect("controle visível");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(!messages.is_empty(), "o clique em {label:?} foi consumido sem ação");
+        for message in messages {
+            let _ = app.update(message);
+        }
+    }
+    fn select(app: &mut OpenCADStudio, layer: &str) {
+        let state = app.plugins.plugin_dialog_state.as_ref().unwrap();
+        let (rows, _) = wire_type_grid(&state.def);
+        let index = rows.iter().position(|r| r[4] == layer).expect("tipo existente");
+        let label = state.def.rows.iter().flat_map(|r| &r.controls).find_map(|c| match c {
+            DialogControl::ListBox { id, options, .. } if id == "types" => Some(options[index].clone()),
+            DialogControl::Table { id, .. } if id == "types" => Some(layer.to_string()),
+            _ => None,
+        }).unwrap();
+        click(app, &label);
+        assert_eq!(app.plugins.plugin_dialog_state.as_ref().unwrap().choice_values.get("types"), Some(&index), "a seleção visível acompanha o clique");
+    }
+
+    let (mut app, i) = app();
+    let (black, blue) = with_wire_types(&mut app, i);
+    let mut s = app.electrical_snapshot(i).schematic.settings;
+    let free = s.add_wire_type("BRANCO", "2.5", true).unwrap();
+    app.electrical(i, Request::WireTypes(s));
+    draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
+    let _ = app.dispatch_command("AEWIRETYPE");
+    let def = app.tabs[i].active_cmd.as_ref().unwrap().dialog_command().unwrap().modal_dialog().unwrap();
+    app.open_plugin_dialog(def);
+    let _ = app.update(Message::PluginDialog(PluginDialogMsg::ChoiceSelect("color".into(), 1)));
+    click(&mut app, &crate::t!("Add wire type"));
+
+    // A linha azul já existia antes do Adicionar; a seleção não pode ficar na vermelha nova.
+    select(&mut app, &blue);
+    click(&mut app, &crate::t!("Mark as default"));
+    let state = app.plugins.plugin_dialog_state.as_ref().unwrap();
+    let (rows, warnings) = wire_type_grid(&state.def);
+    assert!(warnings.is_empty());
+    assert_eq!((&rows[0][0], &rows[0][4]), (&"*".to_string(), &blue));
+    assert_eq!(state.choice_values.get("types"), Some(&0));
+
+    select(&mut app, &free);
+    click(&mut app, &crate::t!("Remove wire type"));
+    let state = app.plugins.plugin_dialog_state.as_ref().unwrap();
+    let (rows, warnings) = wire_type_grid(&state.def);
+    assert!(warnings.is_empty());
+    assert!(!rows.iter().any(|r| r[4] == free));
+    assert_eq!(state.choice_values.get("types"), Some(&0), "a remoção realça a primeira linha");
+
+    select(&mut app, &black);
+    click(&mut app, &crate::t!("Remove wire type"));
+    let (rows, warnings) = wire_type_grid(&app.plugins.plugin_dialog_state.as_ref().unwrap().def);
+    assert!(rows.iter().any(|r| r[4] == black));
+    assert_eq!(warnings, vec![crate::t!("%{layer} has wires in this drawing; change them to another type with Change/Convert Wire Type first.", layer = black).into_owned()]);
+    assert_eq!(app.electrical_snapshot(i).schematic.settings.default_wire_layer(), black, "o desenho só muda no OK");
 }
 
 /// A caixa AEWIRETYPE: acrescentar, recusar a remoção do padrão, marcar outro
