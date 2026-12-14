@@ -484,6 +484,9 @@ mod validation_ops_tests;
 #[path = "acceptance_fixes_tests.rs"]
 mod acceptance_fixes_tests;
 
+#[path = "navigation_tests.rs"]
+mod navigation_tests;
+
 /// Um erro do painel vai uma vez para o histórico. Antes, cada observação de
 /// manutenção (a cada atualização da tela) o reemitia enquanto ele ficava no
 /// topo do painel: "fonte WDP ausente" apareceu 13 vezes para uma tentativa.

@@ -239,6 +239,39 @@ impl OpenCADStudio {
         drawing::ensure_annotation_blocks(&mut self.tabs[i].scene, text_h);
     }
 
+    /// Navegar até um componente é estado de sessão: atualiza seleção, vista
+    /// e paleta sem transformar a aproximação em alteração pendente de salvar.
+    fn electrical_focus_entities(&mut self, i: usize, handles: &[Handle]) {
+        let tab = &mut self.tabs[i];
+        // Não absorve um ZOOM/PAN genérico anterior que ainda aguarda o pulso:
+        // ele mantém a semântica do programa, assim como uma edição já pendente.
+        if tab.scene.epochs.camera_generation != tab.last_synced_camera_gen
+            && tab.active_block_edit.is_none()
+            && (tab.scene.session.active_viewport.is_some() || tab.scene.sync_camera_to_document())
+        {
+            tab.dirty = true;
+        }
+        tab.scene.session.deselect_all();
+        tab.scene.select_entities(handles);
+        if tab.scene.zoom_to_entities(handles) {
+            // Consome somente a geração desta aproximação elétrica. O pulso
+            // não deve gravá-la no documento nem marcar a aba como modificada.
+            // A câmera segue disponível para um salvamento explícito posterior.
+            tab.last_synced_camera_gen = tab.scene.epochs.camera_generation;
+            if tab.active_block_edit.is_some() {
+                let camera = tab.scene.view_state.camera.borrow().clone();
+                if let Some(session) = tab.active_block_edit_session_mut() {
+                    session.editor_camera = camera;
+                }
+            }
+        }
+        if i == self.active_tab {
+            self.traverse_rescaled(i);
+            self.refresh_selected_grips();
+            self.refresh_properties();
+        }
+    }
+
     fn el_add(&mut self, i: usize, mut entities: Vec<EntityType>) -> Vec<Handle> {
         if entities.is_empty() {
             return Vec::new();
@@ -420,9 +453,7 @@ impl OpenCADStudio {
                 self.set_active_command(i, Box::new(commands::ReportView::audit(self.el_queue(i), &issues)));
             }
             Request::ZoomTo(key) => {
-                let scene = &mut self.tabs[i].scene;
-                scene.select_entities(&[h(key)]);
-                scene.zoom_to_entities(&[h(key)]);
+                self.electrical_focus_entities(i, &[h(key)]);
             }
             Request::WireTypes(s) => {
                 self.el_undo(i, "AEWIRETYPE");

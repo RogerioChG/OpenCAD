@@ -344,10 +344,11 @@ impl OpenCADStudio {
   // Desfazer/Refazer podem restaurar esse conteúdo numa revisão monotônica mais nova. Mantém
   // as verificações de revisão/época para a posse da continuação; nunca sobrescreve o estado
   // modificado a partir de uma comparação de revisões aqui. Os hashes das fontes ainda validam as bases em disco.
-  if let Some((path,guid))=host.surf.clone(){if let Some(tab)=self.tabs.iter_mut().find(|tab|tab.current_path.as_ref().is_some_and(|p|p.to_string_lossy()==path)){
-   let handles:Vec<_>=tab.scene.session.document.entities().filter(|e|super::drawing::record_of(e).is_some_and(|r|drawings::has_guid(&r,&guid))).map(|e|e.common().handle).collect();
-   if !handles.is_empty(){tab.scene.select_entities(&handles);tab.scene.zoom_to_entities(&handles);host.surf=None;}
+  if let Some((path,guid))=host.surf.clone(){if let Some(i)=self.tabs.iter().position(|tab|tab.current_path.as_ref().is_some_and(|p|p.to_string_lossy()==path)){
+   let handles:Vec<_>=self.tabs[i].scene.session.document.entities().filter(|e|super::drawing::record_of(e).is_some_and(|r|drawings::has_guid(&r,&guid))).map(|e|e.common().handle).collect();
+   if !handles.is_empty(){self.electrical_focus_entities(i,&handles);self.palettes.electrical.project.surf=None;}
   }}
+  let host=&mut self.palettes.electrical.project;
   if host.busy||self.lifecycle.read_only{return Task::none();}
   let Some(session)=host.session.clone()else{host.observed.clear();return Task::none();};
   let mut current:Vec<_>=session.manifest.sheets.iter().filter_map(|sheet|{let path=drawings::source(&session,sheet);self.tabs.iter().find(|tab|tab.current_path.as_ref().is_some_and(|p|p.to_string_lossy()==path)).map(freshness::observed)}).collect();current.sort_unstable_by_key(|entry|entry.0);
