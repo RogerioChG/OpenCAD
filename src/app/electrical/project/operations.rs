@@ -61,7 +61,7 @@ impl OpenCADStudio {
       if form.command!="AESETUPTITLEBLOCK" {
        let mut settings=ocs_electrical::settings::Settings::default();
        for field in &form.fields {
-        if field.page==0||field.value.trim().is_empty(){continue;}
+        if field.page==0||field.page==6||field.value.trim().is_empty(){continue;}
         if let Err(error)=settings.set(&field.key,&field.value){
          // O nome do campo na tela, com a chave do AutoCAD Electrical entre parênteses
          // ("Escala do símbolo (FEATURE_SCL): …"); o resto é traduzido por messages::localize.
@@ -103,7 +103,18 @@ impl OpenCADStudio {
        crate::io::load_file(std::path::Path::new(&template))?
       };
       drawings::fresh_copy(&mut doc)?;
-      drawings::apply_settings(&mut doc,&session.manifest.effective(&sheet));
+      let mut effective=session.manifest.effective(&sheet);
+      if template.trim().is_empty(){
+        if let Some(types)=effective.get("OCS_PROJECT_WIRETYPES").cloned(){
+          let mut s=ocs_electrical::settings::Settings::default();
+          s.set("OCS_WIRETYPES",&types)?;
+          s.wire_layers.extend(s.wire_types.iter().map(|t|t.layer.clone()));
+          effective.insert("WIRELAYS".into(),s.wire_layers.join(","));
+          effective.insert("OCS_WIRETYPES".into(),types);
+          super::super::drawing::ensure_wire_type_layers(&mut doc,&s);
+        }
+      }
+      drawings::apply_settings(&mut doc,&effective);
       let bytes=ocs_save::serialize_document(&doc,"dwg")?;
       session.repo.write(&sheet.path,&bytes,None,true).await?;
       let result=session.save_manifest(next).await.map(|()|crate::t!("Project sheet created").into_owned());
@@ -165,6 +176,14 @@ impl OpenCADStudio {
  }
  pub(super) fn project_recover(&mut self,id:&str)->Task<Message>{
   let Some(mut session)=self.palettes.electrical.project.session.clone()else{return Task::none();};let id=match db::Guid::parse(id){Ok(id)=>id,Err(_)=>return Task::none()};
+  if let Some(task)=session.tasks.iter().find(|task|task.op_id==id&&task.kind=="electrical_live"){
+    if let Some(target)=task.objects.first(){
+      if self.live_tab(&session,target).is_none(){return self.project_open_sheet(&target.to_string());}
+      self.palettes.electrical.project.live_applied.remove(&id);
+      self.apply_live_tasks_for(self.live_tab(&session,target));
+    }
+    return Task::none();
+  }
   if session.tasks.iter().any(|task|task.op_id==id&&task.kind!="manifest"){return self.project_apply_task(id);}
   self.project_task(async move{let result=session.recover_manifest(&id).await.map(|()|crate::t!("Project operation recovered").into_owned());Ok(Completion::mutation(session,result).await)})
  }

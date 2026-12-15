@@ -25,7 +25,9 @@
 
 ---
 
-## [Unreleased] - 2026-12-14
+## [Unreleased] - 2026-12-15
+
+**Elétrica F2-A** — Atualizações ao vivo de fios, referências e setas, aplicação de pendências por `AELIVEUPDATE`, grade com USER1–USER20 e sincronização por `AESYNCWIRETYPE`.
 
 **Projeto Elétrico F1 — opt-in, em desenvolvimento:** integração atrás da feature `electrical-project`, com 33 comandos registrados de projeto/folhas, índices, atualização, funções planejadas, intercâmbio e navegação. Referência e ajuda individual documentam as rotas e seus limites; disponibilidade no registry, código ou documentação não representa aceite integrado F1 nem sinal verde para AppImage. A compilação padrão conserva o escopo elétrico de um desenho.
 

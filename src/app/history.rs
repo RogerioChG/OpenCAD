@@ -2207,7 +2207,13 @@ impl OpenCADStudio {
             }
             self.note_history_replay(i, &replay.snapshot, true);
             let keeps_dirty = replay.snapshot.keeps_modified_state();
+            #[cfg(feature = "electrical-project")]
+            let linked_token = self.tabs[i].history.checkpoint.current_token();
             self.tabs[i].history.finish_replay(replay, true);
+            #[cfg(feature = "electrical-project")]
+            if !keeps_dirty {
+                self.replay_live_steps(i, linked_token, true);
+            }
             if !keeps_dirty {
                 self.tabs[i].dirty = !self.restored_content_is_saved(i);
             }
@@ -2326,6 +2332,10 @@ impl OpenCADStudio {
             self.note_history_replay(i, &replay.snapshot, false);
             let keeps_dirty = replay.snapshot.keeps_modified_state();
             self.tabs[i].history.finish_replay(replay, false);
+            #[cfg(feature = "electrical-project")]
+            if !keeps_dirty {
+                self.replay_live_steps(i, self.tabs[i].history.checkpoint.current_token(), false);
+            }
             if !keeps_dirty {
                 self.tabs[i].dirty = !self.restored_content_is_saved(i);
             }

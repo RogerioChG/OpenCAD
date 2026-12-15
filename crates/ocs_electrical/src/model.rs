@@ -274,7 +274,7 @@ impl Schematic {
     /// todos os fios do zero. Números fixados são mantidos e nunca reutilizados;
     /// números não fixados já desenhados são substituídos.
     pub fn wire_numbers(&self, nets: &[Network]) -> Vec<Option<String>> {
-        self.assign_wire_numbers(nets, false)
+        self.assign_wire_numbers(nets, false, None, HashSet::new())
     }
 
     /// O número de fio que cada rede tem agora: seu número fixado, senão
@@ -282,12 +282,17 @@ impl Schematic {
     /// lhe dá, nunca um já desenhado em outra rede. É isto que o desenho
     /// mostra e os relatórios listam.
     pub fn current_wire_numbers(&self, nets: &[Network]) -> Vec<Option<String>> {
-        self.assign_wire_numbers(nets, true)
+        self.assign_wire_numbers(nets, true, None, HashSet::new())
     }
 
-    fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool) -> Vec<Option<String>> {
+    /// Reserva os números das demais redes sem ocupar a sequência com fios
+    /// inalterados que ainda não receberam número.
+    pub fn affected_numbers(&self, nets: &[Network], affected: &HashSet<usize>, reserved: HashSet<String>) -> Vec<Option<String>> {
+        self.assign_wire_numbers(nets, true, Some(affected), reserved)
+    }
+
+    fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool, affected: Option<&HashSet<usize>>, mut taken: HashSet<String>) -> Vec<Option<String>> {
         let s = &self.settings;
-        let mut taken: HashSet<String> = HashSet::new();
         let mut out: Vec<Option<String>> = vec![None; nets.len()];
         for (k, net) in nets.iter().enumerate() {
             if let Some(f) = net.wires.iter().find_map(|w| self.wires[*w].fixed.clone()) {
@@ -306,18 +311,18 @@ impl Schematic {
                 }
             }
         }
-        let mut order: Vec<usize> = (0..nets.len()).filter(|k| out[*k].is_none() && self.numbered(&nets[*k])).collect();
-        let anchors: Vec<(Option<u32>, P2)> = nets.iter().map(|n| self.anchor(n)).collect();
+        let mut order: Vec<usize> = (0..nets.len()).filter(|k| out[*k].is_none() && affected.is_none_or(|set|set.contains(k)) && self.numbered(&nets[*k])).collect();
+        let anchors: std::collections::HashMap<_,_> = order.iter().map(|k| (*k,self.anchor(&nets[*k]))).collect();
         order.sort_by(|a, b| {
-            let (ra, pa) = anchors[*a];
-            let (rb, pb) = anchors[*b];
+            let (ra, pa) = anchors[a];
+            let (rb, pb) = anchors[b];
             ra.unwrap_or(u32::MAX).cmp(&rb.unwrap_or(u32::MAX)).then((-pa.y).total_cmp(&-pb.y)).then(pa.x.total_cmp(&pb.x))
         });
         let mut counter = s.wire_start;
         for k in order {
             let fmt = |num: &str| s.expand(&s.wire_format, "", num);
             let mut chosen = None;
-            if let (WireMode::LineRef, Some(r)) = (s.wire_mode, anchors[k].0) {
+            if let (WireMode::LineRef, Some(r)) = (s.wire_mode, anchors[&k].0) {
                 let plain = fmt(&r.to_string());
                 if !taken.contains(&plain.to_ascii_uppercase()) {
                     chosen = Some(plain);
@@ -327,7 +332,7 @@ impl Schematic {
             }
             let number = chosen.unwrap_or_else(|| loop {
                 let t = fmt(&counter.to_string());
-                counter += s.wire_increment;
+                counter = counter.wrapping_add(s.wire_increment);
                 if !taken.contains(&t.to_ascii_uppercase()) {
                     break t;
                 }

@@ -1,0 +1,194 @@
+use super::*;
+use crate::ui::command_line::CommandLineMsg;
+
+fn open(app: &mut OpenCADStudio, n: usize) -> usize {
+    let id = app
+        .palettes
+        .electrical
+        .project
+        .session
+        .as_ref()
+        .unwrap()
+        .manifest
+        .sheets[n]
+        .id
+        .to_string();
+    let task = app.project_open_sheet(&id);
+    drive(app, task);
+    app.apply_open_live_tasks();
+    app.active_tab
+}
+
+fn attr(app: &OpenCADStudio, i: usize, name: &str) -> String {
+    let key = app.electrical_snapshot(i).schematic.components[0].key;
+    app.el_insert(i, key)
+        .unwrap()
+        .attributes
+        .iter()
+        .find(|a| a.tag == name)
+        .map(|a| a.value.clone())
+        .unwrap_or_default()
+}
+
+fn move_parent(app: &mut OpenCADStudio, i: usize) {
+    app.active_tab = i;
+    let key = app.electrical_snapshot(i).schematic.components[0].key;
+    app.tabs[i].scene.session.selection_set.selected = [document::Handle::new(key)].into_iter().collect();
+    for line in ["MOVE", "0,0", "0,-20"] {
+        let _ = app.update(Message::CommandInput(line.into()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+}
+
+#[test]
+fn f2a_cross_sheet_references_open_and_undo() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    let before = attr(&app, b, "XREF");
+    move_parent(&mut app, a);
+    assert_eq!(attr(&app, b, "XREF"), "1-101");
+    assert_eq!(attr(&app, a, "XREFNO"), "2-100");
+    app.undo_steps(1);
+    assert_eq!(attr(&app, b, "XREF"), before);
+    app.redo_steps(1);
+    assert_eq!(attr(&app, b, "XREF"), "1-101");
+
+    // Um novo passo na aba de destino não pertence à operação original.
+    app.active_tab = b;
+    for line in ["LINE", "300,300", "320,320", ""] {
+        let _ = app.update(Message::CommandInput(line.into()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+    app.finish_all_pending_history();
+    assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
+    let independent = app.tabs[b].history.checkpoint.current_token();
+    app.active_tab = a;
+    app.undo_steps(1);
+    assert_eq!(app.tabs[b].history.checkpoint.current_token(), independent);
+    assert_eq!(attr(&app, b, "XREF"), "1-101");
+}
+
+#[test]
+fn f2a_cross_sheet_closed_queued_reopen_and_save() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    move_parent(&mut app, a);
+    let pending = |app: &OpenCADStudio| {
+        app.palettes
+            .electrical
+            .project
+            .session
+            .as_ref()
+            .unwrap()
+            .tasks
+            .iter()
+            .filter(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending)
+            .count()
+    };
+    assert_eq!(pending(&app), 1);
+    let b = open(&mut app, 1);
+    assert_eq!(attr(&app, b, "XREF"), "1-101");
+    let revision = app.tabs[b].history.checkpoint.current_token();
+    app.apply_open_live_tasks();
+    assert_eq!(app.tabs[b].history.checkpoint.current_token(), revision);
+    let task = app.project_save_all();
+    drive(&mut app, task);
+    assert!(
+        app.palettes.electrical.project.error.is_none(),
+        "{:?}",
+        app.palettes.electrical.project.error
+    );
+    assert_eq!(pending(&app), 0);
+}
+
+#[test]
+fn f2a_sync_selected_layers_and_project_modes() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let mut s = app.electrical_snapshot(a).schematic.settings;
+    let layer = s.add_wire_type("PRETO", "1.5", true).unwrap();
+    s.wire_types[0].user[19] = "Setor 2".into();
+    let other = s.add_wire_type("VERDE", "4", false).unwrap();
+    app.electrical(a, Request::WireTypes(s));
+    app.finish_all_pending_history();
+    app.electrical(
+        a,
+        Request::SyncWireTypes {
+            signals: false,
+            layers: vec![layer.clone()],
+        },
+    );
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let bytes = run(session.repo.read(session.repo.filename().unwrap())).unwrap();
+    assert!(Manifest::parse(&bytes).unwrap().defaults["OCS_PROJECT_WIRETYPES"].contains("Setor%202"));
+    let b = open(&mut app, 1);
+    let dest = app.electrical_snapshot(b).schematic.settings;
+    assert_eq!(dest.wire_type(&layer).unwrap().user[19], "Setor 2");
+    assert!(!dest.is_wire_layer(&other));
+    let mut s = app.electrical_snapshot(a).schematic.settings;
+    s.wire_types[0].user[19] = "Setor 3".into();
+    s.wire_types[0].numbered = false;
+    app.electrical(a, Request::WireTypes(s));
+    app.finish_all_pending_history();
+    app.electrical(
+        a,
+        Request::SyncWireTypes {
+            signals: false,
+            layers: vec![layer.clone()],
+        },
+    );
+    app.finish_all_pending_history();
+    let dest = app.electrical_snapshot(b).schematic.settings;
+    assert_eq!(dest.wire_type(&layer).unwrap().user[19], "Setor 3");
+    assert!(!dest.wire_numbered(&layer));
+    let m = &mut app.palettes.electrical.project.session.as_mut().unwrap().manifest;
+    m.defaults.insert("OCS_LIVE".into(), "OFFLINE".into());
+    m.sheets[1].overrides.insert("OCS_LIVE".into(), "OFF".into());
+    assert_eq!(
+        app.live_settings(a, Default::default()).live_mode,
+        ocs_electrical::settings::LiveMode::Offline
+    );
+    assert_eq!(
+        app.live_settings(b, Default::default()).live_mode,
+        ocs_electrical::settings::LiveMode::Off
+    );
+}
+
+#[test]
+fn f2a_signal_type_and_number_on_closed_destination() {
+    let (_dir, mut app) = authored_fixture();
+    let src = open(&mut app, 4);
+    let snap = app.electrical_snapshot(src);
+    let mut s = snap.schematic.settings.clone();
+    let layer = s.add_wire_type("VERMELHO", "2.5", true).unwrap();
+    let w = snap.schematic.wires_at(snap.arrows[0].at)[0];
+    let key = snap.schematic.wires[w].key;
+    app.electrical(src, Request::WireTypes(s));
+    app.finish_all_pending_history();
+    app.electrical(
+        src,
+        Request::WireNumbers {
+            all: true,
+            fixed: false,
+        },
+    );
+    app.finish_all_pending_history();
+    app.electrical(
+        src,
+        Request::ConvertWireType {
+            keys: vec![key],
+            layer: layer.clone(),
+        },
+    );
+    app.finish_all_pending_history();
+    let source = app.electrical_snapshot(src);
+    let dest = open(&mut app, 5);
+    let target = app.electrical_snapshot(dest);
+    let w = target.schematic.wires_at(target.arrows[0].at)[0];
+    assert_eq!(target.schematic.wires[w].layer, layer);
+    assert_eq!(target.arrows[0].xref, "05-100");
+    assert!(!source.arrows[0].wireno.is_empty());
+    assert_eq!(target.arrows[0].wireno, source.arrows[0].wireno);
+    assert_eq!(target.wire_numbers.len(), 1);
+}

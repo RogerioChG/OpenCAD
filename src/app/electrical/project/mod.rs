@@ -1,5 +1,6 @@
 //! Integração do hospedeiro com o Gerenciador de projetos elétricos (F1).
 mod operations;
+mod live;
 mod wdp_import;
 mod drawings;
 mod mutations;
@@ -21,6 +22,8 @@ use crate::ui::{dock::{ElectricalPanelKind,Chrome},window::electrical_project::{
 
 #[derive(Default,Debug)]
 pub(in crate::app) struct Host {
+ live_steps:BTreeMap<(u64,u64),Vec<live::LinkedStep>>,
+ live_applied:BTreeMap<db::Guid,(u64,u64,u64)>,
  pub open:bool,pub session:Option<Session>,pub state:ui::State,pub recents:Vec<String>,
  pub epoch:u64,pub busy:bool,pub status:String,pub error:Option<String>,
  functions:Vec<db::Function>,pending:Arc<Mutex<Option<Result<Completion,String>>>>,
@@ -109,7 +112,7 @@ impl OpenCADStudio {
    for sheet in &session.manifest.sheets{let path=drawings::source(session,sheet);let dirty=self.tabs.iter().any(|tab|tab.current_path.as_ref().is_some_and(|p|p.to_string_lossy()==path)&&tab.dirty);
     model.sheets.push(ui::SheetRow{id:sheet.id.to_string(),number:sheet.number.clone(),description:sheet.description.clone(),path:sheet.path.clone(),folder:sheet.folder.clone(),status:if dirty{"*".into()}else{String::new()}});
    }
-   model.tasks=session.tasks.iter().filter(|t|t.state!=db::TaskState::Done).map(|task|{let operation=match task.kind.as_str(){"manifest"=>crate::t!("Project properties"),"place_function"=>crate::t!("Place function"),"unplace_function"=>crate::t!("Unplace function"),"undo_project"=>crate::t!("Undo"),"redo_project"=>crate::t!("Redo"),_=>crate::t!("Update project")};let state=match task.state{db::TaskState::Pending=>crate::t!("Pending"),db::TaskState::DrawingApplied=>crate::t!("Drawing updated; awaiting database"),db::TaskState::Failed=>crate::t!("Needs recovery"),db::TaskState::Done=>crate::t!("Done")};ui::TaskRow{id:task.op_id.to_string(),description:format!("{operation} — {state}")}}).collect();
+   model.tasks=session.tasks.iter().filter(|t|t.state!=db::TaskState::Done).map(|task|{let operation=match task.kind.as_str(){"electrical_live"=>crate::t!("Apply Electrical Updates"),"manifest"=>crate::t!("Project properties"),"place_function"=>crate::t!("Place function"),"unplace_function"=>crate::t!("Unplace function"),"undo_project"=>crate::t!("Undo"),"redo_project"=>crate::t!("Redo"),_=>crate::t!("Update project")};let state=match task.state{db::TaskState::Pending=>crate::t!("Pending"),db::TaskState::DrawingApplied=>crate::t!("Drawing updated; awaiting database"),db::TaskState::Failed=>crate::t!("Needs recovery"),db::TaskState::Done=>crate::t!("Done")};ui::TaskRow{id:task.op_id.to_string(),description:format!("{operation} — {state}")}}).collect();
    model.functions=host.functions.iter().map(|f|{
     let (tag,definition)=if let db::Placement::Placed{sheet,representation}=&f.placement {
      let live=session.manifest.sheets.iter().find(|s|&s.id==sheet).and_then(|s|{let path=drawings::source(session,s);self.tabs.iter().find(|t|t.current_path.as_ref().is_some_and(|p|p.to_string_lossy()==path))}).and_then(|tab|drawings::representation_display(&tab.scene.session.document,representation).ok());
@@ -248,27 +251,44 @@ impl OpenCADStudio {
     let defaults=session.manifest.resolved_defaults();
     let value=|key:&str,fallback:&str|defaults.get(key).cloned().unwrap_or_else(||fallback.into());
     self.project_form(name,"Project Properties",vec![("name","Name",session.manifest.name.clone(),0),("description","Description",session.manifest.description.clone(),0),("folders","Folders",session.manifest.folders.join(";"),0),
+      ("OCS_LIVE","Live updates",value("OCS_LIVE","ONLINE"),0),
       ("TAGFMT","Tag format",value("TAGFMT","%F%N"),1),("TAGMODE","Tag mode",value("TAGMODE","R").to_ascii_uppercase(),1),("FEATURE_SCL","Symbol scale",value("FEATURE_SCL","1"),1),
+      ("WIREMODE","Wire numbering",value("WIREMODE","R"),2),("WINC","Increment",value("WINC","1"),2),
       ("WIREFMT","Wire number format",value("WIREFMT","%N"),2),("WIRE-START","Wire number start",value("WIRE-START","1"),2),
       ("XREFFMT","Cross-reference format",value("XREFFMT","%S-%N"),3),("OCS_STANDARD","Electrical standard",value("OCS_STANDARD","IEC"),4),
       ("RUNGDIST","Rung spacing",value("RUNGDIST","20"),5),("DLADW","Ladder width",value("DLADW","200"),5)],
       vec!["Project Settings","Components","Wire Numbers","Cross-References","Styles","Drawing Format"]);
+    self.project_form_choices("OCS_LIVE",&[("ONLINE","Online"),("OFFLINE","Offline"),("OFF","Off")]);
+    if let Some(form)=self.palettes.electrical.project.state.form.as_mut(){
+      form.tabs.push("User fields".into());
+      for n in 1..=20 {
+        let key=format!("USER{n}");
+        form.fields.push(ui::Field{key:key.clone(),label:key.clone(),value:value(&key,&key),page:6,options:vec![]});
+      }
+    }
     self.project_form_choices("OCS_STANDARD",&[("IEC","IEC"),("JIC","JIC")]);
     // Como no AutoCAD Electrical (Componentes → formato da tag): referência de linha ou sequencial.
+    self.project_form_choices("WIREMODE",&[("R","Line reference"),("S","Sequential")]);
     self.project_form_choices("TAGMODE",&[("R","Line reference"),("S","Sequential")]);
    }
    "AENEWSHEET"=>self.project_form(name,"New sheet",vec![("number","Sheet",session.manifest.next_sheet_number(),0),("description","Description",String::new(),0),("folder","Folder",String::new(),0),("template","Template drawing",String::new(),0)],vec![]),
    "AESHEETPROPERTIES"=>{
     let sheet=self.project_selected(&session);
     if let Some(sheet)=sheet {let sheet=sheet.clone();self.project_form(name,"Drawing Properties",vec![("number","Sheet",sheet.number,0),("drawing","Drawing",sheet.drawing,0),("description","Description",sheet.description,0),("folder","Folder",sheet.folder,0),("section","Section",sheet.section,0),("subsection","Sub-section",sheet.subsection,0),
+      ("OCS_LIVE","Live updates",sheet.overrides.get("OCS_LIVE").cloned().unwrap_or_default(),0),
       ("TAGFMT","Tag format (blank uses project)",sheet.overrides.get("TAGFMT").cloned().unwrap_or_default(),1),
       ("TAGMODE","Tag mode",sheet.overrides.get("TAGMODE").map(|v|v.to_ascii_uppercase()).unwrap_or_default(),1),
       ("FEATURE_SCL","Symbol scale",sheet.overrides.get("FEATURE_SCL").cloned().unwrap_or_default(),1),
+      ("WIREMODE","Wire numbering",sheet.overrides.get("WIREMODE").cloned().unwrap_or_default(),2),
+      ("WIRE-START","Wire number start",sheet.overrides.get("WIRE-START").cloned().unwrap_or_default(),2),
+      ("WINC","Increment",sheet.overrides.get("WINC").cloned().unwrap_or_default(),2),
       ("WIREFMT","Wire format (blank uses project)",sheet.overrides.get("WIREFMT").cloned().unwrap_or_default(),2),
       ("XREFFMT","Reference format (blank uses project)",sheet.overrides.get("XREFFMT").cloned().unwrap_or_default(),3),
       ("OCS_STANDARD","Electrical standard",sheet.overrides.get("OCS_STANDARD").cloned().unwrap_or_default(),4),
       ("RUNGDIST","Rung spacing (blank uses project)",sheet.overrides.get("RUNGDIST").cloned().unwrap_or_default(),5)],vec!["Project Settings","Components","Wire Numbers","Cross-References","Styles","Drawing Format"]);
+      self.project_form_choices("OCS_LIVE",&[("","Use project"),("ONLINE","Online"),("OFFLINE","Offline"),("OFF","Off")]);
       self.project_form_choices("OCS_STANDARD",&[("","Use project"),("IEC","IEC"),("JIC","JIC")]);
+      self.project_form_choices("WIREMODE",&[("","Use project"),("R","Line reference"),("S","Sequential")]);
       self.project_form_choices("TAGMODE",&[("","Use project"),("R","Line reference"),("S","Sequential")]);}
    }
    "AEPREV"|"AENEXT"=>{let current=self.project_selected(&session).and_then(|s|session.manifest.sheets.iter().position(|x|x.id==s.id)).unwrap_or(0);let next=if name=="AEPREV"{current.saturating_sub(1)}else{(current+1).min(session.manifest.sheets.len().saturating_sub(1))};if let Some(sheet)=session.manifest.sheets.get(next){return self.project_open_sheet(&sheet.id.to_string());}}
@@ -338,6 +358,7 @@ impl OpenCADStudio {
  }
  pub(in crate::app) fn project_observe(&mut self)->Task<Message>{
   self.project_learn_recents();
+  self.apply_open_live_tasks();
   let host=&mut self.palettes.electrical.project;
   host.document_bases.retain(|(id,generation),_|self.tabs.iter().any(|t|t.id==*id&&t.document_generation==*generation));
   // O núcleo deduz o estado modificado a partir do conteúdo de fato confirmado no disco.

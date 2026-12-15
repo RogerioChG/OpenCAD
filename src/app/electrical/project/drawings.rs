@@ -62,7 +62,9 @@ pub(super) fn publication_fingerprint(path:&std::path::Path,expected:&[u8])->Res
 
 pub(super) fn apply_settings(doc:&mut Document,values:&BTreeMap<String,String>){
  ensure_app_id(doc);
- let settings=ocs_electrical::settings::Settings::from_pairs(values.iter().map(|(key,value)|(key.as_str(),value.as_str())));
+ // Preserva as propriedades locais de WD_M ausentes no manifesto, sobretudo os tipos.
+ let mut settings=drawing::read(doc).schematic.settings;
+ for (key,value) in values { let _=settings.set(key,value); }
  drawing::ensure_layers(doc);
  if doc.block_records.get(drawing::WD_M).is_none(){
   let defs:Vec<_>=settings.to_pairs().into_iter().map(|(key,value)|EntityType::AttributeDefinition(document::entities::AttributeDefinition::invisible(key,value))).collect();
@@ -272,7 +274,8 @@ impl OpenCADStudio {
   self.project_save_all_with_close(None)
  }
  fn project_save_all_with_close(&mut self,save_close:Option<SaveClose>)->Task<Message>{
-  let Some(session)=self.palettes.electrical.project.session.clone()else{return Task::none();};
+  let Some(mut session)=self.palettes.electrical.project.session.clone()else{return Task::none();};
+  let applied=self.applied_live_tasks(&session);
   {
    // Um gravador de projeto publica diretamente, sem a fila nativa. Conclui
    // uma definição de bloco ativa na MESMA imagem residente antes de capturar B,
@@ -310,6 +313,7 @@ impl OpenCADStudio {
       indices.push(index);
     }
     if freshness::permanent_key(&session).await?!=before{return Err(crate::t!("Permanent project sources changed during saving; rebuild the index").into_owned());}
+    if !applied.is_empty(){session.apply(applied).await?;}
     let key=freshness::key(&session).await?;session.rebuild(indices).await?;
     if freshness::key(&session).await?!=key{return Err(crate::t!("Project sources changed while publishing the saved index; rebuild required").into_owned());}source_key=Some(key);Ok(crate::t!("Project drawings saved and index updated").into_owned())
    }.await;

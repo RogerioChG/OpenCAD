@@ -19,6 +19,8 @@ pub(in crate::app) mod panel;
 #[cfg(feature="electrical-project")]
 pub(in crate::app) mod project;
 mod signals;
+mod association;
+mod sync;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -62,6 +64,8 @@ pub(super) enum Request {
     ZoomTo(u64),
     /// Gravar os tipos de fio (`AEWIRETYPE`) e criar as camadas que faltam.
     WireTypes(el::settings::Settings),
+    SyncWireTypes { signals: bool, layers: Vec<String> },
+    UpdateLive,
     /// Passar os fios `keys` para o tipo de fio da camada `layer` (`AECONVERTWIRETYPE`).
     ConvertWireType { keys: Vec<u64>, layer: String },
 }
@@ -129,6 +133,7 @@ impl DocQueue {
 #[derive(Default)]
 pub(in crate::app) struct TabState {
     queue: DocQueue,
+    pending_live: Option<Box<association::Changes>>,
     /// Índice derivado exclusivo deste desenho; descartado junto com a aba.
     connectivity: std::rc::Rc<std::cell::RefCell<live::ConnectivityState>>,
     /// Profundidade de aninhamento do pedido em execução.
@@ -455,19 +460,30 @@ impl OpenCADStudio {
             Request::ZoomTo(key) => {
                 self.electrical_focus_entities(i, &[h(key)]);
             }
+            Request::SyncWireTypes { signals, layers } => self.sync_wire_types(i, signals, &layers),
+            Request::UpdateLive => self.apply_live_pending(i),
             Request::WireTypes(s) => {
                 self.el_undo(i, "AEWIRETYPE");
                 self.electrical_prepare(i);
-                if drawing::ensure_wire_type_layers(&mut self.tabs[i].scene.session.document, &s) {
-                    self.sync_layer_panel(i);
-                }
                 let snap = self.electrical_snapshot(i);
+                let doc = &mut self.tabs[i].scene.session.document;
+                let mut changed = drawing::ensure_wire_type_layers(doc, &s);
+                for t in &s.wire_types {
+                    if snap.schematic.settings.wire_type(&t.layer).is_some_and(|old|old.color!=t.color) {
+                        if let Some(layer)=doc.layers.get_mut(&t.layer) {
+                            layer.color=document::types::Color::from_index(el::settings::wire_color_aci(&t.color));
+                            changed=true;
+                        }
+                    }
+                }
+                if changed { self.sync_layer_panel(i); }
                 let e = drawing::settings_insert(&self.tabs[i].scene.session.document, snap.settings_insert, &s);
                 if snap.settings_insert.is_some() {
                     self.el_update(i, e);
                 } else {
                     self.el_add(i, vec![e]);
                 }
+                self.el_refresh_wire_labels(i);
                 self.el_say(crate::t!("Wire types saved: %{count} type(s); default %{type}.", count = commands::wire_type_choices(&s).len(), type = s.default_wire_layer()));
             }
             Request::ConvertWireType { keys, layer } => self.el_convert_wire_type(i, &keys, &layer),
@@ -894,3 +910,5 @@ impl OpenCADStudio {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)] mod f2a_tests;

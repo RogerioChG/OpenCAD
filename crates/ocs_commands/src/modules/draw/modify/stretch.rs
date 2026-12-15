@@ -201,6 +201,13 @@ pub fn stretch_entity_with_predicate(
                 ins.insert_point.x += dx;
                 ins.insert_point.y += dy;
                 ins.insert_point.z += dz;
+                for attr in &mut ins.attributes {
+                    for point in [&mut attr.insertion_point, &mut attr.alignment_point] {
+                        point.x += dx;
+                        point.y += dy;
+                        point.z += dz;
+                    }
+                }
                 stretched = true;
             }
         }

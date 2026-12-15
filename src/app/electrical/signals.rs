@@ -46,8 +46,12 @@ inventory::submit!(crate::app::commands::AppCommandStart::internal(&["_AESIGAPPL
 
 /// As setas de sinal de um desenho.
 pub(super) fn read_arrows(doc: &document::Document) -> Vec<Arrow> {
+    arrows_in(doc.entities())
+}
+
+pub(super) fn arrows_in<'a>(entities: impl Iterator<Item=&'a EntityType>) -> Vec<Arrow> {
     let mut out = Vec::new();
-    for e in doc.entities() {
+    for e in entities {
         let EntityType::Insert(ins) = e else { continue };
         let Some(kind) = el::signals::signal_kind(&ins.block_name) else { continue };
         let a = drawing::attributes(ins);
@@ -545,7 +549,7 @@ impl OpenCADStudio {
     }
 
     /// As setas cujo `XREF` ou `WIRENO` deve mudar, já atualizadas.
-    fn signal_changes(&self, i: usize) -> Vec<EntityType> {
+    pub(super) fn signal_changes(&self, i: usize) -> Vec<EntityType> {
         let doc = &self.tabs[i].scene.session.document;
         let arrows = read_arrows(doc);
         if arrows.is_empty() {

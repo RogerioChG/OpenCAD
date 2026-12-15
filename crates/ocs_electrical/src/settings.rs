@@ -51,6 +51,46 @@ pub struct WireType {
     /// "Numerar fios": uma rede só com fios de tipos que não numeram não
     /// recebe número de fio (§4.2).
     pub numbered: bool,
+    /// A posição é estável, mesmo quando o projeto renomeia a coluna.
+    pub user: [String; 20],
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LiveMode {
+    #[default]
+    Online,
+    Offline,
+    Off,
+}
+
+impl LiveMode {
+    pub fn key(self) -> &'static str {
+        match self { Self::Online => "ONLINE", Self::Offline => "OFFLINE", Self::Off => "OFF" }
+    }
+}
+
+// Os quatro campos antigos permanecem legíveis. Só os campos livres precisam
+// de escape. O espaço também é protegido contra o trim do leitor de WD_M.
+fn encode_user(value: &str) -> String {
+    value.replace('%', "%25").replace('|', "%7C").replace(';', "%3B").replace(' ', "%20")
+        .replace('\n', "%0A").replace('\r', "%0D").replace('\t', "%09")
+}
+fn decode_user(value: &str) -> String {
+    value.replace("%09", "\t").replace("%0D", "\r").replace("%0A", "\n")
+        .replace("%20", " ").replace("%3B", ";").replace("%7C", "|").replace("%25", "%")
+}
+
+impl WireType {
+    pub fn encode(&self) -> String {
+        let mut result = format!("{}|{}|{}|{}", self.layer, self.color, self.size, yes(self.numbered));
+        if let Some(end) = self.user.iter().rposition(|s| !s.is_empty()) {
+            for field in &self.user[..=end] {
+                result.push('|');
+                result.push_str(&encode_user(field));
+            }
+        }
+        result
+    }
 }
 
 /// As seções padronizadas oferecidas (mm², série da NBR NM 280).
@@ -188,6 +228,8 @@ pub struct Settings {
     /// Uma camada de fio sem tipo (a `WIRES` dos desenhos antigos) é fio, sem
     /// cor nem seção, e numera.
     pub wire_types: Vec<WireType>,
+    pub layer_format: String,
+    pub live_mode: LiveMode,
     // ── Referências cruzadas ───────────────────────────────────────────
     /// `%N` a referência de linha do componente relacionado, `%S` a sua folha.
     pub xref_format: String,
@@ -228,6 +270,8 @@ impl Default for Settings {
             wire_placement: WirePlacement::Above,
             wire_layers: vec!["WIRES".into()],
             wire_types: Vec::new(),
+            layer_format: "%C_%S".into(),
+            live_mode: LiveMode::Online,
             xref_format: "%N".into(),
             text_height: 2.5,
         }
@@ -277,12 +321,14 @@ impl Settings {
                 }
                 .into(),
             ),
+            ("OCS_LIVE", self.live_mode.key().into()),
+            ("OCS_LAYERFMT", self.layer_format.clone()),
             ("WIRELAYS", self.wire_layers.join(",")),
             (
                 "OCS_WIRETYPES",
                 self.wire_types
                     .iter()
-                    .map(|t| format!("{}|{}|{}|{}", t.layer, t.color, t.size, yes(t.numbered)))
+                    .map(WireType::encode)
                     .collect::<Vec<_>>()
                     .join(";"),
             ),
@@ -367,6 +413,11 @@ impl Settings {
                     _ => return Err(format!("{key}: ABOVE, INLINE or BELOW")),
                 }
             }
+            "OCS_LIVE" => self.live_mode = match value.to_ascii_uppercase().as_str() {
+                "ONLINE" => LiveMode::Online, "OFFLINE" => LiveMode::Offline, "OFF" => LiveMode::Off,
+                _ => return Err(format!("{key}: ONLINE, OFFLINE, OFF")),
+            },
+            "OCS_LAYERFMT" if !value.is_empty() => self.layer_format = value.into(),
             "WIRELAYS" | "WIRE_LAYERS" => {
                 let l = list(value);
                 self.wire_layers = if l.is_empty() { vec!["WIRES".into()] } else { l };
@@ -381,7 +432,8 @@ impl Settings {
                     let size = normalize_wire_size(f.get(2).copied().unwrap_or(""))?;
                     let numbered = f.get(3).is_none_or(|n| !matches!(*n, "0" | "N" | "NO" | "NAO" | "NÃO"));
                     types.retain(|t: &WireType| !t.layer.eq_ignore_ascii_case(layer));
-                    types.push(WireType { layer: layer.to_string(), color: color.to_ascii_uppercase(), size, numbered });
+                    types.push(WireType { layer: layer.to_string(), color: color.to_ascii_uppercase(), size, numbered,
+                        user: std::array::from_fn(|i| decode_user(f.get(i+4).copied().unwrap_or_default())) });
                 }
                 self.wire_types = types;
             }
@@ -434,17 +486,38 @@ impl Settings {
     /// houver) e devolve a sua camada. Recusa uma cor inválida ou um tipo cuja
     /// camada já é de fio.
     pub fn add_wire_type(&mut self, color: &str, size: &str, numbered: bool) -> Result<String, String> {
+        self.add_wire_type_fields(color, size, numbered, Default::default())
+    }
+
+    pub fn add_wire_type_fields(&mut self, color: &str, size: &str, numbered: bool, user: [String;20]) -> Result<String, String> {
         let color = color.trim().to_ascii_uppercase();
         if !valid_wire_color(&color) {
             return Err(format!("Invalid wire color: {color}"));
         }
         let size = normalize_wire_size(size)?;
-        let layer = wire_type_layer(&color, &size);
+        // Expansão em uma passagem para nunca interpretar o conteúdo de USERn.
+        let mut chars = self.layer_format.chars();
+        let mut layer = String::new();
+        while let Some(ch) = chars.next() {
+            if ch != '%' { layer.push(ch); continue; }
+            match chars.next() {
+                Some('C') => layer.push_str(&color),
+                Some('S') if !size.is_empty() => layer.push_str(&wire_type_layer("", &size)[1..]),
+                Some('S') => {},
+                Some(n @ '1'..='5') => layer.push_str(&user[n as usize - '1' as usize]),
+                Some('%') => layer.push('%'),
+                _ => return Err("Invalid wire layer format".into()),
+            }
+        }
+        if size.is_empty() && self.layer_format == "%C_%S" { layer.pop(); }
+        if layer.is_empty() || layer.chars().count()>255 || layer.chars().any(|c| c.is_whitespace() || c.is_control() || "/\\\":;?*|,='><".contains(c)) {
+            return Err("Invalid wire layer format".into());
+        }
         if self.wire_layers.iter().any(|l| l.eq_ignore_ascii_case(&layer)) {
             return Err(format!("Wire type already exists: {layer}"));
         }
         self.wire_layers.push(layer.clone());
-        self.wire_types.push(WireType { layer: layer.clone(), color, size, numbered });
+        self.wire_types.push(WireType { layer: layer.clone(), color, size, numbered, user });
         Ok(layer)
     }
 
@@ -555,6 +628,21 @@ mod tests {
         // Curingas da lista (`RED_*`) não são o padrão.
         let w = Settings::from_pairs([("WIRELAYS", "RED_*,WIRES")]);
         assert_eq!(w.default_wire_layer(), "WIRES");
+    }
+
+    #[test]
+    fn wire_user_fields_modes_and_layer_format() {
+        let mut s = Settings::default();
+        s.set("OCS_LIVE","OFFLINE").unwrap();
+        s.set("OCS_LAYERFMT","%C-%S-%1%2%3%4%5").unwrap();
+        let mut fields = std::array::from_fn(|i| (i+1).to_string());
+        fields[19] = " |;%25\nção\t ".into();
+        let layer=s.add_wire_type_fields("azul","1.5",false,fields).unwrap();
+        assert_eq!(layer,"AZUL-1_5MM2-12345");
+        let pairs=s.to_pairs();
+        assert_eq!(Settings::from_pairs(pairs.iter().map(|(k,v)|(k.as_str(),v.as_str()))),s);
+        s.layer_format="%C/".into();
+        assert!(s.add_wire_type("red","1",true).is_err());
     }
 
     #[test]

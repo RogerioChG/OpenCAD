@@ -291,6 +291,7 @@ fn tab_code(module: &str) -> Option<&'static str> {
         // a tab of their own, reached with C.
         "civil" => "C",
         "mechanical" => "ME",
+        "electrical" => "EL",
         _ => return None,
     })
 }
@@ -361,6 +362,8 @@ pub(super) fn qat_codes(items: &[super::layout::QatItem]) -> Vec<Option<String>>
 /// reference's command for that code.
 const CODES: &[(&str, &str, &str)] = &[
     // Native mechanical tools (no reference-ribbon codes to preserve).
+    ("electrical", "AESYNCWIRETYPE", "SW"),
+    ("electrical", "AELIVEUPDATE", "LU"),
     ("mechanical", "OCMSETUP", "SP"),
     ("mechanical", "OCMCENTER", "CE"),
     ("mechanical", "OCMCONSTRUCTION", "CL"),
@@ -1731,6 +1734,21 @@ mod tests {
 
     fn some(list: &[&str]) -> Vec<Option<String>> {
         list.iter().map(|code| Some(code.to_string())).collect()
+    }
+
+    #[test]
+    fn electrical_live_keytips_have_no_collisions() {
+        let ribbon=Ribbon::default();
+        let tabs=ribbon.tab_tips();
+        let tab=tabs.iter().find(|t|t.target=="electrical").unwrap();
+        assert_eq!(tab.code.as_deref(),Some("EL"));
+        assert!(tabs.iter().filter(|t|t.target!="electrical").filter_map(|t|t.code.as_deref()).all(|c| !c.starts_with("EL") && !"EL".starts_with(c)));
+        let super::Action::Tab(index)=tab.action else {panic!()};
+        let tips=ribbon.module_tips(index);
+        for (name,code) in [("AESYNCWIRETYPE","SW"),("AELIVEUPDATE","LU")] {
+            assert_eq!(tips.iter().find(|t|t.target==name).unwrap().code.as_deref(),Some(code));
+            assert!(tips.iter().filter(|t|t.target!=name).filter_map(|t|t.code.as_deref()).all(|c| !c.starts_with(code) && !code.starts_with(c)));
+        }
     }
 
     #[test]

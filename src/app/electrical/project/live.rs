@@ -1,0 +1,596 @@
+//! A fila registra a intenção e os GUIDs das folhas. Ao executá-la, recalculamos
+//! sobre as fontes correntes. Nunca publicamos uma cópia antiga do DWG.
+use super::super::{
+    drawing,
+    sync::{physical, Definition},
+};
+use super::*;
+use document::{Document, EntityType};
+use ocs_electrical::{
+    model::Schematic,
+    settings::LiveMode,
+    signals::{Arrow, SignalKind},
+    symbols::{Contact, Role},
+};
+use std::collections::{HashMap, HashSet};
+
+const LIVE: &str = "electrical_live";
+
+#[derive(Debug, Clone)]
+pub(super) struct LinkedStep {
+    tab: u64,
+    generation: u64,
+    before: u64,
+    after: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Intent {
+    tags: Vec<String>,
+    codes: Vec<String>,
+    layers: Vec<String>,
+    types: bool,
+    #[serde(default)]
+    explicit: bool,
+}
+impl Intent {
+    fn relevant(&self, s: &drawing::Snapshot) -> bool {
+        !self.layers.is_empty()
+            || s.schematic
+                .components
+                .iter()
+                .any(|c| self.tags.contains(&c.tag.to_ascii_uppercase()))
+            || s.arrows.iter().any(|a| self.codes.contains(&code(a)))
+    }
+}
+
+struct View {
+    sheet: project::Sheet,
+    tab: Option<usize>,
+    snap: drawing::Snapshot,
+    definitions: HashMap<String, Definition>,
+}
+
+fn code(a: &Arrow) -> String {
+    a.code.trim().to_ascii_uppercase()
+}
+fn location(s: &Schematic, r: Option<u32>) -> String {
+    s.settings
+        .xref_format
+        .replace("%S", &s.settings.sheet)
+        .replace("%N", &r.map(|n| n.to_string()).unwrap_or_else(|| "?".into()))
+}
+
+fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &Document) -> View {
+    let mut snap = drawing::read(doc);
+    let s = &mut snap.schematic;
+    s.settings.live_mode = LiveMode::Online;
+    for (k, v) in session.manifest.effective(sheet) {
+        let _ = s.settings.set(&k, &v);
+    }
+    let definitions = s
+        .settings
+        .wire_layers
+        .iter()
+        .chain(s.wires.iter().map(|w| &w.layer))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter_map(|l| Some((l.clone(), Definition::read(doc, &s.settings, l)?)))
+        .collect();
+    View {
+        sheet: sheet.clone(),
+        tab,
+        snap,
+        definitions,
+    }
+}
+
+fn signal_number(view: &View, a: &Arrow) -> Option<String> {
+    let s = &view.snap.schematic;
+    let w = *s.wires_at(a.at).first()?;
+    let network = view.snap.networks().into_iter().find(|n| n.wires.contains(&w))?;
+    network
+        .wires
+        .iter()
+        .find_map(|w| s.wires[*w].fixed.clone())
+        .or_else(|| network.wires.iter().find_map(|w| s.wires[*w].label.clone()))
+}
+
+impl OpenCADStudio {
+    pub(in crate::app::electrical) fn live_project_sheet(&self, i: usize) -> Option<(&Session, &project::Sheet)> {
+        let session = self.palettes.electrical.project.session.as_ref()?;
+        let path = self.tabs[i].current_path.as_ref()?.to_string_lossy();
+        Some((
+            session,
+            session
+                .manifest
+                .sheets
+                .iter()
+                .find(|s| drawings::source(session, s) == path)?,
+        ))
+    }
+
+    pub(super) fn live_tab(&self, session: &Session, id: &db::Guid) -> Option<usize> {
+        let sheet = session.manifest.sheets.iter().find(|s| s.id == *id)?;
+        let path = drawings::source(session, sheet);
+        self.tabs
+            .iter()
+            .position(|t| t.current_path.as_ref().is_some_and(|p| p.to_string_lossy() == path))
+    }
+
+    fn live_views(&self, session: &Session) -> Result<Vec<View>, String> {
+        session
+            .manifest
+            .sheets
+            .iter()
+            .map(|sheet| {
+                if let Some(i) = self.live_tab(session, &sheet.id) {
+                    Ok(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document))
+                } else {
+                    let bytes = pollster::block_on(session.repo.read(&sheet.path))?;
+                    let doc = crate::io::load_bytes(&sheet.path, bytes)?;
+                    Ok(capture(session, sheet, None, &doc))
+                }
+            })
+            .collect()
+    }
+
+    pub(in crate::app::electrical) fn reserve_project_tags(&self, i: usize, tags: &mut HashSet<String>) {
+        let Some((session, _)) = self.live_project_sheet(i) else {
+            return;
+        };
+        if let Ok(views) = self.live_views(session) {
+            for view in views.into_iter().filter(|v| v.tab != Some(i)) {
+                tags.extend(
+                    view.snap
+                        .schematic
+                        .components
+                        .iter()
+                        .map(|c| c.tag.to_ascii_uppercase()),
+                );
+            }
+        }
+    }
+
+    pub(in crate::app::electrical) fn reserve_project_numbers(&self, i: usize, numbers: &mut HashSet<String>) {
+        let Some((session, _)) = self.live_project_sheet(i) else {
+            return;
+        };
+        if let Ok(views) = self.live_views(session) {
+            for view in views.into_iter().filter(|v| v.tab != Some(i)) {
+                numbers.extend(view.snap.wire_numbers.iter().map(|n| n.text.to_ascii_uppercase()));
+            }
+        }
+    }
+
+    pub(in crate::app::electrical) fn live_project(
+        &mut self,
+        i: usize,
+        old: &drawing::Snapshot,
+        keys: &HashSet<u64>,
+        types: bool,
+    ) {
+        let now = self.electrical_snapshot(i);
+        let mut intent = Intent {
+            types,
+            ..Default::default()
+        };
+        for snap in [old, &now] {
+            intent.tags.extend(
+                snap.schematic
+                    .components
+                    .iter()
+                    .filter(|c| keys.contains(&c.key) && !c.tag.is_empty() && !c.is_terminal())
+                    .map(|c| c.tag.to_ascii_uppercase()),
+            );
+            intent
+                .codes
+                .extend(snap.arrows.iter().map(code).filter(|c| !c.is_empty()));
+        }
+        if intent.tags.is_empty() && intent.codes.is_empty() {
+            return;
+        }
+        intent.tags.sort();
+        intent.tags.dedup();
+        intent.codes.sort();
+        intent.codes.dedup();
+        if let Err(e) = self.propagate_live(i, intent, false) {
+            self.el_error(e);
+        }
+    }
+
+    pub(in crate::app::electrical) fn sync_project_types(&mut self, i: usize, signals: bool, layers: &[String]) {
+        let intent = Intent {
+            types: signals,
+            layers: layers.to_vec(),
+            explicit: true,
+            ..Default::default()
+        };
+        match self.propagate_live(i, intent, true) {
+            Err(e) => self.el_error(e),
+            Ok(()) => self.el_say(crate::t!("Wire types synchronized.")),
+        }
+    }
+
+    fn propagate_live(&mut self, i: usize, mut intent: Intent, explicit: bool) -> Result<(), String> {
+        let Some((session, sheet)) = self.live_project_sheet(i) else {
+            return Ok(());
+        };
+        if self.palettes.electrical.project.busy {
+            return Err(crate::t!("Project operation in progress").into_owned());
+        }
+        let source = sheet.id.clone();
+        let views = self.live_views(session)?;
+        let src = views.iter().find(|v| v.sheet.id == source).unwrap();
+        if explicit && intent.types {
+            intent.codes = views
+                .iter()
+                .flat_map(|v| v.snap.arrows.iter().map(code))
+                .filter(|c| !c.is_empty())
+                .collect();
+            intent.codes.sort();
+            intent.codes.dedup();
+        }
+        let mut ops = vec![];
+        for v in &views {
+            if !intent.relevant(&v.snap) {
+                continue;
+            }
+            if v.snap.schematic.settings.live_mode == LiveMode::Off && !explicit {
+                continue;
+            }
+            let pending = v.tab.is_none()
+                || v.tab.is_some_and(|j| {
+                    j != i
+                        && (self.tabs[j].edit_lock_conflict
+                            || self.tabs[j].history.pending.is_some()
+                            || (v.snap.schematic.settings.live_mode == LiveMode::Offline && !explicit))
+                });
+            if pending {
+                let payload = serde_json::to_string(&intent).map_err(|e| e.to_string())?;
+                let objects = vec![v.sheet.id.clone(), source.clone()];
+                if !session.tasks.iter().any(|t| {
+                    t.kind == LIVE && t.state == db::TaskState::Pending && t.objects == objects && t.payload == payload
+                }) {
+                    ops.push(db::LogicalOp::PutTask(db::PendingTask {
+                        op_id: project::guid()?,
+                        kind: LIVE.into(),
+                        state: db::TaskState::Pending,
+                        objects,
+                        expected_revisions: BTreeMap::from([("manifest".into(), session.manifest_hash.clone())]),
+                        payload,
+                    }));
+                }
+            }
+        }
+        if explicit && !intent.layers.is_empty() {
+            // O catálogo padrão só muda na publicação explícita. Uma edição
+            // local de WD_M ou um UNDO da folha não reescreve o manifesto.
+            let mut next = session.manifest.clone();
+            let mut defaults = ocs_electrical::settings::Settings::default();
+            if let Some(value) = next.defaults.get("OCS_PROJECT_WIRETYPES") {
+                defaults.set("OCS_WIRETYPES", value)?;
+            }
+            for name in &intent.layers {
+                defaults.wire_types.retain(|t| !t.layer.eq_ignore_ascii_case(name));
+                if let Some(t) = src.snap.schematic.settings.wire_type(name) {
+                    defaults.wire_types.push(t.clone());
+                }
+            }
+            let types = defaults
+                .wire_types
+                .iter()
+                .map(|t| t.encode())
+                .collect::<Vec<_>>()
+                .join(";");
+            next.defaults.insert("OCS_PROJECT_WIRETYPES".into(), types);
+            let host = &mut self.palettes.electrical.project;
+            let active = host.session.as_mut().unwrap();
+            if next != active.manifest {
+                pollster::block_on(active.save_manifest(next))?;
+                host.source_key = None;
+            }
+        }
+        if !ops.is_empty() {
+            let host = &mut self.palettes.electrical.project;
+            pollster::block_on(host.session.as_mut().unwrap().apply(ops))?;
+            host.source_key = None;
+            self.el_say(crate::t!("Electrical updates queued for other drawings."));
+        }
+        let mut linked = vec![];
+        for v in &views {
+            let Some(j) = v.tab else {
+                continue;
+            };
+            if !intent.relevant(&v.snap) || self.tabs[j].edit_lock_conflict {
+                continue;
+            }
+            if j != i
+                && (self.tabs[j].history.pending.is_some()
+                    || (!explicit && v.snap.schematic.settings.live_mode != LiveMode::Online))
+            {
+                continue;
+            }
+            let before = self.tabs[j].history.checkpoint.current_token();
+            self.el_request(j, |app| app.refresh_target(j, v, src, &views, &intent));
+            if j != i {
+                self.finish_pending_history(j);
+                let tab = &self.tabs[j];
+                let after = tab.history.checkpoint.current_token();
+                if before != after {
+                    linked.push(LinkedStep {
+                        tab: tab.id,
+                        generation: tab.document_generation,
+                        before,
+                        after,
+                    });
+                }
+            }
+        }
+        if !explicit && !linked.is_empty() {
+            self.finish_pending_history(i);
+            let tab = &self.tabs[i];
+            self.palettes
+                .electrical
+                .project
+                .live_steps
+                .insert((tab.id, tab.history.checkpoint.current_token()), linked);
+        }
+        Ok(())
+    }
+
+    /// Reaplica as entradas originais da outra aba sem derivar novas alterações.
+    /// Uma edição independente posterior nunca pode ser desfeita por engano.
+    pub(in crate::app) fn replay_live_steps(&mut self, i: usize, token: u64, undo: bool) {
+        let Some(steps) = self
+            .palettes
+            .electrical
+            .project
+            .live_steps
+            .get(&(self.tabs[i].id, token))
+            .cloned()
+        else {
+            return;
+        };
+        for step in steps {
+            let Some(j) = self
+                .tabs
+                .iter()
+                .position(|t| t.id == step.tab && t.document_generation == step.generation)
+            else {
+                continue;
+            };
+            let tab = &self.tabs[j];
+            let expected = if undo { step.after } else { step.before };
+            let next = if undo {
+                tab.history.undo_stack.last()
+            } else {
+                tab.history.redo_stack.last()
+            };
+            if tab.history.pending.is_some()
+                || tab.active_cmd.is_some()
+                || tab.history.checkpoint.current_token() != expected
+                || !matches!(next.map(|s| s.label()), Some("AELIVEUPDATE" | "AESYNCWIRETYPE"))
+            {
+                self.el_error(crate::t!("A related drawing has changed. Run AELIVEUPDATE."));
+                continue;
+            }
+            self.active_tab = j;
+            if undo {
+                self.undo_steps_reported(1, false);
+            } else {
+                self.redo_steps(1);
+            }
+            self.active_tab = i;
+        }
+    }
+
+    fn refresh_target(&mut self, i: usize, v: &View, src: &View, views: &[View], intent: &Intent) {
+        if v.sheet.id != src.sheet.id {
+            for layer in &intent.layers {
+                if let Some(def) = src.definitions.get(layer) {
+                    self.install_definition(i, def);
+                }
+            }
+        }
+        let s = &v.snap.schematic;
+        for c in s
+            .components
+            .iter()
+            .filter(|c| intent.tags.contains(&c.tag.to_ascii_uppercase()) && !c.is_terminal())
+        {
+            let mut locations = vec![];
+            for other in views {
+                let peer = &other.snap.schematic;
+                for p in peer
+                    .components
+                    .iter()
+                    .filter(|p| !p.is_terminal() && p.role != c.role && p.tag.eq_ignore_ascii_case(&c.tag))
+                {
+                    locations.push((p.contact, location(peer, peer.component_ref(p))));
+                }
+            }
+            let list = |contact| {
+                locations
+                    .iter()
+                    .filter(|(k, _)| *k == contact)
+                    .map(|(_, v)| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
+            let attrs = if c.role == Role::Child {
+                vec![("XREF", locations.first().map(|p| p.1.clone()).unwrap_or_default())]
+            } else {
+                vec![
+                    ("XREF", list(None)),
+                    ("XREFNO", list(Some(Contact::No))),
+                    ("XREFNC", list(Some(Contact::Nc))),
+                ]
+            };
+            self.live_attributes(i, c.key, &attrs);
+        }
+        for arrow in v.snap.arrows.iter().filter(|a| intent.codes.contains(&code(a))) {
+            let peers: Vec<_> = views
+                .iter()
+                .flat_map(|view| view.snap.arrows.iter().map(move |a| (view, a)))
+                .filter(|(_, a)| a.kind != arrow.kind && code(a) == code(arrow))
+                .collect();
+            let xref = peers
+                .iter()
+                .map(|(peer, a)| {
+                    let s = &peer.snap.schematic;
+                    location(s, s.line_ref(a.at))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let mut number = signal_number(v, arrow).unwrap_or_default();
+            if arrow.kind == SignalKind::Destination {
+                if peers.len() > 1 {
+                    self.el_error(crate::tf!("Multiple signal sources for {}", arrow.code));
+                    continue;
+                }
+                if let Some(&(peer, origin)) = peers.first() {
+                    let source = &peer.snap.schematic;
+                    number = signal_number(peer, origin).unwrap_or_default();
+                    if let Some(net) = physical(s, arrow) {
+                        if intent.types {
+                            if let Some(&w) = source.wires_at(origin.at).first() {
+                                let layer = &source.wires[w].layer;
+                                if let Some(def) = peer.definitions.get(layer) {
+                                    self.install_definition(i, def);
+                                    self.set_network_type(i, s, &net, layer);
+                                }
+                            }
+                        }
+                        if peer.sheet.id != v.sheet.id && !number.is_empty() {
+                            let existing = v
+                                .snap
+                                .wire_numbers
+                                .iter()
+                                .find(|m| net.wires.iter().any(|w| m.owner == Some(s.wires[*w].key)));
+                            if net.wires.iter().any(|w| s.wires[*w].fixed.is_some()) {
+                                number = signal_number(v, arrow).unwrap_or_default();
+                            } else if existing.is_some() || s.numbered(&net) {
+                                self.place_number(i, s, &net, &number, existing);
+                            }
+                        }
+                    }
+                }
+            }
+            self.live_attributes(i, arrow.key, &[("XREF", xref), ("WIRENO", number)]);
+        }
+    }
+
+    fn live_attributes(&mut self, i: usize, key: u64, attrs: &[(&str, String)]) {
+        if let Some(mut ins) = self.el_insert(i, key) {
+            if drawing::set_attributes(&mut ins, attrs) {
+                self.el_undo(i, "AELIVEUPDATE");
+                self.el_update(i, EntityType::Insert(ins));
+            }
+        }
+    }
+
+    pub(super) fn apply_open_live_tasks(&mut self) {
+        self.apply_live_tasks_for(None);
+    }
+
+    pub(in crate::app::electrical) fn apply_live_tasks_for(&mut self, manual: Option<usize>) {
+        let host = &self.palettes.electrical.project;
+        if self.lifecycle.read_only || host.busy {
+            return;
+        }
+        let Some(session) = host.session.as_ref() else {
+            return;
+        };
+        let tasks: Vec<_> = session
+            .tasks
+            .iter()
+            .filter(|t| t.kind == LIVE && t.state == db::TaskState::Pending)
+            .filter_map(|t| {
+                let i = self.live_tab(session, t.objects.first()?)?;
+                let tab = &self.tabs[i];
+                if manual.is_some_and(|j| j != i) {
+                    return None;
+                }
+                let (_, sheet) = self.live_project_sheet(i)?;
+                let mode = session
+                    .manifest
+                    .effective(sheet)
+                    .get("OCS_LIVE")
+                    .cloned()
+                    .unwrap_or_default();
+                if (mode == "OFF" || (mode == "OFFLINE" && manual.is_none()))
+                    && !serde_json::from_str::<Intent>(&t.payload).is_ok_and(|intent| intent.explicit)
+                {
+                    return None;
+                }
+                if tab.edit_lock_conflict
+                    || tab.history.pending.is_some()
+                    || host
+                        .live_applied
+                        .get(&t.op_id)
+                        .is_some_and(|(id, g, _)| *id == tab.id && *g == tab.document_generation)
+                {
+                    return None;
+                }
+                Some((i, t.clone()))
+            })
+            .collect();
+        if tasks.is_empty() {
+            return;
+        }
+        let views = match self.live_views(session) {
+            Ok(v) => v,
+            Err(e) => {
+                self.el_error(e);
+                return;
+            }
+        };
+        let mut applied = vec![];
+        for (i, task) in tasks {
+            let Some((session, sheet)) = self.live_project_sheet(i) else {
+                continue;
+            };
+            let target = capture(session, sheet, Some(i), &self.tabs[i].scene.session.document);
+            let Some(src) = views.iter().find(|v| Some(&v.sheet.id) == task.objects.get(1)) else {
+                continue;
+            };
+            let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) else {
+                continue;
+            };
+            self.el_request(i, |app| app.refresh_target(i, &target, src, &views, &intent));
+            self.finish_pending_history(i);
+            applied.push((i, task.op_id));
+        }
+        for (i, op) in applied {
+            let tab = &self.tabs[i];
+            self.palettes.electrical.project.live_applied.insert(
+                op,
+                (tab.id, tab.document_generation, tab.history.checkpoint.current_token()),
+            );
+        }
+        self.el_say(crate::t!("Save the project to complete the pending updates."));
+    }
+
+    /// Só o salvamento confirmado pode encerrar a tarefa do rascunho aplicado.
+    pub(super) fn applied_live_tasks(&self, session: &Session) -> Vec<db::LogicalOp> {
+        session
+            .tasks
+            .iter()
+            .filter_map(|task| {
+                let &(id, generation, token) = self.palettes.electrical.project.live_applied.get(&task.op_id)?;
+                let tab = &self.tabs[self.live_tab(session, task.objects.first()?)?];
+                if task.state != db::TaskState::Pending
+                    || id != tab.id
+                    || generation != tab.document_generation
+                    || token != tab.history.checkpoint.current_token()
+                {
+                    return None;
+                }
+                let mut done = task.clone();
+                done.state = db::TaskState::Done;
+                Some(db::LogicalOp::PutTask(done))
+            })
+            .collect()
+    }
+}

@@ -1,0 +1,374 @@
+//! Exercícios pelo despacho real e pela fronteira de confirmação do histórico.
+use super::*;
+use crate::ui::{command_line::CommandLineMsg, messages::HistoryMsg};
+use el::settings::LiveMode;
+
+fn feed(app: &mut OpenCADStudio, inputs: &[&str]) {
+    for line in inputs {
+        let _ = app.update(Message::CommandInput(line.to_string()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+    assert!(app.tabs[app.active_tab].active_cmd.is_none(), "{inputs:?}");
+}
+
+fn select(app: &mut OpenCADStudio, key: u64) {
+    let i = app.active_tab;
+    app.tabs[i].scene.session.selection_set.selected = [h(key)].into_iter().collect();
+}
+
+fn setup(mode: LiveMode) -> (OpenCADStudio, usize) {
+    let mut app = OpenCADStudio::new_for_test();
+    let _ = app.automation_op(r#"{"op":"new"}"#);
+    let i = app.active_tab;
+    app.electrical(
+        i,
+        Request::Settings(el::settings::Settings {
+            live_mode: mode,
+            ..Default::default()
+        }),
+    );
+    app.finish_all_pending_history();
+    app.tabs[i].scene.selection.borrow_mut().view.vp_size = (1600., 900.);
+    app.tabs[i].scene.view_state.camera.borrow_mut().fit_to_bounds_f64(
+        glam::DVec3::new(-10., -70., 0.),
+        glam::DVec3::new(120., 60., 0.),
+        1600. / 900.,
+    );
+    (app, i)
+}
+
+fn wire(app: &mut OpenCADStudio, i: usize, a: P2, b: P2) -> u64 {
+    app.el_undo(i, "LINE");
+    let mut line = Line::from_points(v3(a), v3(b));
+    line.common.layer = "WIRES".into();
+    let key = app.el_add(i, vec![EntityType::Line(line)])[0].value();
+    app.finish_all_pending_history();
+    key
+}
+
+#[test]
+fn f2a_move_stretch_copy_erase_undo_redo() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
+    let before = a.electrical_snapshot(i).wire_numbers[0].clone();
+    select(&mut a, key);
+    feed(&mut a, &["MOVE", "0,0", "0,10"]);
+    let after = a.electrical_snapshot(i).wire_numbers[0].clone();
+    assert_eq!(after.at, p(20., 10.));
+    assert_eq!(after.handle, before.handle);
+    let _ = a.update(Message::History(HistoryMsg::Undo));
+    let undo = a.electrical_snapshot(i);
+    assert_eq!(undo.schematic.wires[0].a, p(0., 0.));
+    assert_eq!(undo.wire_numbers[0].at, before.at);
+    let _ = a.update(Message::History(HistoryMsg::Redo));
+    assert_eq!(a.electrical_snapshot(i).wire_numbers[0].at, after.at);
+    a.tabs[i].scene.session.selection_set.selected.clear();
+    feed(
+        &mut a,
+        &["STRETCH", "CP", "35,5", "45,5", "45,15", "35,15", "", "", "0,0", "20,0"],
+    );
+    assert_eq!(a.electrical_snapshot(i).wire_numbers[0].at, p(30., 10.));
+    select(&mut a, key);
+    feed(&mut a, &["COPY", "0,0", "0,30", ""]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.wire_numbers.len(), 2);
+    assert_ne!(snap.wire_numbers[0].text, snap.wire_numbers[1].text);
+    select(&mut a, key);
+    feed(&mut a, &["ERASE"]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.wire_numbers.len(), 1);
+    assert_eq!(snap.wire_numbers[0].at, p(30., 40.));
+}
+
+#[test]
+fn f2a_merge_split_tees_fixed_and_untouched() {
+    let (mut a, i) = setup(LiveMode::Online);
+    wire(&mut a, i, p(0., 0.), p(40., 0.));
+    wire(&mut a, i, p(20., 20.), p(40., 20.));
+    wire(&mut a, i, p(0., 60.), p(40., 60.));
+    let snap = a.electrical_snapshot(i);
+    let untouched = snap.wire_numbers[2].clone();
+    a.electrical(
+        i,
+        Request::EditWireNumber {
+            key: snap.wire_numbers[1].handle.value(),
+            text: "P42".into(),
+            fixed: true,
+        },
+    );
+    a.finish_all_pending_history();
+    let bridge = wire(&mut a, i, p(20., 20.), p(20., 0.));
+    let joined = a.electrical_snapshot(i);
+    assert_eq!(joined.dots.len(), 1);
+    assert_eq!(joined.wire_numbers.len(), 2);
+    assert!(joined.wire_numbers.iter().any(|m| m.fixed && m.text == "P42"));
+    select(&mut a, bridge);
+    feed(&mut a, &["ERASE"]);
+    let split = a.electrical_snapshot(i);
+    assert!(split.dots.is_empty());
+    assert_eq!(split.wire_numbers.len(), 3);
+    assert!(split
+        .wire_numbers
+        .iter()
+        .any(|m| m.handle == untouched.handle && m.text == untouched.text));
+    assert!(split.wire_numbers.iter().any(|m| m.fixed && m.text == "P42"));
+}
+
+#[test]
+fn f2a_rotation_mirror_and_label_follow_the_wire() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
+    let labels = drawing::wire_label_entities(p(10., 0.), p(25., 8.), "WIRES", 2.5);
+    a.el_add(i, labels);
+    select(&mut a, key);
+    feed(&mut a, &["ROTATE", "0,0", "90"]);
+    let snap = a.electrical_snapshot(i);
+    assert!(snap.wire_numbers[0].at.approx(p(0., 20.), 0.001));
+    assert!(snap.wire_labels[0].tip.approx(p(0., 10.), 0.001));
+    select(&mut a, key);
+    feed(&mut a, &["MIRROR", "10,0", "10,10", ""]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.wire_numbers.len(), 2);
+    assert!(snap.wire_numbers.iter().any(|n| n.at.approx(p(20., 20.), 0.001)));
+}
+
+#[test]
+fn f2a_online_offline_off() {
+    for mode in [LiveMode::Online, LiveMode::Offline, LiveMode::Off] {
+        let (mut a, i) = setup(mode);
+        wire(&mut a, i, p(0., 0.), p(40., 0.));
+        assert_eq!(
+            a.electrical_snapshot(i).wire_numbers.len(),
+            usize::from(mode == LiveMode::Online)
+        );
+        assert_eq!(a.tabs[i].electrical.pending_live.is_some(), mode == LiveMode::Offline);
+        feed(&mut a, &["AELIVEUPDATE"]);
+        assert_eq!(
+            a.electrical_snapshot(i).wire_numbers.len(),
+            usize::from(mode != LiveMode::Off)
+        );
+        assert!(a.tabs[i].electrical.pending_live.is_none());
+    }
+}
+
+#[test]
+fn f2a_component_move_stretch_copy_erase_and_attributes() {
+    let (mut a, i) = setup(LiveMode::Online);
+    a.electrical(
+        i,
+        Request::InsertLadder(el::ladder::Ladder {
+            origin: p(0., 0.),
+            width: 200.,
+            spacing: 20.,
+            rungs: 6,
+            first_ref: 100,
+            increment: 1,
+            show_refs: true,
+            draw_rungs: false,
+            phases: 1,
+        }),
+    );
+    for (sym, tag, y) in [("HCR1", "TAG1", 0.), ("HCR21", "TAG2", -20.)] {
+        a.electrical(
+            i,
+            Request::InsertComponent {
+                symbol: sym.into(),
+                at: p(60., y),
+                values: vec![(tag.into(), "K100".into())],
+            },
+        );
+    }
+    a.finish_all_pending_history();
+    let s = a.electrical_snapshot(i).schematic;
+    let (parent, kid) = (s.components[0].key, s.components[1].key);
+    let attr = |a: &OpenCADStudio, key, name: &str| {
+        a.el_insert(i, key)
+            .unwrap()
+            .attributes
+            .iter()
+            .find(|t| t.tag == name)
+            .map(|t| t.value.clone())
+            .unwrap_or_default()
+    };
+    select(&mut a, kid);
+    feed(&mut a, &["MOVE", "0,0", "0,-20"]);
+    assert_eq!(attr(&a, parent, "XREFNO"), "102");
+    a.tabs[i].scene.session.selection_set.selected.clear();
+    feed(
+        &mut a,
+        &[
+            "STRETCH", "CP", "40,-15", "85,-15", "85,15", "40,15", "", "", "0,0", "0,-20",
+        ],
+    );
+    assert_eq!(attr(&a, kid, "XREF"), "101");
+    select(&mut a, parent);
+    feed(&mut a, &["COPY", "0,0", "0,-40", ""]);
+    let s = a.electrical_snapshot(i).schematic;
+    assert_eq!(s.components.len(), 3);
+    assert_ne!(s.components[0].tag, s.components[2].tag);
+    let mut child = a.el_insert(i, kid).unwrap();
+    drawing::set_attributes(&mut child, &[("TAG2", s.components[2].tag.clone())]);
+    a.el_undo(i, "ATTEDIT");
+    a.el_update(i, EntityType::Insert(child));
+    a.finish_all_pending_history();
+    assert_eq!(attr(&a, parent, "XREFNO"), "");
+    assert_eq!(attr(&a, kid, "XREF"), "103");
+    select(&mut a, kid);
+    feed(&mut a, &["ERASE"]);
+    assert_eq!(attr(&a, s.components[2].key, "XREFNO"), "");
+}
+
+#[test]
+fn f2a_perf_2000() {
+    for (numbered, connected) in [(false, false), (true, false), (false, true)] {
+        measure_2000(numbered, connected);
+    }
+}
+
+fn measure_2000(numbered: bool, connected: bool) {
+    let (mut a, i) = setup(LiveMode::Online);
+    let lines = (0..2000)
+        .map(|n| {
+            let (x, y) = if connected {
+                (n as f64 * 20., 0.)
+            } else {
+                ((n % 50) as f64 * 30., (n / 50) as f64 * 20.)
+            };
+            let mut l = Line::from_points(v3(p(x, y)), v3(p(x + 20., y)));
+            l.common.layer = "WIRES".into();
+            EntityType::Line(l)
+        })
+        .collect();
+    let key = a.el_add(i, lines)[500];
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.networks().len(), if connected { 1 } else { 2000 });
+    if numbered {
+        let mut labels = vec![];
+        for (n, w) in snap.schematic.wires.iter().enumerate() {
+            let at = w.a.add(w.b).scale(0.5);
+            labels.push(EntityType::Insert(drawing::make_insert(
+                &a.tabs[i].scene.session.document,
+                drawing::WIRENO_H,
+                at,
+                1.,
+                "WIRENO",
+                &HashMap::from([("WIRENO".into(), (n + 1).to_string())]),
+            )));
+        }
+        a.el_add(i, labels);
+    }
+    let mut ms = vec![];
+    for step in 0..21 {
+        let start = std::time::Instant::now();
+        let Some(EntityType::Line(mut line)) = a.tabs[i].scene.session.document.get_entity(key).cloned() else {
+            panic!()
+        };
+        let shift = if step % 2 == 0 { 1. } else { -1. };
+        if connected {
+            // Alterna entre dividir e unir a cadeia de 2.000 segmentos.
+            line.end.y += shift;
+        } else {
+            line.end.x += shift;
+        }
+        a.el_undo(i, "STRETCH");
+        a.el_update(i, EntityType::Line(line));
+        a.finish_all_pending_history();
+        ms.push(start.elapsed().as_secs_f64() * 1000.);
+    }
+    let first = ms.remove(0);
+    ms.sort_by(f64::total_cmp);
+    eprintln!(
+        "F2A_PERF 2000 numerados={numbered} conectados={connected} debug={} primeira={first:.2} mediana={:.2} p95={:.2} max={:.2} ms",
+        cfg!(debug_assertions),
+        ms[9],
+        ms[18],
+        ms[19]
+    );
+    assert_eq!(
+        a.electrical_snapshot(i).wire_numbers.len(),
+        if numbered {
+            2000
+        } else if connected {
+            2
+        } else {
+            1
+        }
+    );
+}
+
+#[test]
+fn f2a_signal_source_type_and_number() {
+    use el::signals::SignalKind::*;
+    let (mut a, i) = setup(LiveMode::Online);
+    let mut s = a.electrical_snapshot(i).schematic.settings;
+    let layer = s.add_wire_type("AZUL", "1.5", true).unwrap();
+    a.electrical(i, Request::WireTypes(s));
+    a.finish_all_pending_history();
+    let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
+    wire(&mut a, i, p(0., 30.), p(40., 30.));
+    for (kind, at, side) in [(Source, p(40., 0.), 4), (Destination, p(0., 30.), 1)] {
+        a.signal(
+            i,
+            signals::SigRequest::Insert {
+                kind,
+                at,
+                side,
+                code: "S01".into(),
+                desc: String::new(),
+            },
+        );
+        a.finish_all_pending_history();
+    }
+    a.electrical(
+        i,
+        Request::ConvertWireType {
+            keys: vec![key],
+            layer: layer.clone(),
+        },
+    );
+    a.finish_all_pending_history();
+    let snap = a.electrical_snapshot(i);
+    assert!(snap.schematic.wires.iter().all(|w| w.layer == layer));
+    assert_eq!(snap.arrows.len(), 2);
+    assert!(!snap.arrows[0].wireno.is_empty());
+    assert_eq!(snap.arrows[0].wireno, snap.arrows[1].wireno);
+    assert!(snap.arrows.iter().all(|a| !a.xref.is_empty()));
+}
+
+#[test]
+fn f2a_unnumbered_layer_and_fixed_copy() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let mut s = a.electrical_snapshot(i).schematic.settings;
+    let layer = s.add_wire_type("AZUL", "1.5", false).unwrap();
+    a.electrical(i, Request::WireTypes(s));
+    a.finish_all_pending_history();
+    a.el_undo(i, "LINE");
+    let mut line = Line::from_points(v3(p(0., 0.)), v3(p(40., 0.)));
+    line.common.layer = layer;
+    a.el_add(i, vec![EntityType::Line(line)]);
+    a.finish_all_pending_history();
+    assert!(a.electrical_snapshot(i).wire_numbers.is_empty());
+    wire(&mut a, i, p(40., 0.), p(50., 0.));
+    assert_eq!(a.electrical_snapshot(i).wire_numbers.len(), 1);
+    a.electrical(
+        i,
+        Request::InsertComponent {
+            symbol: "HCR1".into(),
+            at: p(80., 20.),
+            values: vec![("TAG1".into(), "K88".into())],
+        },
+    );
+    let key = a.electrical_snapshot(i).schematic.components[0].key;
+    a.electrical(i, Request::FixTag(key));
+    a.finish_all_pending_history();
+    select(&mut a, key);
+    feed(&mut a, &["COPY", "0,0", "0,30", ""]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.schematic.components.len(), 2);
+    assert!(snap
+        .schematic
+        .components
+        .iter()
+        .all(|c| c.tag == "K88" && snap.fixed_tags[&c.key]));
+    assert!(el::audit::run(&snap.schematic).iter().any(|e| e.code == "DUP_TAG"));
+}

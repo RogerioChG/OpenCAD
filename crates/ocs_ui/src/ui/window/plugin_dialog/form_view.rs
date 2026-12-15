@@ -884,6 +884,24 @@ impl<'a> FormControlView<'a> {
                 let single_idx = self.choice_values.get(id).copied();
                 let multi_sel = self.multi_choice_values.get(id);
                 let mut list_col = column![].spacing(2).width(Fill);
+                let columns = label.contains('\t');
+                let mut widths = vec![44.0_f32; label.split('\t').count()];
+                if columns {
+                    for line in std::iter::once(label).chain(effective_options.iter()) {
+                        for (width, cell) in widths.iter_mut().zip(line.split('\t')) {
+                            *width = width.max((cell.chars().count() as f32 * 8.0 + 16.0).min(320.0));
+                        }
+                    }
+                }
+                let cells = |line: &'a str| {
+                    row(line.split('\t').zip(&widths).map(|(cell, w)| {
+                        text(cell).size(12).width(*w).into()
+                    })).align_y(iced::Alignment::Center)
+                };
+                if columns {
+                    list_col = list_col.width(widths.iter().sum::<f32>() + 24.0)
+                        .push(container(cells(label)).padding([4, 8]));
+                }
                 for (idx, opt) in effective_options.iter().enumerate() {
                     let is_selected = if *multi_select {
                         multi_sel.is_some_and(|v| v.contains(&idx))
@@ -892,7 +910,8 @@ impl<'a> FormControlView<'a> {
                     };
                     let cid = id.clone();
                     let pid = panel_id.clone();
-                    let mut item_btn = button(text(opt.as_str()).size(12))
+                    let item: Element<'a, Message> = if columns { cells(opt).into() } else { text(opt.as_str()).size(12).into() };
+                    let mut item_btn = button(item)
                         .width(Fill)
                         .padding([4, 8])
                         .style(move |theme: &Theme, status| {
@@ -928,7 +947,11 @@ impl<'a> FormControlView<'a> {
                     .filter(|h| h.is_finite())
                     .unwrap_or(120.0)
                     .clamp(48.0, 360.0);
-                let list_box = container(scrollable(list_col).height(Length::Fixed(box_h)))
+                let list = scrollable(list_col).height(Length::Fixed(box_h));
+                let list = if columns {
+                    list.direction(scrollable::Direction::Both { horizontal: Default::default(), vertical: Default::default() })
+                } else { list };
+                let list_box = container(list)
                     .padding(4)
                     .width(Fill)
                     .style(|theme: &Theme| {
@@ -945,7 +968,7 @@ impl<'a> FormControlView<'a> {
                             ..Default::default()
                         }
                     });
-                if label.is_empty() {
+                if label.is_empty() || columns {
                     list_box.into()
                 } else {
                     column![text(label).size(11), list_box]

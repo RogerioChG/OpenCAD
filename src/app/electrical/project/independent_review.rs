@@ -101,7 +101,7 @@ fn f16_independent_connected_conflicting_fixed_numbers_refuse_control() {
     let mut snapshots = [ir_snapshot(), ir_snapshot()];
     for (i, text) in ["1", "2"].into_iter().enumerate() {
         ir_network_at(&snapshots[i], p(20.0, 0.0));
-        snapshots[i].wire_numbers.push(drawing::WireNumberRef { handle: document::Handle::new(999), at: p(20.0, 0.0), text: text.into(), fixed: true });
+        snapshots[i].wire_numbers.push(drawing::WireNumberRef { handle: document::Handle::new(999), at: p(20.0, 0.0), text: text.into(), fixed: true, owner: None });
     }
     let arrows = [(0, ir_arrow(1, Source, "A")), (1, ir_arrow(2, Destination, "A"))];
     assert!(super::renumber::wires(&snapshots, &arrows, 1).is_err());

@@ -205,6 +205,23 @@ fn cell_size(s: &Schematic) -> f64 {
     }
 }
 
+/// Localiza anotações em lote. Em empates prevalece o primeiro fio, como em wire_near.
+pub fn marker_owners(s:&Schematic,points:&[P2],tol:f64)->Vec<Option<usize>> {
+    if points.len()<8 {return points.iter().map(|q|s.wire_near(*q,tol)).collect();}
+    let mut grid=Grid::new(cell_size(s));
+    for (index,w) in s.wires.iter().enumerate(){grid.insert(index,w.a,w.b);}
+    let pad=P2{x:tol,y:tol};
+    points.iter().map(|q|{
+        let mut best=None;
+        grid.query(q.sub(pad),q.add(pad),|index|{
+            let w=&s.wires[index];
+            let dist=crate::geom::seg_dist(*q,w.a,w.b).0;
+            if dist<=tol && best.is_none_or(|prior| (dist,index)<prior){best=Some((dist,index));}
+        });
+        best.map(|(_,w)|w)
+    }).collect()
+}
+
 impl Connectivity {
     /// Indexa `s` e rotula todas as suas redes.
     pub fn build(s: &Schematic) -> Connectivity {

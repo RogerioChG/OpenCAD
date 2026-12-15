@@ -537,3 +537,5 @@ fn f1_project_names_and_sheet_captions_survive_close_and_reach_recents(){
 fn f1_sheet_tab_tip_opens_above_the_layout_list(){
  assert!(matches!(SHEET_TAB_TIP,crate::ui::kit::TipPosition::Top));
 }
+
+#[path="f2a_tests.rs"] mod f2a_tests;

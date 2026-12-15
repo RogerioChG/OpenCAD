@@ -1,7 +1,7 @@
 //! Conectividade por desenho, atualizada sob demanda após avisos pós-commit.
 //! A leitura preserva as convenções de escadas, números de fio e sinais;
 //! somente as diferenças entre modelos chegam ao índice espacial.
-//! Os demais comportamentos automáticos da F2.1 continuam separados.
+//! A associação fica em association.rs. O replay só entrega os diagnósticos.
 
 #[cfg(test)]
 use std::cell::Cell;
@@ -17,7 +17,6 @@ use document::{EntityType, Handle};
 use ocs_electrical as el;
 
 use super::drawing;
-#[cfg(test)]
 use crate::app::history::commit_hook::CommitOrigin;
 use crate::app::history::commit_hook::{CommitDelta, CommitObserver};
 use crate::app::OpenCADStudio;
@@ -83,15 +82,19 @@ pub(in crate::app) fn is_electrical(e: &EntityType) -> bool {
     {
         return true;
     }
-    // Mesmo critério do leitor: tag ou símbolo ACADE com pontos de conexão.
+    // Blocos de desenho comuns também usam TAG1 e TAG2. Só derivamos
+    // alterações quando o nome, os pinos ou as referências confirmam o uso elétrico.
     let tagged = ins.attributes.iter().any(|a| {
         ["TAG1", "TAG1F", "TAG2"]
             .iter()
             .any(|t| a.tag.eq_ignore_ascii_case(t))
     });
-    tagged
-        || (el::symbols::classify(name).is_some()
-            && ins.attributes.iter().any(|a| is_connection_tag(&a.tag)))
+    let pins = ins.attributes.iter().any(|a| is_connection_tag(&a.tag));
+    let symbol = el::symbols::classify(name).is_some();
+    let recognized = symbol && name.as_bytes().get(3).is_some_and(u8::is_ascii_digit);
+    (pins && symbol) || (tagged && (pins || recognized || ins.attributes.iter().any(|a| {
+        ["XREF", "XREFNO", "XREFNC", "FAMILY"].iter().any(|t| a.tag.eq_ignore_ascii_case(t))
+    })))
 }
 
 const FULL_REBUILD_THRESHOLD: usize = 256;
@@ -224,14 +227,15 @@ fn observe(app: &mut OpenCADStudio, delta: &CommitDelta) {
     let Some(tab) = app.tabs.get(delta.tab).filter(|tab| tab.id == delta.tab_id) else {
         return;
     };
-    // O observador não guarda os handles tocados: a consulta seguinte relê o
-    // desenho e compara tudo por chave, o que também cobre escritas sem aviso.
-    // A classificação e as listas de diagnóstico não custam nada em produção
-    // quando o nível debug está desligado.
+    let doc = &tab.scene.session.document;
+    if delta.touched().next().is_none() { return; }
+    let settings = drawing::settings(doc);
+    let relevant = |e: &EntityType| is_electrical(e) ||
+        matches!(e, EntityType::Line(line) if settings.is_wire_layer(&line.common.layer));
+    let now = |h: &Handle| doc.get_entity(*h).is_some_and(relevant);
+    let then = |h: &Handle| delta.before(*h).is_some_and(|e| relevant(e));
+    if !delta.touched().any(|h| now(&h) || then(&h)) { return; }
     if cfg!(test) || log::log_enabled!(log::Level::Debug) {
-        let doc = &tab.scene.session.document;
-        let now = |h: &Handle| doc.get_entity(*h).is_some_and(is_electrical);
-        let then = |h: &Handle| delta.before(*h).is_some_and(|e| is_electrical(e));
         let added: Vec<_> = delta.added.iter().copied().filter(now).collect();
         let modified: Vec<_> = delta
             .modified
@@ -264,6 +268,9 @@ fn observe(app: &mut OpenCADStudio, delta: &CommitDelta) {
                 })
             });
         }
+    }
+    if delta.origin == CommitOrigin::Edit {
+        app.electrical_changed(delta, settings);
     }
 }
 

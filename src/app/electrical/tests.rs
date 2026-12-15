@@ -953,7 +953,7 @@ fn wire_type_grid(def: &ocs_plugin_api::dialog::DialogDef) -> (Vec<Vec<String>>,
         match c {
             DialogControl::Table { id, rows: r, .. } if id == "types" => rows = r.clone(),
             DialogControl::ListBox { id, options, .. } if id == "types" => {
-                rows = options.iter().map(|r| r.split(" | ").map(str::to_string).collect()).collect();
+                rows = options.iter().map(|r| r.split('\t').map(str::to_string).collect()).collect();
             }
             DialogControl::StyledText { text, style: TextStyle::Warning, .. } => warnings.push(text.clone()),
             _ => {}
@@ -985,7 +985,7 @@ fn f0_n01_clicks_existing_wire_types_before_default_remove_and_in_use_refusal() 
         let (rows, _) = wire_type_grid(&state.def);
         let index = rows.iter().position(|r| r[4] == layer).expect("tipo existente");
         let label = state.def.rows.iter().flat_map(|r| &r.controls).find_map(|c| match c {
-            DialogControl::ListBox { id, options, .. } if id == "types" => Some(options[index].clone()),
+            DialogControl::ListBox { id, options, .. } if id == "types" => Some(if options[index].contains('\t') {layer.into()} else {options[index].clone()}),
             DialogControl::Table { id, .. } if id == "types" => Some(layer.to_string()),
             _ => None,
         }).unwrap();
@@ -1136,6 +1136,11 @@ fn many_wire_types_survive_save_and_reopen() {
 fn wire_types_and_labels_survive_save_and_reopen() {
     let (mut app, i) = app();
     let (black, blue) = with_wire_types(&mut app, i);
+    let mut settings = app.electrical_snapshot(i).schematic.settings;
+    let user: [String; 20] = std::array::from_fn(|i| format!("Área {} | % ;",i+1));
+    settings.wire_types.iter_mut().find(|t| t.layer == black).unwrap().user = user.clone();
+    settings.layer_format = "%C_%S-%1".into();
+    app.electrical(i, Request::WireTypes(settings));
     draw_wire(&mut app, i, &[], &[(0.0, 0.0), (80.0, 0.0)]);
     let _ = app.dispatch_command("AEWIRECOLORLABEL");
     for (x, y) in [(40.0, 0.0), (60.0, 15.0)] {
@@ -1158,6 +1163,8 @@ fn wire_types_and_labels_survive_save_and_reopen() {
         let snap = back.electrical_snapshot(j);
         let s = &snap.schematic.settings;
         assert_eq!(s.default_wire_layer(), black, "{ext}");
+        assert_eq!(s.layer_format, "%C_%S-%1", "{ext}");
+        assert_eq!(s.wire_type(&black).unwrap().user,user,"{ext}");
         assert_eq!(dot(&s.wire_type_label(&blue)), "AZUL-CLARO 0.75 mm²", "{ext}");
         assert!(!s.wire_numbered(&blue), "{ext}");
         assert_eq!(wire_layers(&back, j), [((0.0, 0.0), (80.0, 0.0), black.clone())], "{ext}");

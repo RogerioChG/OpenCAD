@@ -341,6 +341,8 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `AEWIRE` | — | Draws electrical wires as orthogonal runs that snap to pins and wires; the first leg follows the cursor (across or up/down), a wire joined to another takes its wire type and `T` picks one; dots are placed on new tees when it ends. |
 | `AEWIRECOLORLABEL` | — | Wire Color/Gauge Labels: leadered labels with the wire type's color and size (`PRETO 1,5 mm²`) of the wire they point to. |
 | `AEWIRESIZEMARK` | — | Wire Size Mark: an oblique stroke across the wire with the size of its type beside it (`1,5 mm²`, IEC 60617). |
+| `AESYNCWIRETYPE` | — | Synchronizes wire types through signal arrows and copies selected wire layers to project drawings. |
+| `AELIVEUPDATE` | — | Applies pending electrical updates to the drawing. |
 | `AEWIRETYPE` | — | Create/Edit Wire Type: the drawing's wire types (wire layers with conductor color, size in mm² and wire numbering on/off); add, remove, mark the default. |
 | `AEWIRENO` | — | Wire Numbers: numbers each wire network by ladder reference or sequentially (new wires only, or all), keeping fixed numbers. |
 | `AEXREF` | — | Component Cross-Reference: rewrites `XREFNO`/`XREFNC` on parents and `XREF` on contacts. |

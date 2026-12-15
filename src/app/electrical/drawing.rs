@@ -74,6 +74,7 @@ pub(super) struct WireNumberRef {
     pub at: P2,
     pub text: String,
     pub fixed: bool,
+    pub owner: Option<u64>,
 }
 
 /// O que uma leitura do desenho encontrou.
@@ -89,6 +90,7 @@ pub(super) struct Snapshot {
     /// Os nomes curtos das escadas (`L1`): seu `NAME`, ou um id local legado.
     pub ladder_ids: Vec<String>,
     pub wire_numbers: Vec<WireNumberRef>,
+    pub arrows: Vec<el::signals::Arrow>,
     /// As etiquetas de cor/seção de fio.
     pub wire_labels: Vec<WireLabelRef>,
     /// As marcas de seção de fio; `tip` é o centro do traço, sobre o fio.
@@ -176,12 +178,34 @@ pub(super) fn read_xrefs(doc: &document::Document) -> Schematic {
 }
 
 fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
+    read_entities(doc.entities().collect(), include_wires)
+}
+
+/// Reconstitui a projeção elétrica sem copiar o documento ou seus blocos.
+pub(super) fn previous(doc: &document::Document, delta: &crate::app::history::commit_hook::CommitDelta) -> Snapshot {
+    let entities = doc.entities().filter_map(|e| {
+        let key = e.common().handle;
+        if delta.added.binary_search(&key).is_ok() { return None; }
+        Some(delta.before(key).map_or(e, |v| v.as_ref()))
+    }).chain(delta.removed.iter().filter_map(|h| delta.before(*h).map(|v| v.as_ref()))).collect();
+    read_entities(entities, true)
+}
+
+pub(super) fn settings(doc: &document::Document) -> Settings {
+    doc.entities().find_map(|e| match e {
+        EntityType::Insert(ins) if ins.block_name.eq_ignore_ascii_case(WD_M) =>
+            Some(Settings::from_pairs(ins.attributes.iter().map(|a| (a.tag.as_str(), a.value.as_str())))),
+        _ => None
+    }).unwrap_or_default()
+}
+
+fn read_entities(entities: Vec<&EntityType>, include_wires: bool) -> Snapshot {
     #[cfg(test)]
     READS.with(|n| n.set(n.get() + 1));
     let mut snap = Snapshot::default();
     let mut settings = Settings::default();
     // Configurações primeiro: as camadas de fio decidem o que é uma linha.
-    for e in doc.entities() {
+    for &e in &entities {
         if let EntityType::Insert(ins) = e {
             if ins.block_name.eq_ignore_ascii_case(WD_M) {
                 let a = attributes(ins);
@@ -198,7 +222,7 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
     // Marcas de seção: traços (centro, ponta de cima) e textos.
     let mut strokes: Vec<(P2, P2)> = Vec::new();
     let mut mark_texts: Vec<(Handle, String, P2)> = Vec::new();
-    for e in doc.entities() {
+    for &e in &entities {
         let rec = record_of(e);
         if rec.as_ref().is_some_and(|r| r.kind == WIRE_SIZE_MARK) {
             if include_wires {
@@ -261,6 +285,7 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
                         at: pt(&ins.insert_point),
                         text: attr(&a, "WIRENO").unwrap_or("").to_string(),
                         fixed: ins.common.layer.eq_ignore_ascii_case("WIREFIXED"),
+                        owner: None,
                     });
                     continue;
                 }
@@ -296,9 +321,12 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
     snap.schematic.settings = settings;
     // Um número de fio fixo prende a rede do seu fio; um não fixo é o
     // número que a rede carrega até ser renumerada.
-    for n in &snap.wire_numbers {
-        if let Some(w) = snap.schematic.wire_near(n.at, el::model::TOL * 10.0) {
+    let points: Vec<_> = snap.wire_numbers.iter().map(|n| n.at).collect();
+    let owners = el::connectivity::marker_owners(&snap.schematic, &points, el::model::TOL * 10.0);
+    for (n, owner) in snap.wire_numbers.iter_mut().zip(owners) {
+        if let Some(w) = owner {
             let wire = &mut snap.schematic.wires[w];
+            n.owner = Some(wire.key);
             if n.fixed {
                 wire.fixed = Some(n.text.clone());
             } else if !n.text.is_empty() && wire.label.is_none() {
@@ -324,7 +352,10 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
         })
         .collect();
     // As setas de sinal levam redes de uma origem até seus destinos.
-    if include_wires { super::signals::augment(doc, &mut snap); }
+    if include_wires {
+        snap.arrows = super::signals::arrows_in(entities.into_iter());
+        snap.schematic.links = el::signals::links(&snap.arrows);
+    }
     snap
 }
 

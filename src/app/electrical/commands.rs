@@ -287,6 +287,7 @@ impl OneDialog for Properties {
                                 WirePlacement::Below => 2,
                             },
                         ),
+                        choice("OCS_LIVE", &crate::t!("Live updates"), &[&crate::t!("Online"), &crate::t!("Offline"), &crate::t!("Off")], s.live_mode as usize),
                         text("WIRELAYS", &crate::t!("Wire layers"), &s.wire_layers.join(",")),
                     ],
                 ),
@@ -320,6 +321,9 @@ impl OneDialog for Properties {
         }
         if let Some(i) = a.index("TAGMODE") {
             set("TAGMODE", ["R", "S"][i.min(1)].into());
+        }
+        if let Some(i) = a.index("OCS_LIVE") {
+            set("OCS_LIVE", ["ONLINE","OFFLINE","OFF"][i.min(2)].into());
         }
         if let Some(i) = a.index("WIREMODE") {
             set("WIREMODE", ["R", "S"][i.min(1)].into());
@@ -1365,7 +1369,7 @@ fn wire_type_rows(s: &Settings, used: &[String]) -> Vec<Vec<String>> {
                 t.map(|t| el::settings::wire_size_display(&t.size)).unwrap_or_default(),
                 l.clone(),
                 yes_no(s.wire_numbered(l)),
-            ]
+            ].into_iter().chain((0..20).map(|i| t.map(|t| t.user[i].replace(['\n','\t','\r'], " ")).unwrap_or_default())).collect()
         })
         .collect()
 }
@@ -1373,6 +1377,8 @@ fn wire_type_rows(s: &Settings, used: &[String]) -> Vec<Vec<String>> {
 /// A caixa Criar/editar tipo de fio: a grade dos tipos do desenho e os botões
 /// para acrescentar, remover e marcar o padrão. Nada é gravado antes do OK.
 struct WireTypesDialog {
+    columns: [String; 20],
+    user: [String; 20],
     s: Settings,
     /// Camadas de fio com linhas no desenho (coluna "Usado").
     used: Vec<String>,
@@ -1393,6 +1399,10 @@ impl WireTypesDialog {
         self.color = a.index("color").unwrap_or(self.color);
         self.size = a.index("size").unwrap_or(self.size);
         self.numbered = a.flag("numbered").unwrap_or(self.numbered);
+        if let Some(format) = a.text("OCS_LAYERFMT") { self.s.layer_format = format.trim().into(); }
+        for (i, field) in self.user.iter_mut().enumerate() {
+            if let Some(value) = a.text(&format!("USER{}", i+1)) { *field = value; }
+        }
     }
     fn selected_layer(&self) -> Option<String> {
         self.s.wire_layers.get(self.selected?).cloned()
@@ -1425,8 +1435,8 @@ impl OneDialog for WireTypesDialog {
                     crate::t!("Wire size").into_owned(),
                     crate::t!("Layer name").into_owned(),
                     crate::t!("Wire numbering").into_owned(),
-                ].join(" | "),
-                options: wire_type_rows(&self.s, &self.used).iter().map(|r| r.join(" | ")).collect(),
+                ].into_iter().chain(self.columns.iter().cloned()).collect::<Vec<_>>().join("\t"),
+                options: wire_type_rows(&self.s, &self.used).iter().map(|r| r.join("\t")).collect(),
                 default_selected: self.selected.into_iter().collect(),
                 multi_select: false,
                 height: Some(150.0),
@@ -1438,8 +1448,17 @@ impl OneDialog for WireTypesDialog {
                     choice("color", &crate::t!("Wire color"), &colors, self.color.min(colors.len() - 1)),
                     choice("size", &crate::t!("Wire size"), &sizes, self.size.min(sizes.len() - 1)),
                     check("numbered", &crate::t!("Wire numbering"), self.numbered),
+                    text("OCS_LAYERFMT", &crate::t!("Layer name format"), &self.s.layer_format),
                 ],
             ),
+            DialogRow::single(DialogControl::Row {
+                controls: vec![button("load", &crate::t!("Load selected type")), button("edit", &crate::t!("Update selected type"))],
+                align_h: None, align_v: None,
+            }),
+            DialogRow::single(DialogControl::Fields {
+                id: "user".into(), title: Some(crate::t!("User fields").into_owned()), collapsed: true,
+                controls: self.columns.iter().enumerate().map(|(i,name)| text(&format!("USER{}",i+1), name, &self.user[i])).collect(),
+            }),
             DialogRow::single(DialogControl::Row {
                 controls: vec![button("add", &crate::t!("Add wire type")), button("remove", &crate::t!("Remove wire type")), button("default", &crate::t!("Mark as default"))],
                 align_h: None,
@@ -1449,7 +1468,7 @@ impl OneDialog for WireTypesDialog {
         if let Some(m) = &self.message {
             rows.push(DialogRow::single(DialogControl::StyledText { text: m.clone(), style: TextStyle::Warning, align_h: None }));
         }
-        dialog(&crate::t!("Create/Edit Wire Type"), rows, 640.0)
+        dialog(&crate::t!("Create/Edit Wire Type"), rows, 840.0)
     }
     fn action(&mut self, e: DialogEvent) -> DialogActionResponse {
         self.remember(&e.current_values);
@@ -1467,9 +1486,26 @@ impl OneDialog for WireTypesDialog {
             "add" => {
                 let color = el::settings::WIRE_COLORS.get(self.color).map_or("PRETO", |c| c.0);
                 let size = el::settings::WIRE_SIZES.get(self.size).copied().unwrap_or("1.5");
-                match self.s.add_wire_type(color, size, self.numbered) {
+                match self.s.add_wire_type_fields(color, size, self.numbered, self.user.clone()) {
                     Ok(layer) => self.selected = self.s.wire_layers.iter().position(|l| *l == layer),
                     Err(err) => self.message = Some(super::messages::localize(&err)),
+                }
+            }
+            "load" | "edit" => {
+                if let Some(layer) = self.selected_layer() {
+                    if e.control_id == "load" {
+                        if let Some(t) = self.s.wire_type(&layer) {
+                            self.user = t.user.clone();
+                            self.numbered = t.numbered;
+                            self.color = el::settings::WIRE_COLORS.iter().position(|c| c.0 == t.color).unwrap_or(0);
+                            self.size = el::settings::WIRE_SIZES.iter().position(|s| *s == t.size).unwrap_or(0);
+                        }
+                    } else {
+                        let color = el::settings::WIRE_COLORS[self.color].0.into();
+                        let size = el::settings::WIRE_SIZES[self.size].into();
+                        self.s.wire_types.retain(|t| !t.layer.eq_ignore_ascii_case(&layer));
+                        self.s.wire_types.push(el::settings::WireType { layer, color, size, numbered:self.numbered, user:self.user.clone() });
+                    }
                 }
             }
             "remove" => match self.selected_layer() {
@@ -1496,7 +1532,8 @@ impl OneDialog for WireTypesDialog {
         }
         DialogActionResponse::ReplaceDialog(Box::new(self.def()))
     }
-    fn answer(&mut self, q: &DocQueue, _a: Answers) -> CmdResult {
+    fn answer(&mut self, q: &DocQueue, a: Answers) -> CmdResult {
+        if let Some(format) = a.text("OCS_LAYERFMT").filter(|f| !f.trim().is_empty()) { self.s.layer_format = format.trim().into(); }
         q.push(Request::WireTypes(self.s.clone()))
     }
 }
@@ -1510,8 +1547,53 @@ fn start_wire_types(app: &mut OpenCADStudio, _t: &str, i: usize) -> Option<Task<
     // A cor e a seção mais comuns de partida: PRETO 1,5 mm².
     let size = el::settings::WIRE_SIZES.iter().position(|s| *s == "1.5").unwrap_or(0);
     let q = app.el_queue(i);
-    start_with(app, i, Box::new(Dialog::new(q, WireTypesDialog { s, used, selected: Some(0), color: 0, size, numbered: true, message: None })))
+    let columns = std::array::from_fn(|i| {
+        let key = format!("USER{}",i+1);
+        #[cfg(not(feature="electrical-project"))]
+        return key;
+        #[cfg(feature="electrical-project")]
+        app.palettes.electrical.project.session.as_ref().and_then(|s| s.manifest.defaults.get(&key))
+            .map(|v|v.replace(['\t','\n','\r']," ")).unwrap_or(key)
+    });
+    start_with(app, i, Box::new(Dialog::new(q, WireTypesDialog { s, used, columns, user:Default::default(), selected: Some(0), color: 0, size, numbered: true, message: None })))
 }
+
+struct SyncTypesDialog(Vec<String>);
+
+impl OneDialog for SyncTypesDialog {
+    fn name(&self) -> &'static str { "AESYNCWIRETYPE" }
+    fn def(&self) -> DialogDef {
+        dialog(&crate::t!("Synchronize Wire Types"), vec![
+            DialogRow::single(check("signals", &crate::t!("Apply the source wire type to signal destinations"), true)),
+            DialogRow::single(DialogControl::ListBox {
+                id:"layers".into(),label:crate::t!("Overwrite these layers in other project drawings").into_owned(),
+                options:self.0.clone(),default_selected:vec![],multi_select:true,height:Some(180.0),
+            }),
+        ],580.0)
+    }
+    fn answer(&mut self,q:&DocQueue,a:Answers)->CmdResult {
+        let layers=match a.0.get("layers") {
+            Some(DialogValue::MultiChoice{indices,..})=>indices.iter().filter_map(|n|self.0.get(*n).cloned()).collect(),
+            _=>vec![]
+        };
+        q.push(Request::SyncWireTypes{signals:a.flag("signals").unwrap_or(true),layers})
+    }
+}
+
+fn start_sync_types(app:&mut OpenCADStudio,_t:&str,i:usize)->Option<Task<Message>> {
+    let s=app.electrical_snapshot(i).schematic.settings;
+    let layers=s.wire_layers.iter().filter(|l|app.tabs[i].scene.session.document.layers.contains(l)).cloned().collect();
+    let cmd=Dialog::new(app.el_queue(i),SyncTypesDialog(layers));
+    start_with(app,i,Box::new(cmd))
+}
+
+fn start_live_update(app:&mut OpenCADStudio,_t:&str,i:usize)->Option<Task<Message>> {
+    app.electrical(i,Request::UpdateLive);
+    Some(Task::none())
+}
+
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AESYNCWIRETYPE"],start_sync_types));
+inventory::submit!(crate::app::commands::AppCommandStart::new(&["AELIVEUPDATE"],start_live_update));
 
 /// AECONVERTWIRETYPE: escolhe o tipo de destino numa caixa e depois os fios
 /// (os já selecionados entram de imediato); Enter troca a camada de todos num
