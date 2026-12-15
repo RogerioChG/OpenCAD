@@ -14,12 +14,13 @@ use crate::settings::{Settings, TagMode};
 pub fn allocate(settings: &Settings, family: &str, line_ref: Option<u32>, taken: &HashSet<String>) -> String {
     let free = |tag: &str| !taken.contains(&tag.to_ascii_uppercase());
     if let (TagMode::LineRef, Some(r)) = (settings.tag_mode, line_ref) {
-        let plain = settings.expand(&settings.tag_format, family, &r.to_string());
+        let r = settings.grid.text(r);
+        let plain = settings.tag_text(family, &r);
         if free(&plain) {
             return plain;
         }
         for s in &settings.tag_suffixes {
-            let t = settings.expand(&settings.tag_format, family, &format!("{r}{s}"));
+            let t = settings.tag_text(family, &format!("{r}{s}"));
             if free(&t) {
                 return t;
             }
@@ -27,7 +28,7 @@ pub fn allocate(settings: &Settings, family: &str, line_ref: Option<u32>, taken:
     }
     let mut n = 1u32;
     loop {
-        let t = settings.expand(&settings.tag_format, family, &n.to_string());
+        let t = settings.tag_text(family, &n.to_string());
         if free(&t) {
             return t;
         }

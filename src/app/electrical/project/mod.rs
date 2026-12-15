@@ -248,11 +248,15 @@ impl OpenCADStudio {
     let defaults=session.manifest.resolved_defaults();
     let value=|key:&str,fallback:&str|defaults.get(key).cloned().unwrap_or_else(||fallback.into());
     self.project_form(name,"Project Properties",vec![("name","Name",session.manifest.name.clone(),0),("description","Description",session.manifest.description.clone(),0),("folders","Folders",session.manifest.folders.join(";"),0),
+      ("OCS_IEC","Combined IEC tag",value("OCS_IEC","0"),1),("OCS_REFMODE","Reference system",value("OCS_REFMODE","L"),5),
+      ("IEC_INST","Installation",value("IEC_INST",""),1),("IEC_LOC","Location",value("IEC_LOC",""),1),
       ("TAGFMT","Tag format",value("TAGFMT","%F%N"),1),("TAGMODE","Tag mode",value("TAGMODE","R").to_ascii_uppercase(),1),("FEATURE_SCL","Symbol scale",value("FEATURE_SCL","1"),1),
       ("WIREFMT","Wire number format",value("WIREFMT","%N"),2),("WIRE-START","Wire number start",value("WIRE-START","1"),2),
       ("XREFFMT","Cross-reference format",value("XREFFMT","%S-%N"),3),("OCS_STANDARD","Electrical standard",value("OCS_STANDARD","IEC"),4),
       ("RUNGDIST","Rung spacing",value("RUNGDIST","20"),5),("DLADW","Ladder width",value("DLADW","200"),5)],
       vec!["Project Settings","Components","Wire Numbers","Cross-References","Styles","Drawing Format"]);
+    self.project_form_choices("OCS_IEC",&[("0","No"),("1","Yes")]);
+    self.project_form_choices("OCS_REFMODE",&[("L","Ladder"),("XY","XY Grid"),("X","X Zones")]);
     self.project_form_choices("OCS_STANDARD",&[("IEC","IEC"),("JIC","JIC")]);
     // Como no AutoCAD Electrical (Componentes → formato da tag): referência de linha ou sequencial.
     self.project_form_choices("TAGMODE",&[("R","Line reference"),("S","Sequential")]);
@@ -261,6 +265,10 @@ impl OpenCADStudio {
    "AESHEETPROPERTIES"=>{
     let sheet=self.project_selected(&session);
     if let Some(sheet)=sheet {let sheet=sheet.clone();self.project_form(name,"Drawing Properties",vec![("number","Sheet",sheet.number,0),("drawing","Drawing",sheet.drawing,0),("description","Description",sheet.description,0),("folder","Folder",sheet.folder,0),("section","Section",sheet.section,0),("subsection","Sub-section",sheet.subsection,0),
+      ("OCS_IEC","Combined IEC tag",sheet.overrides.get("OCS_IEC").cloned().unwrap_or_default(),1),
+      ("OCS_REFMODE","Reference system",sheet.overrides.get("OCS_REFMODE").cloned().unwrap_or_default(),5),
+      ("IEC_INST","Installation",sheet.overrides.get("IEC_INST").cloned().unwrap_or_default(),1),
+      ("IEC_LOC","Location",sheet.overrides.get("IEC_LOC").cloned().unwrap_or_default(),1),
       ("TAGFMT","Tag format (blank uses project)",sheet.overrides.get("TAGFMT").cloned().unwrap_or_default(),1),
       ("TAGMODE","Tag mode",sheet.overrides.get("TAGMODE").map(|v|v.to_ascii_uppercase()).unwrap_or_default(),1),
       ("FEATURE_SCL","Symbol scale",sheet.overrides.get("FEATURE_SCL").cloned().unwrap_or_default(),1),
@@ -268,6 +276,8 @@ impl OpenCADStudio {
       ("XREFFMT","Reference format (blank uses project)",sheet.overrides.get("XREFFMT").cloned().unwrap_or_default(),3),
       ("OCS_STANDARD","Electrical standard",sheet.overrides.get("OCS_STANDARD").cloned().unwrap_or_default(),4),
       ("RUNGDIST","Rung spacing (blank uses project)",sheet.overrides.get("RUNGDIST").cloned().unwrap_or_default(),5)],vec!["Project Settings","Components","Wire Numbers","Cross-References","Styles","Drawing Format"]);
+      self.project_form_choices("OCS_IEC",&[("","Use project"),("0","No"),("1","Yes")]);
+      self.project_form_choices("OCS_REFMODE",&[("","Use project"),("L","Ladder"),("XY","XY Grid"),("X","X Zones")]);
       self.project_form_choices("OCS_STANDARD",&[("","Use project"),("IEC","IEC"),("JIC","JIC")]);
       self.project_form_choices("TAGMODE",&[("","Use project"),("R","Line reference"),("S","Sequential")]);}
    }

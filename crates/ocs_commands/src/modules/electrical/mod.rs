@@ -51,6 +51,7 @@ pub const COMMANDS: &[&str] = &[
     "AEWIRENO",
     "AELADDER",
     "AERUNG",
+    "AEXYGRID", "AEXZONE", "AEREVISELADDER", "AERENUMBERLADDER", "AELOCATIONBOX", "AELOCATIONSYMBOL", "AECOPYINSTLOC", "AEUPDATEIECTAG", "AELINK", "AEREFARROWFROM", "AEREFARROWTO",
     "AEDOTTEE",
     "AEMULTIBUS",
     "AESOURCE",
@@ -147,6 +148,25 @@ impl CadModule for ElectricalModule {
                     ],
                 },
                 RibbonGroup {
+                    title: "Graphical References",
+                    tools: vec![RibbonItem::ToolGrid {
+                        columns: vec![
+                            vec![def("AEXYGRID", "XY Grid", icon!("xygrid")), def("AEXZONE", "X Zones", icon!("xzone"))],
+                            vec![def("AEREVISELADDER", "Revise Ladder", icon!("reviseladder")), def("AERENUMBERLADDER", "Renumber Ladders", icon!("renumberladder"))],
+                        ],
+                    }],
+                },
+                RibbonGroup {
+                    title: "IEC Designations",
+                    tools: vec![RibbonItem::ToolGrid {
+                        columns: vec![
+                            vec![def("AELOCATIONBOX", "Location Box", icon!("locationbox")), def("AELOCATIONSYMBOL", "Location Symbol", icon!("locationsymbol"))],
+                            vec![def("AECOPYINSTLOC", "Copy Installation/Location", icon!("copyinstloc")), def("AEUPDATEIECTAG", "Update IEC Tags", icon!("updateiectag"))],
+                            vec![def("AELINK", "Link Components", icon!("link")), def("AEREFARROWFROM", "Reference Arrow From", icon!("refarrowfrom")), def("AEREFARROWTO", "Reference Arrow To", icon!("refarrowto"))],
+                        ],
+                    }],
+                },
+                RibbonGroup {
                     title: "Reports",
                     tools: vec![
                         RibbonItem::LargeTool(def("AESCHEMATICREPORT", "Schematic Reports", icon!("report"))),
@@ -156,5 +176,32 @@ impl CadModule for ElectricalModule {
                 },
             ]
         })
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+
+    #[test]
+    fn electrical_reference_buttons_help_and_icons() {
+        let groups = ElectricalModule.ribbon_groups();
+        for name in ["AEXYGRID", "AEXZONE", "AEREVISELADDER", "AERENUMBERLADDER", "AELOCATIONBOX", "AELOCATIONSYMBOL", "AECOPYINSTLOC", "AEUPDATEIECTAG", "AELINK", "AEREFARROWFROM", "AEREFARROWTO"] {
+            assert_eq!(COMMANDS.iter().filter(|c| **c == name).count(), 1);
+            let page = crate::help::lookup(name).unwrap();
+            assert_ne!(page.source("pt-BR"), page.source("en-US"));
+            let buttons: Vec<_> = groups.iter().flat_map(|group| &group.tools).filter_map(|item| {
+                if let RibbonItem::ToolGrid {columns} = item { Some(columns.iter().flatten()) } else { None }
+            }).flatten().filter(|button|button.id==name).collect();
+            let [button] = buttons.as_slice() else { panic!("{name}") };
+            assert!(matches!(&button.event,ModuleEvent::Command(cmd) if cmd==name));
+            let IconKind::Svg(bytes) = button.icon else { panic!("{name}") };
+            let svg=std::str::from_utf8(bytes).unwrap();
+            assert!(svg.contains("<path"));
+            for part in svg.split('<').skip(1) {
+                let tag=part.trim_start_matches('/').split([' ', '>']).next().unwrap();
+                assert!(matches!(tag, "svg"|"path"|"g"|"mask"|"clipPath"|"defs"),"{name} {tag}");
+            }
+        }
     }
 }

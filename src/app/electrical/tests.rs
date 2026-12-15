@@ -1,6 +1,8 @@
 //! A guia Elétrica executada sobre um desenho real.
 
 use super::*;
+#[path = "reference_tests.rs"]
+mod reference_tests;
 
 fn app() -> (OpenCADStudio, usize) {
     let mut app = OpenCADStudio::new_for_test();

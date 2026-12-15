@@ -141,8 +141,8 @@ fn bom(s: &Schematic) -> Report {
     for c in s.components.iter().filter(|c| c.role == Role::Parent) {
         let key_cat = if c.mfg.is_empty() && c.cat.is_empty() { format!("({})", c.symbol) } else { c.cat.clone() };
         match lines.iter_mut().find(|l| l.0 == c.mfg && l.1 == key_cat) {
-            Some(l) => l.3.push(c.tag.clone()),
-            None => lines.push((c.mfg.clone(), key_cat, c.desc[0].clone(), vec![c.tag.clone()], c.symbol.clone())),
+            Some(l) => l.3.push(s.settings.component_tag(c)),
+            None => lines.push((c.mfg.clone(), key_cat, c.desc[0].clone(), vec![s.settings.component_tag(c)], c.symbol.clone())),
         }
     }
     lines.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -165,13 +165,13 @@ fn components(s: &Schematic) -> Report {
         .filter(|c| !c.is_terminal())
         .map(|c| {
             vec![
-                dash(&c.tag),
+                dash(&s.settings.component_tag(c)),
                 c.symbol.clone(),
                 match c.role {
                     Role::Parent => "Parent".into(),
                     Role::Child => "Child".into(),
                 },
-                s.component_ref(c).map(|r| r.to_string()).unwrap_or_else(|| "-".into()),
+                s.component_ref(c).map(|r| s.settings.grid.text(r)).unwrap_or_else(|| "-".into()),
                 dash(&c.desc[0]),
                 dash(&c.mfg),
                 dash(&c.cat),
@@ -219,7 +219,7 @@ fn net_ends(s: &Schematic, net: &Network) -> Vec<String> {
         .map(|(c, p)| {
             let comp = &s.components[*c];
             let at = comp.pins[*p];
-            (at.x, -at.y, comp.pin_name(*p))
+            (at.x, -at.y, comp.pin_name_with_tag(*p, s.settings.component_tag(comp)))
         })
         .collect();
     ends.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -239,7 +239,7 @@ fn terminals(s: &Schematic, nets: &[Network]) -> Report {
         rows.push(vec![
             dash(&c.strip),
             dash(c.pin_numbers.first().map(String::as_str).unwrap_or("")),
-            dash(&c.tag),
+            dash(&s.settings.component_tag(c)),
             net.and_then(|k| numbers[k].clone()).unwrap_or_else(|| "-".into()),
             if others.is_empty() { "-".into() } else { others.join(", ") },
         ]);
@@ -253,7 +253,7 @@ fn missing(s: &Schematic) -> Report {
         .components
         .iter()
         .filter(|c| c.role == Role::Parent && (c.mfg.trim().is_empty() || c.cat.trim().is_empty()))
-        .map(|c| vec![dash(&c.tag), c.symbol.clone(), dash(&c.mfg), dash(&c.cat), dash(&c.desc[0])])
+        .map(|c| vec![dash(&s.settings.component_tag(c)), c.symbol.clone(), dash(&c.mfg), dash(&c.cat), dash(&c.desc[0])])
         .collect();
     rows.sort_by(|a, b| natural(&a[0]).cmp(&natural(&b[0])));
     Report { kind: ReportKind::MissingCatalog, header: strs(&["TAG", "SYMBOL", "MFG", "CATALOG", "DESC1"]), rows }

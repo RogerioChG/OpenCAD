@@ -8,6 +8,7 @@
 
 mod commands;
 mod drawing;
+mod graphics;
 mod ids;
 mod live;
 mod messages;
@@ -38,6 +39,8 @@ pub(super) enum Request {
     /// Gravar as configurações do projeto no bloco `WD_M`.
     Settings(el::settings::Settings),
     InsertLadder(el::ladder::Ladder),
+    Graphics(graphics::Action),
+    ReviseDialog(u64),
     /// Abrir a caixa de diálogo Inserir componente para `symbol` inserido em `at`.
     ComponentDialog { symbol: String, at: P2 },
     InsertComponent { symbol: String, at: P2, values: Vec<(String, String)> },
@@ -318,10 +321,19 @@ impl OpenCADStudio {
 
     fn electrical_one(&mut self, i: usize, r: Request) {
         match r {
+            Request::Graphics(action) => {
+                if let Err(error) = self.el_graphics(i, action) { self.el_error(error); }
+            }
+            Request::ReviseDialog(key) => commands::reference_commands::revise(self, i, key),
             Request::Settings(s) => {
+                let snap = self.electrical_snapshot(i);
+                let old = &snap.schematic.settings;
+                let iec_changed = old.combined_iec != s.combined_iec || (s.combined_iec && (old.installation != s.installation || old.location != s.location));
+                if iec_changed {
+                    if let Err(error) = graphics::check_settings(&snap.schematic, &s) { self.el_error(error); return; }
+                }
                 self.el_undo(i, "AEPROPERTIES");
                 self.electrical_prepare(i);
-                let snap = self.electrical_snapshot(i);
                 // Mudar "Desenhar degraus" nas propriedades também é a última escolha da sessão.
                 if snap.schematic.settings.draw_rungs != s.draw_rungs {
                     self.palettes.electrical.ladder_draw_rungs = Some(s.draw_rungs);
@@ -332,6 +344,10 @@ impl OpenCADStudio {
                 } else {
                     self.el_add(i, vec![e]);
                 }
+                if iec_changed {
+                    if let Err(error) = self.el_graphics(i, graphics::Action::Update) { self.el_error(error); }
+                }
+                if old.grid != s.grid { self.el_references_changed(i); }
                 self.el_say(crate::t!("Drawing properties saved: %{summary}", summary = s.describe()));
             }
             Request::InsertLadder(l) => self.el_insert_ladder(i, l),
@@ -348,7 +364,10 @@ impl OpenCADStudio {
                     None => self.el_error(crate::t!("That is not an electrical component.")),
                 }
             }
-            Request::EditComponent { key, values } => {
+            Request::EditComponent { key, mut values } => {
+                if let Err(error) = graphics::prepare_values(&self.electrical_snapshot(i).schematic, Some(key), &mut values) {
+                    self.el_error(error); return;
+                }
                 let Some(mut ins) = self.el_insert(i, key) else { return };
                 self.el_undo(i, "AEEDITCOMPONENT");
                 // Uma tag fixa mantém o nome do seu atributo (TAG1F).
@@ -581,6 +600,12 @@ impl OpenCADStudio {
             return;
         };
         let snap = self.electrical_snapshot(i);
+        let mut values = values;
+        if sym.category != el::symbols::Category::Terminals {
+            if let Err(error) = graphics::prepare_values(&snap.schematic, None, &mut values) {
+                self.el_error(error); return;
+            }
+        }
         let scale = snap.schematic.settings.symbol_scale;
         let o = sym.oriented(vertical);
         self.el_undo(i, "AECOMPONENT");
@@ -672,8 +697,6 @@ impl OpenCADStudio {
     fn el_retag(&mut self, i: usize) {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
-        let iec = s.settings.standard == el::settings::Standard::Iec;
-        let _ = iec;
         // Tags fixas ficam e são reservadas primeiro.
         let mut taken = el::tags::taken(
             s.components
@@ -689,7 +712,7 @@ impl OpenCADStudio {
         parents.sort_by(|a, b| s.component_ref(a).cmp(&s.component_ref(b)).then(a.at.x.total_cmp(&b.at.x)));
         let mut renames: Vec<(u64, String, String)> = Vec::new();
         for c in parents {
-            let tag = el::tags::allocate(&s.settings, &c.family, s.component_ref(c), &taken);
+            let tag = el::tags::allocate(&s.settings.for_component(c), &c.family, s.component_ref(c), &taken);
             taken.insert(tag.to_ascii_uppercase());
             if tag != c.tag {
                 renames.push((c.key, c.tag.clone(), tag));

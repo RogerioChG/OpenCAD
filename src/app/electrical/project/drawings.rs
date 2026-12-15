@@ -62,13 +62,26 @@ pub(super) fn publication_fingerprint(path:&std::path::Path,expected:&[u8])->Res
 
 pub(super) fn apply_settings(doc:&mut Document,values:&BTreeMap<String,String>){
  ensure_app_id(doc);
- let settings=ocs_electrical::settings::Settings::from_pairs(values.iter().map(|(key,value)|(key.as_str(),value.as_str())));
+ // A grade pertence à folha. A herança substitui somente os parâmetros explícitos.
+ let current=drawing::read(doc);
+ let previous=&current.schematic.settings;
+ let mut settings=ocs_electrical::settings::Settings {grid:previous.grid.clone(),combined_iec:previous.combined_iec,..Default::default()};
+ for (key,value) in values {let _=settings.set(key,value);}
+ if previous.combined_iec || settings.combined_iec {
+  for c in current.schematic.components.iter().filter(|c|!c.is_terminal()){
+   let tag=if settings.combined_iec{settings.component_tag(c)}else{ocs_electrical::designation::product(&c.tag).to_string()};
+   if let Some(EntityType::Insert(ins))=doc.get_entity_mut(document::Handle::new(c.key)){
+    let key=if c.role==ocs_electrical::symbols::Role::Child{"TAG2"}else{"TAG1"};
+    drawing::set_attributes(ins,&[(key,tag)]);
+   }
+  }
+ }
  drawing::ensure_layers(doc);
  if doc.block_records.get(drawing::WD_M).is_none(){
   let defs:Vec<_>=settings.to_pairs().into_iter().map(|(key,value)|EntityType::AttributeDefinition(document::entities::AttributeDefinition::invisible(key,value))).collect();
   crate::entities::doc_edit::define_block_raw_doc(doc,drawing::WD_M,document::types::Vector3::ZERO,&defs);
  }
- let existing=drawing::read(doc).settings_insert;
+ let existing=current.settings_insert;
  let entity=drawing::settings_insert(doc,existing,&settings);
  if let Some(handle)=existing{if let Some(slot)=doc.get_entity_mut(handle){*slot=entity;}}
  else{let _=doc.add_entity(entity);}
@@ -152,7 +165,7 @@ pub(super) fn index_sheet(sheet:&project::Sheet,doc:&Document,hash:String)->Resu
    if let EntityType::Insert(insert)=entity{attributes.extend(insert.attributes.iter().map(|a|(a.tag.to_ascii_uppercase(),a.value.clone())));}
    if let Some(component)=components.get(&entity.common().handle.value()){
      tag=component.tag.clone();attributes.insert("ROLE".into(),format!("{:?}",component.role));attributes.insert("CONTACT".into(),format!("{:?}",component.contact));
-     attributes.insert("SHEET".into(),sheet.number.clone());attributes.insert("REF".into(),snapshot.schematic.component_ref(component).map(|n|n.to_string()).unwrap_or_else(||"?".into()));
+     attributes.insert("SHEET".into(),sheet.number.clone());attributes.insert("REF".into(),snapshot.schematic.component_ref(component).map(|n|snapshot.schematic.settings.grid.text(n)).unwrap_or_else(||"?".into()));
    }else if let Some(arrow)=arrows.get(&entity.common().handle.value()){
      tag=arrow.code.clone();attributes.insert("ROLE".into(),format!("{:?}",arrow.kind));attributes.insert("SHEET".into(),sheet.number.clone());
    }else if record.kind=="WIRENO"{tag=attributes.get("WIRENO").cloned().unwrap_or_default();}

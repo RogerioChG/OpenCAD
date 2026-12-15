@@ -331,6 +331,17 @@ Generated from the command registry of OpenCADStudio `main` (commit f664c42, 202
 | `AEPUSHBUTTONSMENU` | — | Opens the AECOMPONENT icon menu on the Push Buttons page. |
 | `AERELAYMENU` | — | Opens the AECOMPONENT icon menu on the Relays/Contacts page. |
 | `AERETAG` | — | Retags every parent component whose tag is not fixed, by ladder reference; children follow their parent. |
+| `AEXYGRID` | — | Grade XY — Insere a grade XY e usa a célula como referência. |
+| `AEXZONE` | — | Zonas X — Insere zonas verticais e identifica pontos pela coluna. |
+| `AEREVISELADDER` | — | Revisar escada — Altera a referência inicial, o espaçamento e a quantidade de degraus. |
+| `AERENUMBERLADDER` | — | Renumerar escadas — Renumera as escadas do desenho atual. |
+| `AELOCATIONBOX` | — | Caixa de localização — Atribui instalação e localização aos componentes dentro de uma caixa tracejada. |
+| `AELOCATIONSYMBOL` | — | Símbolo de localização — Insere uma marca com a instalação e a localização. |
+| `AECOPYINSTLOC` | — | Copiar instalação/localização — Copia os códigos de instalação e localização. |
+| `AEUPDATEIECTAG` | — | Atualizar tags IEC — Atualiza as tags IEC e as referências cruzadas da folha. |
+| `AELINK` | — | Vincular componentes — Desenha uma linha tracejada entre componentes. |
+| `AEREFARROWFROM` | — | Seta de referência de origem — Insere uma seta de referência de origem. |
+| `AEREFARROWTO` | — | Seta de referência de destino — Insere uma seta de referência de destino. |
 | `AERUNG` | — | Add Rung: draws a rung between a ladder's rails at the picked reference. |
 | `AESCHEMATICREPORT` | — | Schematic Reports: Bill of Materials, Component, Wire From/To, Terminal Plan or Missing Catalog Data of the drawing, shown as a table and optionally saved as CSV. |
 | `AESELECTORSWITCHMENU` | — | Opens the AECOMPONENT icon menu on the Selector Switches page. |

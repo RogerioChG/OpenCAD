@@ -16,4 +16,4 @@ The command line reports the ladder's name and its references (`Ladder L1: refer
 - A three-phase ladder draws three rails at rung spacing and no rungs.
 - Rails and rungs are wires on the `WIRES` layer; the reference numbers are on `LINEREF`. The ladder keeps its settings, an ID and a short name (`L1`, `L2`, ...) in the drawing.
 - The ladder references are what line-reference tags, wire numbers and cross-references are made from.
-- Corresponds to AutoCAD Electrical's `AELADDER`. Revising and renumbering ladders, XY grids and X zones are not available yet.
+- Corresponds to AutoCAD Electrical's `AELADDER`. Use `AEREVISELADDER`, `AERENUMBERLADDER`, `AEXYGRID` or `AEXZONE` for other reference operations.

@@ -50,7 +50,11 @@ impl Component {
 
     /// `TAG:PIN`, como os relatórios nomeiam uma ponta de uma conexão.
     pub fn pin_name(&self, pin: usize) -> String {
-        let tag = if self.is_terminal() && !self.strip.is_empty() { format!("{}:{}", self.strip, self.pin_numbers.first().cloned().unwrap_or_default()) } else { self.tag.clone() };
+        self.pin_name_with_tag(pin, self.tag.clone())
+    }
+
+    pub(crate) fn pin_name_with_tag(&self, pin: usize, tag: String) -> String {
+        let tag = if self.is_terminal() && !self.strip.is_empty() { format!("{}:{}", self.strip, self.pin_numbers.first().cloned().unwrap_or_default()) } else { tag };
         match self.pin_numbers.get(pin).filter(|n| !n.is_empty() && !self.is_terminal()) {
             Some(n) => format!("{tag}:{n}"),
             None => tag,
@@ -126,14 +130,24 @@ impl Dsu {
 }
 
 impl Schematic {
-    /// A referência de linha de um ponto (nenhuma fora de todas as escadas).
+    /// Número da escada ou índice da célula. Para exibição use reference_text.
     pub fn line_ref(&self, pt: P2) -> Option<u32> {
-        line_ref(&self.ladders, pt)
+        match self.settings.grid.mode {
+            crate::reference::Mode::Ladder => line_ref(&self.ladders, pt),
+            _ => self.settings.grid.index(pt),
+        }
+    }
+
+    pub fn reference_text(&self, pt: P2) -> Option<String> {
+        self.line_ref(pt).map(|n| self.settings.grid.text(n))
     }
 
     /// A referência de linha de um componente: a do seu primeiro pino, senão a
     /// do seu ponto de inserção.
     pub fn component_ref(&self, c: &Component) -> Option<u32> {
+        if self.settings.grid.mode != crate::reference::Mode::Ladder {
+            return self.line_ref(c.at);
+        }
         c.pins.iter().chain(std::iter::once(&c.at)).find_map(|q| self.line_ref(*q))
     }
 
@@ -318,7 +332,8 @@ impl Schematic {
             let fmt = |num: &str| s.expand(&s.wire_format, "", num);
             let mut chosen = None;
             if let (WireMode::LineRef, Some(r)) = (s.wire_mode, anchors[k].0) {
-                let plain = fmt(&r.to_string());
+                let r = s.grid.text(r);
+                let plain = fmt(&r);
                 if !taken.contains(&plain.to_ascii_uppercase()) {
                     chosen = Some(plain);
                 } else {

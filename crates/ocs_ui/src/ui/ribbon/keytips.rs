@@ -291,6 +291,7 @@ fn tab_code(module: &str) -> Option<&'static str> {
         // a tab of their own, reached with C.
         "civil" => "C",
         "mechanical" => "ME",
+        "electrical" => "EL",
         _ => return None,
     })
 }
@@ -360,6 +361,17 @@ pub(super) fn qat_codes(items: &[super::layout::QatItem]) -> Vec<Option<String>>
 /// command. When two buttons share a code the earlier entry runs, as the
 /// reference's command for that code.
 const CODES: &[(&str, &str, &str)] = &[
+    ("electrical", "AEXYGRID", "XY"),
+    ("electrical", "AEXZONE", "XZ"),
+    ("electrical", "AEREVISELADDER", "RV"),
+    ("electrical", "AERENUMBERLADDER", "RN"),
+    ("electrical", "AELOCATIONBOX", "LB"),
+    ("electrical", "AELOCATIONSYMBOL", "LS"),
+    ("electrical", "AECOPYINSTLOC", "CL"),
+    ("electrical", "AEUPDATEIECTAG", "UT"),
+    ("electrical", "AELINK", "LK"),
+    ("electrical", "AEREFARROWFROM", "RF"),
+    ("electrical", "AEREFARROWTO", "RT"),
     // Native mechanical tools (no reference-ribbon codes to preserve).
     ("mechanical", "OCMSETUP", "SP"),
     ("mechanical", "OCMCENTER", "CE"),
@@ -1731,6 +1743,20 @@ mod tests {
 
     fn some(list: &[&str]) -> Vec<Option<String>> {
         list.iter().map(|code| Some(code.to_string())).collect()
+    }
+
+    #[test]
+    fn electrical_reference_keytips_are_unambiguous() {
+        let ribbon = Ribbon::default();
+        let tabs = ribbon.tab_tips();
+        let tab = tabs.iter().find(|t| t.target == "electrical").unwrap();
+        assert_eq!(tab.code.as_deref(), Some("EL"));
+        let super::Action::Tab(i) = tab.action else { unreachable!() };
+        let tips = ribbon.module_tips(i);
+        for command in ["AEXYGRID", "AEXZONE", "AEREVISELADDER", "AERENUMBERLADDER", "AELOCATIONBOX", "AELOCATIONSYMBOL", "AECOPYINSTLOC", "AEUPDATEIECTAG", "AELINK", "AEREFARROWFROM", "AEREFARROWTO"] {
+            let key = tips.iter().find(|t| t.target == command).unwrap().code.as_deref().unwrap();
+            assert_eq!(tips.iter().filter_map(|t| t.code.as_deref()).filter(|k| k.starts_with(key) || key.starts_with(k)).count(), 1);
+        }
     }
 
     #[test]

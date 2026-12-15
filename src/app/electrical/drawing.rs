@@ -200,6 +200,10 @@ fn read_contents(doc: &document::Document, include_wires: bool) -> Snapshot {
     let mut mark_texts: Vec<(Handle, String, P2)> = Vec::new();
     for e in doc.entities() {
         let rec = record_of(e);
+        // Mesmo uma máscara de camadas ampla não transforma os traços de anotação em fios.
+        if rec.as_ref().is_some_and(|r| matches!(r.kind.as_str(), "REFGRID" | "AELOCATIONBOX" | "AELOCATIONSYMBOL" | "AELINK" | "AEREFARROWFROM" | "AEREFARROWTO")) {
+            continue;
+        }
         if rec.as_ref().is_some_and(|r| r.kind == WIRE_SIZE_MARK) {
             if include_wires {
                 match e {
@@ -548,7 +552,7 @@ fn component(ins: &Insert, settings: &Settings) -> Option<Component> {
         role: info.role,
         contact,
         passthrough: info.passthrough,
-        tag,
+        tag: if info.passthrough {tag} else {settings.designation(&d("INST"), &d("LOC"), &tag)},
         at: pt(&ins.insert_point),
         pins: pins.iter().map(|(_, at)| *at).collect(),
         pin_numbers,
