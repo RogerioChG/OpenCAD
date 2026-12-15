@@ -181,9 +181,8 @@ impl OpenCADStudio {
         if !changes.added.is_empty() {
             self.copy_identifiers(i, &mut now, &changes.added);
         }
-        if changes.generic && components {
-            self.reconnect_components(i, &mut now, &changes);
-        }
+        // Só comandos AE abrem ou reparam trechos. Uma edição CAD comum
+        // atualiza os atributos, sem mudar a continuidade física do circuito.
         let mut affected = changes.touched.clone();
         if wires || components || signals_changed {
             let old_nets = changes.previous.networks();
@@ -203,12 +202,8 @@ impl OpenCADStudio {
             if changes.generic || (signals_changed && !changes.previous.wire_numbers.is_empty()) {
                 self.live_numbers(i, &mut now, &changes.previous, &nets, &old_nets, &affected);
             }
-            if changes.generic && (wires || components) {
-                // Uma união pode abranger milhares de segmentos. Os pontos T só
-                // mudam sobre a geometria editada. O reparo de componentes também
-                // pode criar ou apagar trechos que não constavam no delta original.
-                let geometry = if components { &affected } else { &changes.touched };
-                self.live_dots(i, &now, old, geometry);
+            if changes.generic && wires {
+                self.live_dots(i, &now, old, &changes.touched);
                 // F2.3: aplicar os ponteiros de interrupção aqui usando old, now e affected.
             }
         }
@@ -305,90 +300,6 @@ impl OpenCADStudio {
             drawing::set_record(&mut e, &el::record::Record::new(kind, &drawing::new_guid().to_string()));
             self.el_undo(i, "AELIVEUPDATE");
             self.el_update(i, e);
-        }
-    }
-
-    fn reconnect_components(&mut self, i: usize, now: &mut drawing::Snapshot, changes: &Changes) {
-        let old = &changes.previous.schematic;
-        let mut updated = false;
-        for c in old.components.iter().filter(|c| changes.touched.contains(&c.key)) {
-            if now
-                .schematic
-                .components
-                .iter()
-                .any(|n| n.key == c.key && n.pins == c.pins)
-            {
-                continue;
-            }
-            if let Some((k, l, line)) = drawing::heal_wire(&now.schematic, &c.pins) {
-                let Some(EntityType::Line(mut first)) = self.tabs[i].scene.session.document.get_entity(h(k)).cloned()
-                else {
-                    continue;
-                };
-                if !now
-                    .schematic
-                    .wires
-                    .iter()
-                    .any(|w| w.key == l && w.layer == first.common.layer && !w.rail)
-                {
-                    continue;
-                }
-                if now.schematic.wires.iter().any(|w| w.key == k && w.rail) {
-                    continue;
-                }
-                first.start = line.start;
-                first.end = line.end;
-                self.el_undo(i, "AELIVEUPDATE");
-                self.el_erase(i, &[h(l)]);
-                self.el_update(i, EntityType::Line(first));
-                updated = true;
-            }
-        }
-        let components = now.schematic.components.clone();
-        for c in components
-            .iter()
-            .filter(|c| changes.touched.contains(&c.key) && c.pins.len() == 2)
-        {
-            if old.components.iter().any(|o| o.key == c.key && o.pins == c.pins) {
-                continue;
-            }
-            if updated {
-                *now = self.electrical_snapshot(i);
-            }
-            if let Some((key, pieces, _)) = drawing::break_wire(&now.schematic, c.pins[0], c.pins[1]) {
-                if now.schematic.wires.iter().any(|w| w.key == key && w.rail) {
-                    continue;
-                }
-                let Some(EntityType::Line(line)) = self.tabs[i].scene.session.document.get_entity(h(key)).cloned()
-                else {
-                    continue;
-                };
-                self.el_undo(i, "AELIVEUPDATE");
-                if pieces.is_empty() {
-                    self.el_erase(i, &[h(key)]);
-                }
-                for (index, (a, b)) in pieces.into_iter().enumerate() {
-                    let mut piece = line.clone();
-                    piece.start = v3(a);
-                    piece.end = v3(b);
-                    if index == 0 {
-                        self.el_update(i, EntityType::Line(piece));
-                    } else {
-                        piece.common.handle = Handle::default();
-                        let mut e = EntityType::Line(piece);
-                        drawing::set_record(
-                            &mut e,
-                            &el::record::Record::new("WIRE", &drawing::new_guid().to_string()),
-                        );
-                        self.el_add(i, vec![e]);
-                    }
-                }
-                updated = true;
-            }
-        }
-        if updated {
-            *now = self.electrical_snapshot(i);
-            now.schematic.settings = self.live_settings(i, now.schematic.settings.clone());
         }
     }
 

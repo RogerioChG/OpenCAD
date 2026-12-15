@@ -397,3 +397,26 @@ fn f2ad_plain_dwg_wires_line_and_copy_have_no_side_effects() {
     assert!(doc.entities().all(|e| matches!(e, EntityType::Line(l) if l.common.layer == "WIRES")
         && drawing::record_of(e).is_none()));
 }
+
+#[test]
+fn f2ad_generic_component_edits_leave_the_gap_and_intact_wire() {
+    let (mut a, i) = setup(LiveMode::Online);
+    for y in [0., 20.] {
+        wire(&mut a, i, p(0., y), p(90., y));
+    }
+    a.electrical(i, Request::InsertComponent {
+        symbol: "HCR21".into(), at: p(45., 0.), values: vec![("TAG2".into(), "K7".into())],
+    });
+    a.finish_all_pending_history();
+    let key = a.electrical_snapshot(i).schematic.components[0].key;
+    let geometry = |a: &OpenCADStudio| a.electrical_snapshot(i).schematic.wires
+        .iter().map(|w| (w.key, w.a, w.b)).collect::<Vec<_>>();
+    let before = geometry(&a);
+    assert_eq!(before.len(), 3);
+    for cmd in [&["COPY", "0,0", "0,20", ""][..], &["MOVE", "0,0", "0,20"], &["ERASE"]] {
+        select(&mut a, key);
+        feed(&mut a, cmd);
+        assert_eq!(geometry(&a), before, "{cmd:?}");
+        a.undo_steps(1);
+    }
+}
