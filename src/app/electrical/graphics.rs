@@ -364,7 +364,10 @@ impl OpenCADStudio {
             self.el_update(i, e);
         }
         self.el_add(i, prims.iter().map(|q| mark(q, name, "XREF")).collect());
-        self.el_update_xrefs(i);
+        // Um traço puramente gráfico não deve substituir referências multifolha.
+        if !changes.is_empty() || update {
+            self.el_update_xrefs(i);
+        }
         Ok(())
     }
 }

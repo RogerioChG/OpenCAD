@@ -141,6 +141,10 @@ impl OpenCADStudio {
         }
         if signals {
             self.sync_local_signals(i);
+            for e in self.signal_changes(i) {
+                self.el_undo(i, "AESYNCWIRETYPE");
+                self.el_update(i, e);
+            }
         }
         if !layers.is_empty() {
             self.el_error(crate::t!("Create or open an electrical project."));

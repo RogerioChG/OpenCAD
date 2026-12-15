@@ -230,8 +230,8 @@ fn observe(app: &mut OpenCADStudio, delta: &CommitDelta) {
     let doc = &tab.scene.session.document;
     if delta.touched().next().is_none() { return; }
     let settings = drawing::settings(doc);
-    let relevant = |e: &EntityType| is_electrical(e) ||
-        matches!(e, EntityType::Line(line) if settings.is_wire_layer(&line.common.layer));
+    let relevant = |e: &EntityType| !drawing::record_of(e).as_ref().is_some_and(drawing::graphic_annotation)
+        && (is_electrical(e) || matches!(e, EntityType::Line(line) if settings.is_wire_layer(&line.common.layer)));
     let now = |h: &Handle| doc.get_entity(*h).is_some_and(relevant);
     let then = |h: &Handle| delta.before(*h).is_some_and(|e| relevant(e));
     if !delta.touched().any(|h| now(&h) || then(&h)) { return; }

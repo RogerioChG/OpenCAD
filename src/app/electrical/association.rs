@@ -159,7 +159,11 @@ impl OpenCADStudio {
 
     fn reconcile_live(&mut self, i: usize, mut changes: Changes) {
         let mut now = self.electrical_snapshot(i);
-        now.schematic.settings = self.live_settings(i, now.schematic.settings);
+        #[cfg(feature = "electrical-project")]
+        {
+            self.apply_live_settings(i, &mut now.schematic);
+            self.apply_live_settings(i, &mut changes.previous.schematic);
+        }
         changes.previous.live_state = now.live_state.clone();
         let old = &changes.previous.schematic;
         let components = old
@@ -257,7 +261,7 @@ impl OpenCADStudio {
             if now.fixed_tags.get(&c.key) == Some(&true) {
                 continue;
             }
-            let tag = el::tags::allocate(&s.settings, &c.family, s.component_ref(c), &tags);
+            let tag = el::tags::allocate(&s.settings.for_component(c), &c.family, s.component_ref(c), &tags);
             tags.insert(tag.to_ascii_uppercase());
             rename.insert(c.key, tag);
         }

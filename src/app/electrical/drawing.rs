@@ -130,6 +130,10 @@ pub(super) fn record_of(e: &EntityType) -> Option<Record> {
     Record::decode(strings)
 }
 
+pub(super) fn graphic_annotation(r: &Record) -> bool {
+    matches!(r.kind.as_str(), "REFGRID" | "AELOCATIONBOX" | "AELOCATIONSYMBOL" | "AELINK" | "AEREFARROWFROM" | "AEREFARROWTO")
+}
+
 pub(super) fn set_record(e: &mut EntityType, r: &Record) {
     let mut rec = ExtendedDataRecord::new(APP);
     for s in r.encode() {
@@ -225,7 +229,7 @@ fn read_entities(entities: Vec<&EntityType>, include_wires: bool) -> Snapshot {
     for &e in &entities {
         let rec = record_of(e);
         // Mesmo uma máscara de camadas ampla não transforma os traços de anotação em fios.
-        if rec.as_ref().is_some_and(|r| matches!(r.kind.as_str(), "REFGRID" | "AELOCATIONBOX" | "AELOCATIONSYMBOL" | "AELINK" | "AEREFARROWFROM" | "AEREFARROWTO")) {
+        if rec.as_ref().is_some_and(graphic_annotation) {
             continue;
         }
         if rec.as_ref().is_some_and(|r| r.kind == WIRE_SIZE_MARK) {
@@ -452,6 +456,9 @@ pub(super) fn new_guid() -> el::record::Guid {
 /// de sinal) ou `COMP` (um bloco que o leitor toma por componente). `None`
 /// para qualquer outra coisa, inclusive o bloco de configurações `WD_M`.
 pub(super) fn electrical_kind(e: &EntityType, settings: &Settings) -> Option<&'static str> {
+    if record_of(e).as_ref().is_some_and(graphic_annotation) {
+        return None;
+    }
     match e {
         EntityType::Line(l) if settings.is_wire_layer(&l.common.layer) => Some("WIRE"),
         EntityType::Insert(ins) => {

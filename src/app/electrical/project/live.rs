@@ -54,20 +54,27 @@ struct View {
 fn code(a: &Arrow) -> String {
     a.code.trim().to_ascii_uppercase()
 }
-fn location(s: &Schematic, r: Option<u32>) -> String {
-    s.settings
-        .xref_format
-        .replace("%S", &s.settings.sheet)
-        .replace("%N", &r.map(|n| n.to_string()).unwrap_or_else(|| "?".into()))
+/// Projeta os códigos herdados sem gravar o manifesto em WD_M nem perder a
+/// geometria da grade. A mesma identidade vale para a reserva e para a fila.
+fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
+    let previous = &s.settings;
+    let mut settings = previous.clone();
+    settings.live_mode = LiveMode::Online;
+    for (k, v) in session.manifest.effective(sheet) {
+        let _ = settings.set(&k, &v);
+    }
+    if previous.combined_iec || settings.combined_iec {
+        for c in s.components.iter_mut().filter(|c| !c.is_terminal()) {
+            c.tag = settings.designation(&c.inst, &c.loc, previous.product_of(c));
+        }
+    }
+    s.settings = settings;
 }
 
 fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &Document) -> View {
     let mut snap = drawing::read(doc);
     let s = &mut snap.schematic;
-    s.settings.live_mode = LiveMode::Online;
-    for (k, v) in session.manifest.effective(sheet) {
-        let _ = s.settings.set(&k, &v);
-    }
+    effective(session, sheet, s);
     let definitions = s
         .settings
         .wire_layers
@@ -116,6 +123,12 @@ impl OpenCADStudio {
         self.tabs
             .iter()
             .position(|t| t.current_path.as_ref().is_some_and(|p| p.to_string_lossy() == path))
+    }
+
+    pub(in crate::app::electrical) fn apply_live_settings(&self, i: usize, s: &mut Schematic) {
+        if let Some((session, sheet)) = self.live_project_sheet(i) {
+            effective(session, sheet, s);
+        }
     }
 
     fn live_views(&self, session: &Session) -> Result<Vec<View>, String> {
@@ -170,7 +183,8 @@ impl OpenCADStudio {
         keys: &HashSet<u64>,
         types: bool,
     ) {
-        let now = self.electrical_snapshot(i);
+        let mut now = self.electrical_snapshot(i);
+        self.apply_live_settings(i, &mut now.schematic);
         let mut intent = Intent {
             types,
             ..Default::default()
@@ -407,7 +421,9 @@ impl OpenCADStudio {
                     .iter()
                     .filter(|p| !p.is_terminal() && p.role != c.role && p.tag.eq_ignore_ascii_case(&c.tag))
                 {
-                    locations.push((p.contact, location(peer, peer.component_ref(p))));
+                    let reference = peer.component_ref(p).map(|r| peer.settings.grid.text(r));
+                    let text = peer.settings.xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
+                    locations.push((p.contact, text));
                 }
             }
             let list = |contact| {
@@ -439,7 +455,8 @@ impl OpenCADStudio {
                 .iter()
                 .map(|(peer, a)| {
                     let s = &peer.snap.schematic;
-                    location(s, s.line_ref(a.at))
+                    let reference = s.reference_text(a.at);
+                    s.settings.xref_text("", reference.as_deref().unwrap_or("?"), &peer.sheet.number)
                 })
                 .collect::<Vec<_>>()
                 .join(",");
