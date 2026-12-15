@@ -290,6 +290,7 @@ impl OpenCADStudio {
   self.project_save_all_with_close(None)
  }
  fn project_save_all_with_close(&mut self,save_close:Option<SaveClose>)->Task<Message>{
+  self.apply_open_live_tasks();
   let Some(mut session)=self.palettes.electrical.project.session.clone()else{return Task::none();};
   let applied=self.applied_live_tasks(&session);
   {

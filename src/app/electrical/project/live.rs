@@ -562,6 +562,36 @@ impl OpenCADStudio {
         let Some(session) = host.session.as_ref() else {
             return;
         };
+        // Valida os identificadores e o pedido antes de abrir qualquer DWG.
+        // Uma tarefa corrompida fica visível como falha até a intervenção do autor.
+        let mut failures = vec![];
+        let mut messages = vec![];
+        for task in session.tasks.iter().filter(|t| t.kind == LIVE && t.state == db::TaskState::Pending) {
+            let problem = if task.objects.len() != 2
+                || task.objects.iter().any(|id| !session.manifest.sheets.iter().any(|s| s.id == *id))
+            {
+                crate::t!("Sheet no longer exists").into_owned()
+            } else if let Err(e) = serde_json::from_str::<Intent>(&task.payload) {
+                crate::tf!("Invalid project update: {e}").to_string()
+            } else {
+                continue;
+            };
+            let mut failed = task.clone();
+            failed.state = db::TaskState::Failed;
+            failures.push(db::LogicalOp::PutTask(failed));
+            messages.push(format!("{} — {problem}", task.op_id));
+        }
+        if !failures.is_empty() {
+            let host = &mut self.palettes.electrical.project;
+            host.source_key = None;
+            if let Err(e) = pollster::block_on(host.session.as_mut().unwrap().apply(failures)) {
+                self.el_error(e);
+                return;
+            }
+            self.el_error(messages.join("\n"));
+        }
+        let host = &self.palettes.electrical.project;
+        let Some(session) = host.session.as_ref() else { return };
         let tasks: Vec<_> = session
             .tasks
             .iter()

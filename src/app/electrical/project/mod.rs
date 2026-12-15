@@ -164,11 +164,13 @@ impl OpenCADStudio {
         let fresh=done.error.clone();
         host.status=done.status;host.error=done.error;
         if done.close{
+         host.live_cache=Default::default();host.live_applied.clear();host.live_steps.clear();
          host.session=None;host.functions.clear();host.state=Default::default();host.undo.clear();host.redo.clear();host.surf=None;host.surf_query.clear();host.surf_cursor=0;
         }
         if let Some(path)=done.removed_recent{sheet_tabs::forget(&path);host.recents.retain(|entry|entry!=&path);host.browser_projects.retain(|(entry,_)|entry!=&path);}
         if let Some(session)=done.session {
           if host.session.as_ref().is_none_or(|old|old.repo!=session.repo||old.manifest.id!=session.manifest.id){
+           host.live_cache=Default::default();host.live_applied.clear();host.live_steps.clear();
            host.undo.clear();host.redo.clear();host.source_key=None;host.source_poll=None;host.surf=None;host.surf_query.clear();host.surf_cursor=0;
           }
           let path=session.repo.manifest.clone();sheet_tabs::learn(&path,&session.manifest);host.learned.insert(path.clone());host.recents.retain(|p|p!=&path);host.recents.insert(0,path);host.recents.truncate(20);
@@ -369,7 +371,6 @@ impl OpenCADStudio {
  }
  pub(in crate::app) fn project_observe(&mut self)->Task<Message>{
   self.project_learn_recents();
-  self.apply_open_live_tasks();
   let host=&mut self.palettes.electrical.project;
   host.document_bases.retain(|(id,generation),_|self.tabs.iter().any(|t|t.id==*id&&t.document_generation==*generation));
   // O núcleo deduz o estado modificado a partir do conteúdo de fato confirmado no disco.
@@ -397,7 +398,10 @@ impl OpenCADStudio {
   }
   // Só uma mudança de conteúdo desatualiza o índice; zoom, troca de aba e abrir
   // ou fechar uma folha sem alterações não pedem reconstrução.
+  let opened=current.iter().any(|entry| !host.observed.iter().any(|old| (old.0,old.1)==(entry.0,entry.1)));
   let changed=freshness::content_changed(&host.observed,&current);host.observed=current;
+  if opened {self.apply_open_live_tasks();}
+  let host=&mut self.palettes.electrical.project;
   if !changed{return Task::none();}
   host.status=crate::t!("Project index requires rebuild").into_owned();
   self.project_check(async move{(session.stale(crate::t!("Open project drawings changed, closed, or changed Undo/Redo state; rebuild the index").as_ref()).await.err(),false)})

@@ -265,3 +265,33 @@ fn f2ad_aewireno_reserves_other_sheets_in_both_modes() {
             && !first.wire_numbers.iter().any(|m| m.text == n.text)));
     }
 }
+
+#[test]
+fn f2ad_bad_tasks_fail_once_and_observing_does_not_retry_io() {
+    let (_dir, mut app) = fixture(3);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    let session = app.palettes.electrical.project.session.as_mut().unwrap();
+    let target = session.manifest.sheets[1].id.clone();
+    let source = session.manifest.sheets[0].id.clone();
+    let path = drawings::source(session, &session.manifest.sheets[2]);
+    let valid = r#"{"tags":["CR100"],"codes":[],"layers":[],"types":false}"#;
+    let tasks = [(source.clone(), "{"), (project::guid().unwrap(), valid), (source, valid)]
+        .into_iter().map(|(src, payload)| db::LogicalOp::PutTask(db::PendingTask {
+            op_id: project::guid().unwrap(), kind: "electrical_live".into(), state: db::TaskState::Pending,
+            objects: vec![target.clone(), src], expected_revisions: Default::default(), payload: payload.into(),
+        })).collect();
+    run(session.apply(tasks)).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_ne!(a, b);
+    app.apply_open_live_tasks();
+    let host = &app.palettes.electrical.project;
+    assert_eq!(host.session.as_ref().unwrap().tasks.iter().filter(|t| t.state == db::TaskState::Failed).count(), 2);
+    let reads = host.live_cache.reads.get();
+    assert!(reads > 0);
+    for _ in 0..5 {
+        let task = app.project_observe();
+        drive(&mut app, task);
+    }
+    assert_eq!(app.palettes.electrical.project.live_cache.reads.get(), reads);
+}
