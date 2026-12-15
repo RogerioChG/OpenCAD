@@ -295,3 +295,47 @@ fn f2ad_bad_tasks_fail_once_and_observing_does_not_retry_io() {
     }
     assert_eq!(app.palettes.electrical.project.live_cache.reads.get(), reads);
 }
+
+#[test]
+fn f2ad_closed_destination_uses_source_zone_and_inherited_iec() {
+    let (_dir, mut app) = fixture(2);
+    let session = app.palettes.electrical.project.session.as_mut().unwrap();
+    let mut next = session.manifest.clone();
+    for (k, v) in [("OCS_REFMODE","X"), ("CHAR_H","C"), ("OCS_IEC","1"), ("IEC_INST","U"), ("IEC_LOC","P")] {
+        next.defaults.insert(k.into(), v.into());
+    }
+    run(session.save_manifest(next)).unwrap();
+    let a = open(&mut app, 0);
+    let key = app.electrical_snapshot(a).schematic.components[0].key;
+    app.tabs[a].scene.session.selection_set.selected = [document::Handle::new(key)].into_iter().collect();
+    for line in ["MOVE", "0,0", "40,-20"] {
+        let _ = app.update(Message::CommandInput(line.into()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    assert!(session.tasks.iter().any(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending));
+    assert_eq!(attr(&app, a, "XREFNO"), "=U+P-CR100 2-D");
+    let b = open(&mut app, 1);
+    assert_eq!(attr(&app, b, "XREF"), "=U+P-CR100 1-E");
+    let task = app.project_save_all();
+    drive(&mut app, task);
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    assert_eq!(drawing::read(&saved_document(session, 1)).schematic.components[0].xref, "=U+P-CR100 1-E");
+}
+
+#[test]
+fn f2ad_sync_signal_uses_xy_source_and_zone_destination() {
+    let (_dir, mut app) = authored_fixture();
+    let session = app.palettes.electrical.project.session.as_mut().unwrap();
+    let mut next = session.manifest.clone();
+    next.defaults.insert("OCS_REFMODE".into(), "X".into());
+    next.defaults.insert("CHAR_H".into(), "C".into());
+    next.sheets[4].overrides.insert("OCS_REFMODE".into(), "XY".into());
+    run(session.save_manifest(next)).unwrap();
+    let a = open(&mut app, 4);
+    app.electrical(a, Request::SyncWireTypes { signals: true, layers: vec![] });
+    app.finish_all_pending_history();
+    assert_eq!(app.electrical_snapshot(a).arrows[0].xref, "06-D");
+    let b = open(&mut app, 5);
+    assert_eq!(app.electrical_snapshot(b).arrows[0].xref, "05-D.A");
+}

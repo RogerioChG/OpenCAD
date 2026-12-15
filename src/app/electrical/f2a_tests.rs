@@ -466,3 +466,87 @@ fn f2ad_number_survives_growth_shrink_merge_and_split() {
     assert!(split.wire_numbers.iter().any(|m| m.at == p(20., 0.) && m.text == "4"));
     assert!(split.wire_numbers.iter().any(|m| m.at == p(60., 0.) && m.text != "4"));
 }
+
+fn live_pair(mode: el::reference::Mode) -> (OpenCADStudio, usize, u64, u64) {
+    let (mut a, i) = setup(LiveMode::Online);
+    let mut settings = a.electrical_snapshot(i).schematic.settings;
+    settings.grid.mode = mode;
+    settings.grid.horizontal = "C".into();
+    settings.grid.vertical = "01".into();
+    settings.grid.delimiter = "/".into();
+    settings.wire_layers.push("XREF".into());
+    settings.combined_iec = true;
+    settings.installation = "V".into();
+    settings.location = "Q".into();
+    a.electrical(i, Request::Settings(settings));
+    for (sym, tag, at) in [("HCR1", "TAG1", p(10., -5.)), ("HCR21", "TAG2", p(100., -45.))] {
+        a.electrical(i, Request::InsertComponent {
+            symbol: sym.into(), at,
+            values: vec![(tag.into(), "K7".into()), ("INST".into(), "U".into()), ("LOC".into(), "P".into())],
+        });
+    }
+    a.finish_all_pending_history();
+    let s = a.electrical_snapshot(i).schematic;
+    assert_eq!(s.components[0].tag, "=U+P-K7");
+    (a, i, s.components[0].key, s.components[1].key)
+}
+
+fn check_live_move(mode: el::reference::Mode, before: &str, after: &str) {
+    let (mut a, i, parent, child) = live_pair(mode);
+    let xref = |a: &OpenCADStudio| a.el_insert(i, child).unwrap().attributes.into_iter()
+        .find(|att| att.tag == "XREF").unwrap().value;
+    assert_eq!(xref(&a), before);
+    let steps = a.tabs[i].history.undo_stack.len();
+    select(&mut a, parent);
+    feed(&mut a, &["MOVE", "0,0", "40,-30"]);
+    assert_eq!(xref(&a), after);
+    assert_eq!(a.tabs[i].history.undo_stack.len(), steps + 1);
+    a.undo_steps(1);
+    assert_eq!(xref(&a), before);
+    a.redo_steps(1);
+    assert_eq!(xref(&a), after);
+}
+
+#[test]
+fn f2ad_move_parent_xy() {
+    check_live_move(el::reference::Mode::XY, "=U+P-K7 C/01", "=U+P-K7 D/02");
+}
+
+#[test]
+fn f2ad_move_parent_x_zones() {
+    check_live_move(el::reference::Mode::X, "=U+P-K7 C", "=U+P-K7 D");
+}
+
+#[test]
+fn f2ad_copy_iec_uses_component_codes_and_grid() {
+    let (mut a, i, parent, child) = live_pair(el::reference::Mode::XY);
+    a.tabs[i].scene.session.selection_set.selected = [h(parent), h(child)].into_iter().collect();
+    feed(&mut a, &["COPY", "0,0", "40,-30", ""]);
+    let s = a.electrical_snapshot(i).schematic;
+    assert_eq!(s.components.len(), 4);
+    for c in s.components.iter().filter(|c| c.key != parent && c.key != child) {
+        let ins = a.el_insert(i, c.key).unwrap();
+        assert!(ins.attributes.iter().any(|att| matches!(att.tag.as_str(), "TAG1" | "TAG2") && att.value == "=U+P-KD/02"));
+    }
+    a.undo_steps(1);
+    assert_eq!(a.electrical_snapshot(i).schematic.components.len(), 2);
+}
+
+#[test]
+fn f2ad_graphics_on_wire_layer_never_trigger_live_updates() {
+    use graphics::Action::*;
+    let (mut a, i, parent, child) = live_pair(el::reference::Mode::X);
+    let before = live::hits();
+    for action in [Symbol(parent), Link(parent, child), Arrow { key: parent, tip: p(70., 0.), from: true },
+        Arrow { key: child, tip: p(70., 0.), from: false }] {
+        a.electrical(i, Request::Graphics(action));
+        a.finish_all_pending_history();
+    }
+    let key = a.tabs[i].scene.session.document.entities().find(|e| drawing::record_of(e)
+        .is_some_and(|r| r.kind == "AELINK")).unwrap().common().handle.value();
+    select(&mut a, key);
+    feed(&mut a, &["COPY", "0,0", "10,0", ""]);
+    let snap = a.electrical_snapshot(i);
+    assert!(snap.schematic.wires.is_empty() && snap.networks().is_empty() && snap.wire_numbers.is_empty());
+    assert_eq!(live::hits(), before);
+}

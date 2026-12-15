@@ -370,3 +370,35 @@ fn f2d_shortening_a_wired_ladder_is_atomic() {
     assert_eq!(after.schematic.wires.len(), snap.schematic.wires.len());
     assert_eq!(after.schematic.components[0].tag, "K103");
 }
+
+#[test]
+fn f2ad_online_ladder_commands_undo_and_redo_atomically() {
+    let (mut app, i) = app();
+    app.electrical(i, Request::Settings(el::settings::Settings {
+        live_mode: el::settings::LiveMode::Online, ..Default::default()
+    }));
+    app.electrical(i, Request::InsertLadder(ladder()));
+    app.electrical(i, Request::InsertComponent {
+        symbol: "HCR1".into(), at: p(50., 0.), values: values("TAG1", "K100"),
+    });
+    app.electrical(i, Request::WireNumbers { all: true, fixed: false });
+    app.finish_all_pending_history();
+    let snap = app.electrical_snapshot(i);
+    let part = snap.schematic.wires.iter().find(|w| w.rail).unwrap().key;
+    let check = |app: &OpenCADStudio, n: &str| {
+        let snap = app.electrical_snapshot(i);
+        assert_eq!(snap.schematic.components[0].tag, format!("K{n}"));
+        assert!(snap.wire_numbers.iter().any(|m| m.text == n));
+    };
+    for (action, before, after) in [
+        (Revise {part, first: 200, spacing: 18., rungs: 5}, "100", "200"),
+        (Renumber {first: 20, increment: 2}, "200", "20")
+    ] {
+        act(&mut app, i, action);
+        check(&app, after);
+        app.undo_steps(1);
+        check(&app, before);
+        app.redo_steps(1);
+        check(&app, after);
+    }
+}
