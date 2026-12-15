@@ -244,7 +244,9 @@ impl Context {
     }
     fn glyphs(&mut self, font: &str, text: &str) -> Option<String> {
         self.fonts.entry((font.into(),text.into())).or_insert_with(||{
-            let face=crate::text::font_face::Face::resolve(font);let chars:BTreeSet<_>=text.chars().collect();
+            let face=crate::text::font_face::Face::resolve(font);
+            // Tok::Space avança pelo word_spacing, já incluído abaixo, sem desenhar glifo.
+            let chars:BTreeSet<_>=text.chars().filter(|ch| *ch != ' ').collect();
             digest(&json!({"font":font,"letter":face.letter_spacing(),"word":face.word_spacing(),"descent":face.descent_ratio(),"line":face.line_spacing(),
                 "glyphs":chars.into_iter().map(|ch|{let g=face.glyph(ch);json!({"char":ch,"after":face.spacing_after(ch),"glyph":g.as_ref().map(|g|json!({"advance":g.advance,"strokes":g.strokes,"fill":g.fill_tris}))})}).collect::<Vec<_>>()}))
         }).clone()

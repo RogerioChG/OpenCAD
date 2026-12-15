@@ -1,5 +1,20 @@
 use super::*;
 
+#[test]
+fn glyph_proof_ignores_spaces_but_keeps_drawn_characters() {
+    let (doc, h) = fixture(Vector3::ZERO);
+    let t = table(&doc, h);
+    for mut ctx in [Context::new(&doc, &t).unwrap(), Context::legacy_new(&doc, &t).unwrap()] {
+        for font in ["txt", "unicode"] {
+            let drawn = ctx.glyphs(font, "AB").unwrap();
+            assert_eq!(ctx.glyphs(font, " A  B "), Some(drawn.clone()));
+            assert_ne!(ctx.glyphs(font, "A🦀B"), Some(drawn.clone()));
+            assert_ne!(ctx.glyphs(font, "AC"), Some(drawn));
+            assert_eq!(ctx.glyphs(font, "   "), ctx.glyphs(font, ""));
+        }
+    }
+}
+
 fn fixture(origin: Vector3) -> (Document, Handle) {
     let mut doc = Document::new();
     let mut ts = document::tables::TextStyle::new("PLACEMENT_TXT");
@@ -979,6 +994,7 @@ fn candidate_change(doc:&mut Document,h:Handle,preserve:bool,intent:super::super
     super::super::refresh_table_picture_in_candidate(doc,h,preserve,intent).unwrap()
 }
 fn genuine_7766_document()->Document {
+    // Em 15/12/2026, layout reatestado: a prova original dependia da fonte de reserva do espaço no PC de origem.
     let path=std::env::var_os("OCS_TABLE_7766_FIXTURE").map(std::path::PathBuf::from)
         .unwrap_or_else(||std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/table-picture-7766-base-fill.json"));
     let bytes=std::fs::read(&path).unwrap_or_else(|e|panic!("genuine old-source7766 fixture required at {}: {e}; never synthesize authority or skip",path.display()));
@@ -1091,6 +1107,7 @@ fn active_picture_handle_without_codec_name_keeps_integral_proof_and_allows_next
 }
 
 fn authentic_transport(case:&str,side:&str)->Document {
+    // Em 15/12/2026, layout reatestado: a prova original dependia da fonte de reserva do espaço no PC de origem.
     let path=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/table-projection4/{case}-{side}.json"));
     serde_json::from_slice(&std::fs::read(&path).unwrap_or_else(|e|panic!("authentic transport {}: {e}",path.display()))).unwrap()
 }
