@@ -68,7 +68,13 @@ impl OpenCADStudio {
         // qualquer modo, como os componentes relacionados no ACADE. Online,
         // fora dos comandos ignorados, a reconciliação abaixo já faz isso.
         #[cfg(feature = "electrical-project")]
-        if (mode != LiveMode::Online || skipped) && label != "AELIVEUPDATE" && self.live_project_sheet(i).is_some() {
+        if (mode != LiveMode::Online || skipped)
+            && label != "AELIVEUPDATE"
+            && delta.touched().any(|k| {
+                matches!(self.tabs[i].scene.session.document.get_entity(k), Some(EntityType::Insert(_)))
+            })
+            && self.live_project_sheet(i).is_some()
+        {
             let previous = drawing::previous(&self.tabs[i].scene.session.document, delta);
             self.el_request(i, |app| app.live_renames(i, previous));
         }
@@ -383,6 +389,8 @@ impl OpenCADStudio {
                 w.label = Some(marker.text.clone());
             }
         }
+        // A âncora de uma rede ligada por seta é a do lado da origem.
+        let (old_dest, now_dest) = (old.destination_side(), s.destination_side());
         for &n in &affected {
             let net = &nets[n];
             // Na união conserva o marcador que continua sobre o próprio fio.
@@ -401,8 +409,8 @@ impl OpenCADStudio {
                 {
                     return false;
                 }
-                let before = old.anchor(&old_nets[k]).0.map(|r| old.settings.grid.text(r));
-                let after = s.anchor(net).0.map(|r| s.settings.grid.text(r));
+                let before = old.anchor_in(&old_nets[k], &old_dest).0.map(|r| old.settings.grid.text(r));
+                let after = s.anchor_in(net, &now_dest).0.map(|r| s.settings.grid.text(r));
                 before != after
             });
             // Acrescentar ou retirar trechos não equivale a mover toda a rede
