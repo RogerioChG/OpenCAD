@@ -385,7 +385,7 @@ fn f2ad_plain_dwg_wires_line_and_copy_have_no_side_effects() {
     let doc = crate::io::load_bytes("plain.dwg", bytes).unwrap();
     let baseline = (doc.layers.iter().count(), doc.block_records.iter().count());
     a.tabs[i].scene.session.document = doc;
-    a.tabs[i].layers.current_layer = "WIRES".into();
+    a.set_current_layer_name(i, "WIRES").unwrap();
     feed(&mut a, &["LINE", "0,0", "40,0", ""]);
     let key = a.tabs[i]
         .scene
@@ -538,15 +538,17 @@ fn check_live_move(mode: el::reference::Mode, before: &str, after: &str) {
             .value
     };
     assert_eq!(xref(&a), before);
-    let steps = a.tabs[i].history.undo_stack.len();
+    let steps = a.tabs[i].history.undo_stack.step_labels(None).len();
     select(&mut a, parent);
     feed(&mut a, &["MOVE", "0,0", "40,-30"]);
     assert_eq!(xref(&a), after);
-    assert_eq!(a.tabs[i].history.undo_stack.len(), steps + 1);
+    assert_eq!(a.tabs[i].history.undo_stack.step_labels(None).len(), steps + 1);
     a.undo_steps(1);
     assert_eq!(xref(&a), before);
+    assert_eq!(a.el_insert(i, parent).unwrap().insert_point, v3(p(10., -5.)));
     a.redo_steps(1);
     assert_eq!(xref(&a), after);
+    assert_eq!(a.el_insert(i, parent).unwrap().insert_point, v3(p(50., -35.)));
 }
 
 #[test]
