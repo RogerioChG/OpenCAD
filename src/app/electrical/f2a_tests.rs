@@ -372,3 +372,28 @@ fn f2a_unnumbered_layer_and_fixed_copy() {
         .all(|c| c.tag == "K88" && snap.fixed_tags[&c.key]));
     assert!(el::audit::run(&snap.schematic).iter().any(|e| e.code == "DUP_TAG"));
 }
+
+#[test]
+fn f2ad_plain_dwg_wires_line_and_copy_have_no_side_effects() {
+    let mut a = OpenCADStudio::new_for_test();
+    let _ = a.automation_op(r#"{"op":"new"}"#);
+    let i = a.active_tab;
+    let doc = &mut a.tabs[i].scene.session.document;
+    doc.layers.add(document::tables::Layer::new("WIRES")).unwrap();
+    doc.header.current_layer_name = "WIRES".into();
+    let bytes = ocs_save::serialize_document(doc, "dwg").unwrap();
+    let doc = crate::io::load_bytes("plain.dwg", bytes).unwrap();
+    let baseline = (doc.layers.iter().count(), doc.block_records.iter().count());
+    a.tabs[i].scene.session.document = doc;
+    a.tabs[i].layers.current_layer = "WIRES".into();
+    feed(&mut a, &["LINE", "0,0", "40,0", ""]);
+    let key = a.tabs[i].scene.session.document.entities().next().unwrap().common().handle.value();
+    select(&mut a, key);
+    feed(&mut a, &["COPY", "0,0", "0,10", ""]);
+    let doc = &a.tabs[i].scene.session.document;
+    assert!(drawing::settings(doc).is_none());
+    assert_eq!((doc.layers.iter().count(), doc.block_records.iter().count()), baseline);
+    assert_eq!(doc.entities().count(), 2);
+    assert!(doc.entities().all(|e| matches!(e, EntityType::Line(l) if l.common.layer == "WIRES")
+        && drawing::record_of(e).is_none()));
+}

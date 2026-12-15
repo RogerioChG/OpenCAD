@@ -116,7 +116,7 @@ impl OpenCADStudio {
         }
         let tab = &self.tabs[i];
         if self
-            .live_settings(i, drawing::settings(&tab.scene.session.document))
+            .live_settings(i, drawing::settings(&tab.scene.session.document).unwrap_or_default())
             .live_mode
             == LiveMode::Off
         {

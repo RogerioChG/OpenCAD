@@ -229,7 +229,14 @@ fn observe(app: &mut OpenCADStudio, delta: &CommitDelta) {
     };
     let doc = &tab.scene.session.document;
     if delta.touched().next().is_none() { return; }
-    let settings = drawing::settings(doc);
+    let local = drawing::settings(doc);
+    #[cfg(feature = "electrical-project")]
+    let project = app.live_project_sheet(delta.tab).is_some();
+    #[cfg(not(feature = "electrical-project"))]
+    let project = false;
+    // O nome WIRES por si só não autoriza alterar um desenho comum.
+    let derive = local.is_some() || project;
+    let settings = local.unwrap_or_default();
     let relevant = |e: &EntityType| !drawing::record_of(e).as_ref().is_some_and(drawing::graphic_annotation)
         && (is_electrical(e) || matches!(e, EntityType::Line(line) if settings.is_wire_layer(&line.common.layer)));
     let now = |h: &Handle| doc.get_entity(*h).is_some_and(relevant);
@@ -269,7 +276,7 @@ fn observe(app: &mut OpenCADStudio, delta: &CommitDelta) {
             });
         }
     }
-    if delta.origin == CommitOrigin::Edit {
+    if derive && delta.origin == CommitOrigin::Edit {
         app.electrical_changed(delta, settings);
     }
 }

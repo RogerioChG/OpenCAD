@@ -195,12 +195,12 @@ pub(super) fn previous(doc: &document::Document, delta: &crate::app::history::co
     read_entities(entities, true)
 }
 
-pub(super) fn settings(doc: &document::Document) -> Settings {
+pub(super) fn settings(doc: &document::Document) -> Option<Settings> {
     doc.entities().find_map(|e| match e {
         EntityType::Insert(ins) if ins.block_name.eq_ignore_ascii_case(WD_M) =>
             Some(Settings::from_pairs(ins.attributes.iter().map(|a| (a.tag.as_str(), a.value.as_str())))),
         _ => None
-    }).unwrap_or_default()
+    })
 }
 
 fn read_entities(entities: Vec<&EntityType>, include_wires: bool) -> Snapshot {
