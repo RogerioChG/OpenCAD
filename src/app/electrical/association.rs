@@ -2,7 +2,7 @@
 //! O instantâneo anterior decide a qual fio pertencia uma anotação deslocada.
 use super::{drawing, h, v3, OpenCADStudio};
 use crate::app::history::commit_hook::CommitDelta;
-use document::{EntityType, Handle};
+use document::EntityType;
 use el::{
     geom::{on_segment, P2},
     model::{Network, Schematic, TOL},

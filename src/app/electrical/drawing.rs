@@ -551,15 +551,27 @@ pub(super) fn id_slots_checked(doc: &document::Document, settings: &Settings) ->
     (kept_slots, kept_handles, undecided)
 }
 
+pub(super) fn is_connection_tag(tag: &str) -> bool {
+    connection_index(&tag.to_ascii_uppercase()).is_some()
+}
+
+/// Critério comum à leitura do desenho, à paleta e à edição ao vivo.
+/// Blocos de terceiros podem identificar um componente apenas pela tag.
+pub(super) fn is_component(ins: &Insert) -> bool {
+    ins.attributes.iter().any(|a| ["TAG1", "TAG1F", "TAG2"].iter().any(|t| a.tag.eq_ignore_ascii_case(t)))
+        || (el::symbols::classify(&ins.block_name).is_some()
+            && ins.attributes.iter().any(|a| is_connection_tag(&a.tag)))
+}
+
 /// Uma referência de bloco como componente, quando ela é um.
 fn component(ins: &Insert, settings: &Settings) -> Option<Component> {
+    if !is_component(ins) {
+        return None;
+    }
     let a = attributes(ins);
     let tag_attr = ["TAG1", "TAG1F", "TAG2"].into_iter().find(|t| attr(&a, t).is_some());
     let info = el::symbols::classify(&ins.block_name);
     let mut pins: Vec<(String, P2)> = a.iter().filter_map(|(t, _, at)| connection_index(t).map(|n| (n.to_string(), *at))).collect();
-    if tag_attr.is_none() && !(info.is_some() && !pins.is_empty()) {
-        return None;
-    }
     let info = info.unwrap_or(el::symbols::BlockInfo {
         vertical: false,
         role: if tag_attr == Some("TAG2") { el::symbols::Role::Child } else { el::symbols::Role::Parent },

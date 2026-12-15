@@ -420,3 +420,20 @@ fn f2ad_generic_component_edits_leave_the_gap_and_intact_wire() {
         a.undo_steps(1);
     }
 }
+
+#[test]
+fn f2ad_external_tag_only_matches_reader_and_observer() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let mut ins = Insert::default();
+    ins.block_name = "EXTERNO".into();
+    drawing::set_attributes(&mut ins, &[("TAG1", "K1".into())]);
+    let e = EntityType::Insert(ins);
+    assert!(live::is_electrical(&e));
+    let key = a.tabs[i].scene.add_entities(vec![e])[0].value();
+    assert_eq!(a.electrical_snapshot(i).schematic.components[0].key, key);
+    let before = live::hits();
+    select(&mut a, key);
+    feed(&mut a, &["MOVE", "0,0", "10,10"]);
+    assert_eq!(live::hits(), before + 1);
+    assert_eq!(a.electrical_snapshot(i).schematic.components[0].at, p(10., 10.));
+}

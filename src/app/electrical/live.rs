@@ -51,15 +51,6 @@ pub(in crate::app) fn last_hit() -> Option<LiveHit> {
     LAST.with(|last| last.borrow().clone())
 }
 
-/// `X?TERMnn`: um atributo de ponto de conexão.
-fn is_connection_tag(tag: &str) -> bool {
-    let b = tag.as_bytes();
-    b.len() >= 7
-        && b[0].eq_ignore_ascii_case(&b'X')
-        && b[1].is_ascii_digit()
-        && b[2..6].eq_ignore_ascii_case(b"TERM")
-}
-
 /// Se `e` é um objeto elétrico.
 pub(in crate::app) fn is_electrical(e: &EntityType) -> bool {
     if e.common()
@@ -82,19 +73,7 @@ pub(in crate::app) fn is_electrical(e: &EntityType) -> bool {
     {
         return true;
     }
-    // Blocos de desenho comuns também usam TAG1 e TAG2. Só derivamos
-    // alterações quando o nome, os pinos ou as referências confirmam o uso elétrico.
-    let tagged = ins.attributes.iter().any(|a| {
-        ["TAG1", "TAG1F", "TAG2"]
-            .iter()
-            .any(|t| a.tag.eq_ignore_ascii_case(t))
-    });
-    let pins = ins.attributes.iter().any(|a| is_connection_tag(&a.tag));
-    let symbol = el::symbols::classify(name).is_some();
-    let recognized = symbol && name.as_bytes().get(3).is_some_and(u8::is_ascii_digit);
-    (pins && symbol) || (tagged && (pins || recognized || ins.attributes.iter().any(|a| {
-        ["XREF", "XREFNO", "XREFNC", "FAMILY"].iter().any(|t| a.tag.eq_ignore_ascii_case(t))
-    })))
+    drawing::is_component(ins)
 }
 
 const FULL_REBUILD_THRESHOLD: usize = 256;
@@ -947,7 +926,7 @@ mod tests {
         assert!(is_electrical(doc.get_entity(coil).unwrap()));
         let line = EntityType::Line(document::entities::Line::default());
         assert!(!is_electrical(&line));
-        assert!(is_connection_tag("X1TERM01") && is_connection_tag("x2term1a"));
-        assert!(!is_connection_tag("TERM01") && !is_connection_tag("X1TER"));
+        assert!(drawing::is_connection_tag("X1TERM01") && drawing::is_connection_tag("x2term1a"));
+        assert!(!drawing::is_connection_tag("TERM01") && !drawing::is_connection_tag("X1TER"));
     }
 }
