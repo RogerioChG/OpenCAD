@@ -142,6 +142,45 @@ pub(super) fn set_record(e: &mut EntityType, r: &Record) {
     e.common_mut().extended_data.upsert_record(rec);
 }
 
+/// Campo do registro do filho com o GUID do registro do pai (F2-07): o
+/// vínculo que permite reparar um par cuja tag ficou para trás.
+pub(super) const PARENT_LINK: &str = "PARENT";
+
+/// O GUID do pai gravado no filho, se houver.
+pub(super) fn parent_link(e: &EntityType) -> Option<String> {
+    record_of(e)?.get(PARENT_LINK).map(str::to_string).filter(|g| !g.is_empty())
+}
+
+/// Grava no filho o vínculo com o pai. Só um filho com registro elétrico o
+/// recebe; devolve se algo mudou.
+pub(super) fn set_parent_link(e: &mut EntityType, guid: &str) -> bool {
+    let Some(mut record) = record_of(e) else {
+        return false;
+    };
+    if guid.is_empty() || record.get(PARENT_LINK) == Some(guid) {
+        return false;
+    }
+    record.set(PARENT_LINK, guid);
+    set_record(e, &record);
+    true
+}
+
+/// O valor de TAG2 de um filho que passa a seguir `tag`: mantém a forma que
+/// o filho já guardava (designação completa ou só o produto, na IEC combinada).
+pub(super) fn child_tag_value(ins: &Insert, tag: &str, combined_iec: bool) -> String {
+    let raw = ins
+        .attributes
+        .iter()
+        .find(|a| a.tag.eq_ignore_ascii_case("TAG2"))
+        .map(|a| a.value.clone())
+        .unwrap_or_default();
+    if raw.trim_start().starts_with(['=', '+']) || !combined_iec {
+        tag.to_string()
+    } else {
+        el::designation::product(tag).to_string()
+    }
+}
+
 /// Etiqueta de atributo em maiúsculas → (valor, posição) de uma inserção.
 pub(super) fn attributes(ins: &Insert) -> Vec<(String, String, P2)> {
     ins.attributes
@@ -192,6 +231,25 @@ pub(super) fn previous(doc: &document::Document, delta: &crate::app::history::co
         if delta.added.binary_search(&key).is_ok() { return None; }
         Some(delta.before(key).map_or(e, |v| v.as_ref()))
     }).chain(delta.removed.iter().filter_map(|h| delta.before(*h).map(|v| v.as_ref()))).collect();
+    read_entities(entities, true)
+}
+
+/// O desenho como ficará com algumas entidades trocadas (`None` = apagada),
+/// sem copiar o documento: a prévia de um UNDO/REDO (F2-07).
+pub(super) fn read_with(doc: &document::Document, overrides: &HashMap<Handle, Option<&EntityType>>) -> Snapshot {
+    let entities = doc
+        .entities()
+        .filter_map(|e| match overrides.get(&e.common().handle) {
+            Some(v) => *v,
+            None => Some(e),
+        })
+        .chain(
+            overrides
+                .iter()
+                .filter(|(h, _)| doc.get_entity(**h).is_none())
+                .filter_map(|(_, v)| *v),
+        )
+        .collect();
     read_entities(entities, true)
 }
 

@@ -2153,6 +2153,10 @@ impl OpenCADStudio {
                 .push_info(crate::t!("Nothing to undo.").as_ref());
             return;
         }
+        #[cfg(feature = "electrical-project")]
+        let Some(electrical_renames) = self.electrical_history_allowed(i, steps, true) else {
+            return;
+        };
 
         self.finish_deferred_live_history(i);
 
@@ -2234,6 +2238,8 @@ impl OpenCADStudio {
         self.tabs[i].scene.bump_groups_epoch();
         self.tabs[i].scene.bump_named_selections_epoch();
         self.traverse_after_history();
+        #[cfg(feature = "electrical-project")]
+        self.electrical_history_done(i, electrical_renames);
         if report {
             self.command_line
                 .push_output(crate::tf!("Undo: {last_label}").as_ref());
@@ -2282,6 +2288,10 @@ impl OpenCADStudio {
                 .push_info(crate::t!("Nothing to redo.").as_ref());
             return;
         }
+        #[cfg(feature = "electrical-project")]
+        let Some(electrical_renames) = self.electrical_history_allowed(i, steps, false) else {
+            return;
+        };
 
         let mut last_label = String::new();
         let mut had_full = false;
@@ -2354,6 +2364,8 @@ impl OpenCADStudio {
         self.tabs[i].scene.bump_groups_epoch();
         self.traverse_after_history();
         self.tabs[i].scene.bump_named_selections_epoch();
+        #[cfg(feature = "electrical-project")]
+        self.electrical_history_done(i, electrical_renames);
         self.command_line
             .push_output(crate::tf!("Redo: {last_label}").as_ref());
     }

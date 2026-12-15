@@ -46,6 +46,29 @@ fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bo
  for source in docs.iter_mut(){let snapshot=drawing::read(&source.doc);
   if tags {for c in &snapshot.schematic.components{if let Some(tag)=renames.get(&c.tag.to_ascii_uppercase()){change(&mut source.doc,c.key,&[(if c.role==Role::Child{"TAG2"}else if snapshot.fixed_tags.get(&c.key)==Some(&true){"TAG1F"}else{"TAG1"},tag.clone())]);}}}
  }
+ // F2-07: o filho guarda o GUID do pai quando há um só pai com a sua tag; um
+ // filho cuja tag ficou sem pai, mas com esse vínculo a um pai existente,
+ // volta a seguir o pai antes de as referências serem calculadas.
+ if tags||xref {
+  let mut by_guid=HashMap::<String,String>::new();let mut by_tag=HashMap::<String,Option<String>>::new();
+  for d in docs.iter(){let snap=drawing::read(&d.doc);for c in snap.schematic.components.iter().filter(|c|c.role==Role::Parent&&!c.tag.is_empty()&&!c.is_terminal()){
+   let guid=d.doc.get_entity(Handle::new(c.key)).and_then(drawing::record_of).map(|r|r.id).filter(|g|!g.is_empty());
+   if let Some(g)=&guid{by_guid.insert(g.clone(),c.tag.clone());}
+   by_tag.entry(c.tag.to_ascii_uppercase()).and_modify(|e|*e=None).or_insert(guid);
+  }}
+  for d in docs.iter_mut(){let snap=drawing::read(&d.doc);let combined=snap.schematic.settings.combined_iec;
+   for c in snap.schematic.components.iter().filter(|c|c.role==Role::Child&&!c.is_terminal()){
+    let Some(e)=d.doc.get_entity_mut(Handle::new(c.key))else{continue};
+    match by_tag.get(&c.tag.to_ascii_uppercase()){
+     Some(Some(guid))=>{drawing::set_parent_link(e,guid);}
+     Some(None)=>{}
+     None=>if let Some(tag)=drawing::parent_link(e).and_then(|g|by_guid.get(&g).cloned()){
+      if let EntityType::Insert(ins)=e{let value=drawing::child_tag_value(ins,&tag,combined);drawing::set_attributes(ins,&[("TAG2",value)]);}
+     },
+    }
+   }
+  }
+ }
  // Resolve referências de todas as folhas, usando a localização de cada folha.
  let snapshots:Vec<_>=docs.iter().map(|d|drawing::read(&d.doc)).collect();
  let mut parents=HashMap::<String,(String,String)>::new();let mut children=HashMap::<String,Vec<(Option<Contact>,String)>>::new();

@@ -907,3 +907,169 @@ fn f2ad_layer_only_sync_says_nothing_about_signals() {
     assert!(lines.iter().any(|l| l.ends_with("S9 was not synchronized: there are 2 sources.")), "{lines:?}");
     assert!(!lines.iter().any(|l| l.ends_with("Wire types synchronized.")), "{lines:?}");
 }
+
+// ── F2-07: UNDO/REDO de troca de tag com o filho somente leitura ──────────
+
+fn reopen(app: &mut OpenCADStudio, n: usize, i: usize) -> usize {
+    app.close_tab_at(i, None, false);
+    open(app, n)
+}
+
+fn refused(app: &OpenCADStudio, start: usize) -> bool {
+    app.command_line.history[start..]
+        .iter()
+        .any(|e| e.text.contains("Tag change refused") && e.text.contains("Nothing was changed"))
+}
+
+/// A sequência do relatório: o par coerente depois de uma revisão, a folha
+/// do filho reaberta só para leitura, UNDO na origem recusado (e REDO, depois
+/// de um UNDO permitido), a aba somente leitura sem marca de alteração, e o
+/// par coerente depois de reabrir com escrita e salvar.
+#[test]
+fn f2ad_undo_redo_of_tag_change_is_refused_while_a_child_is_read_only() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    revise(&mut app, a, 300);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    save(&mut app);
+    // A folha do filho reaberta só para leitura (lock de outra sessão).
+    let b = reopen(&mut app, 1, b);
+    assert!(!app.tabs[b].dirty, "abrir não marca a folha como alterada");
+    app.tabs[b].edit_lock_conflict = true;
+    let a = app.tabs.iter().position(|t| t.current_path == app.tabs[a].current_path).unwrap_or(a);
+    app.active_tab = a;
+    let undo = app.tabs[a].history.undo_stack.len();
+    let token = app.tabs[a].history.checkpoint.current_token();
+    let start = app.command_line.history.len();
+    app.undo_steps(1);
+    app.finish_all_pending_history();
+    assert!(refused(&app, start), "{:?}", &app.command_line.history[start..]);
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), tag, "o pai não volta");
+    assert_eq!(app.tabs[a].history.undo_stack.len(), undo);
+    assert_eq!(app.tabs[a].history.checkpoint.current_token(), token);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert!(!app.tabs[b].dirty, "a aba somente leitura não fica alterada");
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    assert!(
+        !session.tasks.iter().any(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending),
+        "nada foi enfileirado"
+    );
+    // Com escrita, o UNDO passa e o par acompanha; o REDO é recusado se o
+    // filho voltar a ficar só para leitura.
+    let b = reopen(&mut app, 1, b);
+    app.active_tab = a;
+    let start = app.command_line.history.len();
+    app.undo_steps(1);
+    app.finish_all_pending_history();
+    let lines: Vec<_> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "CR100", "{lines:?} undo={}", app.tabs[a].history.undo_stack.len());
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "CR100");
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-100");
+    app.tabs[b].edit_lock_conflict = true;
+    let redo = app.tabs[a].history.redo_stack.len();
+    let start = app.command_line.history.len();
+    app.active_tab = a;
+    app.redo_steps(1);
+    app.finish_all_pending_history();
+    assert!(refused(&app, start), "{:?}", &app.command_line.history[start..]);
+    assert_eq!(app.tabs[a].history.redo_stack.len(), redo);
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "CR100");
+    app.tabs[b].edit_lock_conflict = false;
+    app.active_tab = a;
+    let start = app.command_line.history.len();
+    app.redo_steps(1);
+    app.finish_all_pending_history();
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), tag);
+    let lines: Vec<_> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let tasks: Vec<_> = session.tasks.iter().map(|t| (t.state.clone(), t.payload.clone())).collect();
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag, "{lines:?} {tasks:?} pending={}", app.tabs[b].history.pending.is_some());
+    save(&mut app);
+    let (parent, child, xref) = saved_pair(&app);
+    assert_eq!((parent.as_str(), child.as_str(), xref.as_str()), (tag.as_str(), tag.as_str(), "1-300"));
+}
+
+/// O filho da folha 02 gravado quebrado no arquivo: TAG2 de uma tag que não
+/// existe e XREF vazia; `link` diz se o vínculo de GUID ao pai fica.
+fn break_child(app: &mut OpenCADStudio, link: bool) {
+    use ocs_electrical::symbols::Role::*;
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let mut doc = saved_document(session, 1);
+    let key = drawing::read(&doc).schematic.components.iter().find(|c| c.role == Child).unwrap().key;
+    let e = doc.get_entity_mut(document::Handle::new(key)).unwrap();
+    if !link {
+        let mut record = drawing::record_of(e).unwrap();
+        record.remove(drawing::PARENT_LINK);
+        drawing::set_record(e, &record);
+    }
+    let EntityType::Insert(ins) = e else { panic!() };
+    drawing::set_attributes(ins, &[("TAG2", "K4B".into()), ("XREF", String::new())]);
+    let path = drawings::source(session, &session.manifest.sheets[1]);
+    std::fs::write(path, ocs_save::serialize_document(&doc, "dwg").unwrap()).unwrap();
+}
+
+/// Um par já quebrado, com vínculo de GUID do filho ao pai, é reparado por
+/// AELIVEUPDATE (folha aberta) e por AEPROJUPDATE (arquivos); sem o
+/// vínculo, AEAUDIT aponta o filho órfão, e um filho com pai em outra folha
+/// não é apontado.
+#[test]
+fn f2ad_broken_pair_with_parent_guid_is_repaired_and_orphan_is_audited() {
+    use ocs_electrical::symbols::Role::*;
+    for how in ["AELIVEUPDATE", "AEPROJUPDATE", "AEAUDIT"] {
+        let (_dir, mut app) = fixture(2);
+        let a = open(&mut app, 0);
+        let b = open(&mut app, 1);
+        revise(&mut app, a, 300);
+        let tag = component_attr(&app, a, Parent, "TAG1");
+        let parent = app.electrical_snapshot(a).schematic.components.iter().find(|c| c.role == Parent).unwrap().key;
+        let guid = super::live::guid_for_test(&app.tabs[a].scene.session.document, parent);
+        assert!(!guid.is_empty());
+        let child = app.electrical_snapshot(b).schematic.components.iter().find(|c| c.role == Child).unwrap().key;
+        let link = drawing::parent_link(app.tabs[b].scene.session.document.get_entity(document::Handle::new(child)).unwrap());
+        assert_eq!(link.as_deref(), Some(guid.as_str()), "o filho guarda o GUID do pai");
+        save(&mut app);
+        app.close_tab_at(b, None, false);
+        break_child(&mut app, how != "AEAUDIT");
+        match how {
+            "AELIVEUPDATE" => {
+                let b = open(&mut app, 1);
+                assert_eq!(component_attr(&app, b, Child, "TAG2"), "K4B");
+                app.active_tab = b;
+                app.electrical(b, Request::UpdateLive);
+                app.finish_all_pending_history();
+                assert_eq!(component_attr(&app, b, Child, "TAG2"), tag, "{how}");
+                assert_eq!(component_attr(&app, b, Child, "XREF"), "1-300", "{how}");
+                save(&mut app);
+                assert_eq!(saved_pair(&app), (tag.clone(), tag.clone(), "1-300".into()));
+            }
+            "AEPROJUPDATE" => {
+                let task = app.project_update_drawings(false, false, true, false, 1);
+                drive(&mut app, task);
+                assert!(app.palettes.electrical.project.error.is_none(), "{:?}", app.palettes.electrical.project.error);
+                assert_eq!(saved_pair(&app), (tag.clone(), tag.clone(), "1-300".into()), "{how}");
+            }
+            _ => {
+                let b = open(&mut app, 1);
+                app.active_tab = b;
+                let issues = |app: &mut OpenCADStudio, i: usize| {
+                    let snap = app.electrical_snapshot(i);
+                    let mut issues = ocs_electrical::audit::run(&snap.schematic);
+                    app.project_orphans(i, &snap, &mut issues);
+                    issues.into_iter().filter(|x| x.code == "NO_PARENT").count()
+                };
+                assert_eq!(issues(&mut app, b), 1, "o filho órfão é apontado");
+                // Com a tag do pai (que está na folha 01), nada é apontado.
+                let ins = app.el_insert(b, child).unwrap();
+                let mut e = EntityType::Insert(ins);
+                if let EntityType::Insert(ins) = &mut e {
+                    drawing::set_attributes(ins, &[("TAG2", tag.clone())]);
+                }
+                app.tabs[b].scene.update_entity(e);
+                assert_eq!(issues(&mut app, b), 0, "pai em outra folha não é órfão");
+            }
+        }
+    }
+}

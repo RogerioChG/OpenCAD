@@ -486,7 +486,10 @@ impl OpenCADStudio {
             }
             Request::Audit => {
                 let snap = self.electrical_snapshot(i);
-                let issues = el::audit::run_with_networks(&snap.schematic, &snap.networks());
+                #[allow(unused_mut)]
+                let mut issues = el::audit::run_with_networks(&snap.schematic, &snap.networks());
+                #[cfg(feature = "electrical-project")]
+                self.project_orphans(i, &snap, &mut issues);
                 self.el_say(crate::t!("Electrical audit: %{count} issue(s).", count = issues.len()));
                 self.set_active_command(i, Box::new(commands::ReportView::audit(self.el_queue(i), &issues)));
             }

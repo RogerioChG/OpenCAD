@@ -36,6 +36,12 @@ struct Intent {
     /// folhas acompanham a tag atual do pai, lida na origem ao aplicar.
     #[serde(default)]
     renames: Vec<Rename>,
+    /// Depois de um UNDO/REDO (F2-07): só as folhas com filhos que ainda não
+    /// acompanharam o pai. A origem já está no estado certo (um passo novo
+    /// nela apagaria o REDO) e uma aba cujo passo ligado foi refeito não
+    /// recebe passo novo (o REDO seguinte a reencontra igual).
+    #[serde(skip)]
+    remote_only: bool,
 }
 
 /// Uma troca de tag de pai: a tag antiga (designação efetiva) e a
@@ -185,6 +191,11 @@ fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
         }
     }
     s.settings = settings;
+}
+
+#[cfg(test)]
+pub(super) fn guid_for_test(doc: &Document, key: u64) -> String {
+    guid_of(doc, key)
 }
 
 #[cfg(test)]
@@ -400,6 +411,153 @@ impl OpenCADStudio {
         Ok(())
     }
 
+    /// AEAUDIT numa folha de projeto (F2-07): o pai de um filho pode estar em
+    /// outra folha. NO_PARENT fica só para o filho órfão, sem pai em nenhuma
+    /// folha (o que tem vínculo de GUID é reparado por AELIVEUPDATE e
+    /// AEPROJUPDATE).
+    pub(in crate::app::electrical) fn project_orphans(
+        &mut self,
+        i: usize,
+        snap: &drawing::Snapshot,
+        issues: &mut Vec<ocs_electrical::audit::Issue>,
+    ) {
+        let Some((session, _)) = self.live_project_sheet(i) else {
+            return;
+        };
+        let Ok(views) = self.live_views(session, Some(i)) else {
+            return;
+        };
+        let parents: HashSet<String> = views
+            .iter()
+            .flat_map(|v| {
+                v.snap
+                    .schematic
+                    .components
+                    .iter()
+                    .filter(|c| c.role == Role::Parent && !c.is_terminal() && !c.tag.is_empty())
+                    .map(|c| c.tag.to_ascii_uppercase())
+            })
+            .collect();
+        let mut local = snap.schematic.clone();
+        self.apply_live_settings(i, &mut local);
+        issues.retain(|x| {
+            x.code != "NO_PARENT"
+                || !x
+                    .key
+                    .and_then(|k| local.components.iter().find(|c| c.key == k))
+                    .is_some_and(|c| !c.tag.is_empty() && parents.contains(&c.tag.to_ascii_uppercase()))
+        });
+    }
+
+    /// F2-07: UNDO e REDO de uma troca de tag passam pela mesma verificação
+    /// prévia da troca direta. `entries` são as entradas que o passo vai
+    /// desfazer (ou refazer) do topo da pilha; a prévia do desenho depois do
+    /// passo diz quais pais trocam de tag. Se algum filho de outra folha não
+    /// puder acompanhar, o passo é recusado com a mesma mensagem e o histórico
+    /// fica onde estava (`None`). Senão, devolve as trocas, que
+    /// [`Self::electrical_history_done`] leva aos filhos depois do passo.
+    pub(in crate::app) fn electrical_history_allowed(
+        &mut self,
+        i: usize,
+        entries: usize,
+        undo: bool,
+    ) -> Option<Vec<(u64, String, String)>> {
+        if entries == 0 || self.live_project_sheet(i).is_none() {
+            return Some(vec![]);
+        }
+        let mut planned = {
+            let tab = &self.tabs[i];
+            let stack = if undo { &tab.history.undo_stack } else { &tab.history.redo_stack };
+            let top = &stack[stack.len().saturating_sub(entries)..];
+            let mut overrides: HashMap<document::Handle, Option<&EntityType>> = HashMap::new();
+            // Do topo para o fundo: vale o estado da entrada mais funda.
+            for snapshot in top.iter().rev() {
+                if let crate::app::tab_document::HistorySnapshot::Delta(d) = snapshot {
+                    for (handle, before, after) in &d.entities {
+                        overrides.insert(*handle, if undo { before } else { after }.as_deref());
+                    }
+                }
+            }
+            let doc = &tab.scene.session.document;
+            let inserts = overrides.iter().any(|(handle, e)| {
+                matches!(e, Some(EntityType::Insert(_))) || matches!(doc.get_entity(*handle), Some(EntityType::Insert(_)))
+            });
+            if !inserts {
+                return Some(vec![]);
+            }
+            drawing::read_with(doc, &overrides)
+        };
+        let mut now = self.electrical_snapshot(i);
+        self.apply_live_settings(i, &mut now.schematic);
+        self.apply_live_settings(i, &mut planned.schematic);
+        let renames: Vec<(u64, String, String)> = now
+            .schematic
+            .components
+            .iter()
+            .filter(|c| c.role == Role::Parent && !c.is_terminal() && !c.tag.is_empty())
+            .filter_map(|c| {
+                let next = planned.schematic.components.iter().find(|p| p.key == c.key && p.role == Role::Parent)?;
+                (!next.tag.is_empty() && !next.tag.eq_ignore_ascii_case(&c.tag))
+                    .then(|| (c.key, c.tag.clone(), next.tag.clone()))
+            })
+            .collect();
+        match self.project_retag_guard(i, &renames) {
+            Ok(()) => Some(renames),
+            Err(e) => {
+                self.el_error(e);
+                None
+            }
+        }
+    }
+
+    /// F2-07: depois de um UNDO/REDO que trocou tags de pais, os filhos das
+    /// outras folhas acompanham, como na troca direta. O passo ligado já
+    /// refeito numa aba não muda nada aqui; uma aba reaberta depois da troca
+    /// (sem passo ligado) e as folhas fechadas recebem a troca agora (estas
+    /// pela fila).
+    pub(in crate::app) fn electrical_history_done(&mut self, i: usize, renames: Vec<(u64, String, String)>) {
+        if renames.is_empty() || self.live_project_sheet(i).is_none() {
+            return;
+        }
+        let doc = &self.tabs[i].scene.session.document;
+        let mut intent = Intent {
+            renames: renames
+                .iter()
+                .map(|(key, old, _)| Rename {
+                    old: old.clone(),
+                    guid: guid_of(doc, *key),
+                    key: *key,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        intent.tags = renames
+            .iter()
+            .flat_map(|(_, old, new)| [old.to_ascii_uppercase(), new.to_ascii_uppercase()])
+            .collect();
+        intent.tags.sort();
+        intent.tags.dedup();
+        let tab = &self.tabs[i];
+        let key = (tab.id, tab.history.checkpoint.current_token());
+        // O passo ligado do UNDO/REDO pertence ao comando original: não o
+        // substituímos por este.
+        let linked = self.palettes.electrical.project.live_steps.get(&key).cloned();
+        intent.remote_only = true;
+        let mut result = Ok(());
+        self.el_request(i, |app| result = app.propagate_live(i, intent, None));
+        match linked {
+            Some(steps) => {
+                self.palettes.electrical.project.live_steps.insert(key, steps);
+            }
+            None => {
+                self.palettes.electrical.project.live_steps.remove(&key);
+            }
+        }
+        if let Err(e) = result {
+            self.el_error(e);
+        }
+    }
+
     /// Propaga só as trocas de tag de pais entre `old` e o desenho atual,
     /// quando a reconciliação automática não roda (Offline, Desativado ou
     /// propriedades do desenho).
@@ -507,7 +665,7 @@ impl OpenCADStudio {
         }
         let mut ops = vec![];
         for v in &views {
-            if !intent.relevant(&v.snap) {
+            if !intent.relevant(&v.snap) || (intent.remote_only && v.retagged.is_empty()) {
                 continue;
             }
             // A troca de tag do pai vale em qualquer modo do destino: o filho
@@ -592,7 +750,10 @@ impl OpenCADStudio {
             let Some(j) = v.tab else {
                 continue;
             };
-            if !intent.relevant(&v.snap) || self.tabs[j].edit_lock_conflict {
+            if !intent.relevant(&v.snap)
+                || self.tabs[j].edit_lock_conflict
+                || (intent.remote_only && (j == i || v.retagged.is_empty()))
+            {
                 continue;
             }
             if j != i
@@ -658,7 +819,9 @@ impl OpenCADStudio {
             } else {
                 tab.history.redo_stack.last()
             };
-            if tab.history.pending.is_some()
+            // Uma aba somente leitura nunca recebe derivação automática (F2-07).
+            if tab.edit_lock_conflict
+                || tab.history.pending.is_some()
                 || tab.active_cmd.is_some()
                 || tab.history.checkpoint.current_token() != expected
                 || !matches!(next.map(|s| s.label()), Some("AELIVEUPDATE" | "AESYNCWIRETYPE"))
@@ -712,35 +875,66 @@ impl OpenCADStudio {
             }
         }
         let s = &v.snap.schematic;
-        for c in s.components.iter().filter(|c| {
-            !c.is_terminal()
-                && (intent.tags.contains(&c.tag.to_ascii_uppercase()) || v.retagged.iter().any(|(k, _)| *k == c.key))
-        }) {
-            let mut locations = vec![];
+        // Os pais de `tag` em todas as folhas: (GUID do pai, contato, texto).
+        let parents_of = |tag: &str, role: Role| {
+            let mut found = vec![];
             for other in views {
                 let peer = &other.snap.schematic;
                 for p in peer
                     .components
                     .iter()
-                    .filter(|p| !p.is_terminal() && p.role != c.role && p.tag.eq_ignore_ascii_case(&c.tag))
+                    .filter(|p| !p.is_terminal() && p.role != role && p.tag.eq_ignore_ascii_case(tag))
                 {
                     let reference = peer.component_ref(p).map(|r| peer.settings.grid.text(r));
-                    let text =
-                        peer.settings
-                            .xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
-                    locations.push((p.contact, text));
+                    let text = peer.settings.xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
+                    let guid = other.guids.iter().find(|(_, k)| **k == p.key).map(|(g, _)| g.clone());
+                    found.push((guid, p.contact, text));
+                }
+            }
+            found
+        };
+        for c in s.components.iter().filter(|c| {
+            !c.is_terminal()
+                && (intent.tags.contains(&c.tag.to_ascii_uppercase()) || v.retagged.iter().any(|(k, _)| *k == c.key))
+        }) {
+            let mut locations = parents_of(&c.tag, c.role);
+            if c.role == Role::Child {
+                let entity = self.tabs[i].scene.session.document.get_entity(document::Handle::new(c.key)).cloned();
+                // F2-07: um filho cuja tag não tem pai em nenhuma folha, mas com
+                // vínculo de GUID a um pai existente, volta a seguir esse pai.
+                if locations.is_empty() {
+                    let linked = entity.as_ref().and_then(drawing::parent_link).and_then(|guid| {
+                        views.iter().find_map(|other| {
+                            let key = *other.guids.get(&guid)?;
+                            other.snap.schematic.components.iter().find(|p| p.key == key && p.role == Role::Parent)
+                        })
+                    });
+                    if let (Some(parent), Some(EntityType::Insert(ins))) = (linked, entity.as_ref()) {
+                        let value = drawing::child_tag_value(ins, &parent.tag, s.settings.combined_iec);
+                        self.live_attributes(i, c.key, &[("TAG2", value)]);
+                        locations = parents_of(&parent.tag, c.role);
+                    }
+                }
+                // O vínculo é gravado quando o filho tem um só pai no projeto.
+                if let [(Some(guid), _, _)] = locations.as_slice() {
+                    if let Some(mut e) = self.tabs[i].scene.session.document.get_entity(document::Handle::new(c.key)).cloned() {
+                        if drawing::set_parent_link(&mut e, guid) {
+                            self.el_undo(i, "AELIVEUPDATE");
+                            self.el_update(i, e);
+                        }
+                    }
                 }
             }
             let list = |contact| {
                 locations
                     .iter()
-                    .filter(|(k, _)| *k == contact)
-                    .map(|(_, v)| v.as_str())
+                    .filter(|(_, k, _)| *k == contact)
+                    .map(|(_, _, v)| v.as_str())
                     .collect::<Vec<_>>()
                     .join(",")
             };
             let attrs = if c.role == Role::Child {
-                vec![("XREF", locations.first().map(|p| p.1.clone()).unwrap_or_default())]
+                vec![("XREF", locations.first().map(|p| p.2.clone()).unwrap_or_default())]
             } else {
                 vec![
                     ("XREF", list(None)),
