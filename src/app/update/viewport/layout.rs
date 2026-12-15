@@ -844,3 +844,7 @@ impl OpenCADStudio {
         Task::none()
     }
 }
+
+#[cfg(test)]
+#[path = "layout_roundtrip_tests.rs"]
+mod layout_roundtrip_tests;

@@ -700,16 +700,27 @@ impl OpenCADStudio {
         if handles.is_empty() {
             return;
         }
+        let Ok(balloon_state) = crate::app::mechanical::expand_balloon_erase(self, i, &mut handles) else {
+            return;
+        };
         let handles = &handles[..];
         let remains: Vec<document::EntityType> = handles
             .iter()
             .filter_map(|h| self.tabs[i].scene.polyline_without_picked_segments(*h))
             .flatten()
             .collect();
-        // Erase is delta-safe unless a target is in a group (group cleanup
-        // rewrites document.objects).
-        let delta_safe = self.delta_erase_safe(i, handles);
+        // Group cleanup and balloon removal also change document.objects.
+        let delta_safe = balloon_state.is_none() && self.delta_erase_safe(i, handles);
         let pending = self.begin_undo(i, "ERASE", handles.len(), delta_safe);
+        if let Some(model) = balloon_state {
+            if let Err(error) = ocs_session::mechanical::store_document(&mut self.tabs[i].scene.session.document, &model) {
+                if let Some(pd) = pending {
+                    self.commit_undo_delta(i, pd);
+                }
+                self.command_line.push_error(&crate::app::mechanical::errors::text(&error.to_string()));
+                return;
+            }
+        }
         // Stash the erased entities so OOPS can restore them.
         self.copied.oops_cache = handles
             .iter()

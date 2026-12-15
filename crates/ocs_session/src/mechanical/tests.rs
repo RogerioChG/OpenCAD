@@ -266,7 +266,7 @@ fn described_part(session: &mut Session, code: &str, description: &str) {
 }
 
 #[test]
-fn new_parts_list_wrapped_descriptions_fit_their_cells_at_metric_text_height() {
+fn new_parts_list_descriptions_fit_their_cells_at_metric_text_height() {
     let mut session = Session::new();
     apply_metric_profile(&mut session).unwrap();
     described_part(&mut session, "CH-001", "Chapa de aço");
@@ -278,7 +278,8 @@ fn new_parts_list_wrapped_descriptions_fit_their_cells_at_metric_text_height() {
     let Some(EntityType::Table(table)) = session.document.get_entity(handle) else {
         panic!()
     };
-    assert!(table.columns.iter().all(|c| c.width == 25.));
+    assert!(table.columns.iter().all(|c| c.width >= 25.));
+    assert!(table.columns[2].width > 25.);
     assert_eq!(table.base_style.as_ref().unwrap().text_height, 2.5);
 }
 
@@ -293,13 +294,14 @@ fn newly_added_parts_list_row_fits_without_resizing_an_existing_custom_row() {
     };
     table.rows[1].height = 4.;
     let authored = table.rows[1].clone();
+    let widths = table.columns.clone();
     described_part(&mut session, "B", "Pino de ensaio");
     update(&mut session).unwrap();
     let Some(EntityType::Table(table)) = session.document.get_entity(handle) else {
         panic!()
     };
     assert_eq!(table.rows[1], authored);
-    assert!(table.columns.iter().all(|c| c.width == 25.));
+    assert_eq!(table.columns, widths);
     assert_table_cell_glyphs_fit(&session, handle, 2, 2);
 }
 
@@ -312,6 +314,8 @@ fn new_row_height_growth_invalidates_picture_when_projection_values_are_identica
     let Some(EntityType::Table(table)) = session.document.get_entity_mut(handle) else {
         panic!()
     };
+    // Reproduz uma coluna estreita já existente, com quebra obrigatória.
+    table.columns[2].width = 25.;
     table.rows[1].height = 6.;
     table.block_record_handle = Some(Handle::new(242));
     table.block_name = "*T2".into();
@@ -1174,5 +1178,246 @@ fn captured_update_late_corrupt_payload_aborts_real_first_repair_before_publicat
         assert_eq!(session.current_layout,layout);assert_eq!(session.active_viewport,viewport);
         assert_eq!(session.selection_set.selected,selected);assert_eq!(session.selection_set.selection_generation,selection_generation);
         assert!(!session.layer_table_dirty);assert!(rec.take_before_images().is_empty());
+    }
+}
+
+#[test]
+fn mechanical_sheet_keeps_physical_counts_and_paper_links_ac1032() {
+    use document::{Dwg, Dxf, DxfVersion, Format};
+    let mut s = Session::new();
+    s.document = Document::with_version(DxfVersion::AC1032);
+    apply_metric_profile(&mut s).unwrap();
+    let mut geometry = vec![];
+    for y in [0., 10., 20.] {
+        geometry.push(
+            s.document
+                .add_entity(EntityType::Line(Line::from_coords(0., y, 0., 10., y, 0.)))
+                .unwrap(),
+        );
+    }
+    let a = reference_part(&mut s, &[geometry[0]], input("A")).unwrap();
+    let b = reference_part(&mut s, &[geometry[1]], input("B")).unwrap();
+    add_view(&mut s, &a, &[geometry[2]]).unwrap();
+    s.document.add_layout("Folha").unwrap();
+    s.current_layout = "Folha".into();
+    let table =
+        create_parts_list_with_headers_captured(&mut s, [20., 90., 0.], HEADERS.map(str::to_owned))
+            .unwrap();
+    let mut paper = vec![table];
+    for (id, y) in [(&a, 10.), (&b, 30.)] {
+        let h = create_balloon_captured(&mut s, id, [5., y, 0.], [30., y, 0.]).unwrap();
+        paper.push(h);
+        paper.push(balloon::component(&s.document, h, 340).unwrap());
+        paper.push(balloon::component(&s.document, h, 341).unwrap());
+    }
+    set_item_number_captured(&mut s, &b, Some(12)).unwrap();
+    renumber_captured(&mut s).unwrap();
+    update_captured(&mut s).unwrap();
+    assert!(copy_occurrence(&mut s, &a, [10., 0., 0.]).is_err());
+    let state = model(&s);
+    assert_eq!(
+        (
+            state.occurrences.len(),
+            state.views.len(),
+            state.parts_lists.len(),
+            state.balloons.len()
+        ),
+        (2, 1, 1, 2)
+    );
+    let rows = bom(&s).unwrap();
+    assert_eq!(rows.iter().map(|r| r.quantity).collect::<Vec<_>>(), [1, 1]);
+    assert_eq!(rows.iter().find(|r| r.code == "B").unwrap().item_number, 12);
+    let check = |sheet: &Session| {
+        assert_eq!(model(sheet), state);
+        assert_eq!(bom(sheet).unwrap(), rows);
+        assert_eq!(audit(sheet).unwrap(), vec![]);
+        let owner = sheet
+            .find_layout(|name| name == "Folha")
+            .unwrap()
+            .1
+            .block_record;
+        assert_ne!(owner, sheet.document.header.model_space_block_handle);
+        for h in &paper {
+            assert_eq!(
+                sheet.document.get_entity(*h).unwrap().common().owner_handle,
+                owner
+            );
+        }
+        for h in &geometry {
+            assert_eq!(
+                sheet.document.get_entity(*h).unwrap().common().owner_handle,
+                sheet.document.header.model_space_block_handle
+            );
+        }
+        assert_eq!(
+            sheet
+                .document
+                .entities()
+                .filter(|e| matches!(e, EntityType::Table(_)))
+                .count(),
+            1
+        );
+        assert_eq!(occurrence_for_handle(sheet, geometry[2]).unwrap(), a);
+    };
+    check(&s);
+    for format in [&Dwg as &dyn Format, &Dxf] {
+        let mut reopened = Session::new();
+        reopened.document = s.document.clone();
+        for _ in 0..2 {
+            for entity in reopened.document.entities_mut() {
+                entity.common_mut().raw_record = None;
+            }
+            let (data, losses) = format.write(&reopened.document).unwrap();
+            assert!(losses.is_empty(), "{losses:?}");
+            let (doc, losses) = format.read(&data).unwrap();
+            assert!(losses.is_empty(), "{losses:?}");
+            assert_eq!(doc.version, DxfVersion::AC1032);
+            reopened.document = doc;
+            check(&reopened);
+            update_captured(&mut reopened).unwrap();
+            check(&reopened);
+        }
+    }
+}
+
+#[test]
+fn company_profile_guards_units_and_reuses_custom_resources() {
+    let mut s = Session::new();
+    s.document.header.insertion_units = 1;
+    let old = s.document.clone();
+    let profile = MechanicalProfile::company_metric();
+    assert!(apply_profile(&mut s, profile.clone()).is_err());
+    assert!(s.document == old);
+    s.document.header.insertion_units = 4;
+    apply_metric_profile(&mut s).unwrap();
+    let mut existing = document::tables::Layer::new("OCM_EMP_CONSTRUCTION");
+    existing.handle = s.document.allocate_handle();
+    existing.is_plottable = true;
+    s.document.layers.add(existing.clone()).unwrap();
+    apply_profile_captured(&mut s, profile.clone()).unwrap();
+    assert_eq!(s.document.layers.get(&existing.name), Some(&existing));
+    let before = s.document.clone();
+    assert!(construction_line(&mut s, [0.; 3], ConstructionDirection::Horizontal).is_err());
+    assert!(s.document == before);
+    assert!(!apply_profile_captured(&mut s, profile).unwrap());
+    assert!(s.document == before);
+    apply_metric_profile(&mut s).unwrap();
+    assert_eq!(model(&s).profile, Some(MechanicalProfile::metric()));
+    assert!(s.document.layers.contains(&existing.name));
+}
+
+#[test]
+fn center_and_construction_invalid_inputs_are_atomic() {
+    let mut s = Session::new();
+    let h = line(&mut s);
+    assert!(center_line(&mut s, [0.; 3], [1.; 3]).is_err());
+    apply_metric_profile(&mut s).unwrap();
+    let before = s.document.clone();
+    assert!(center_mark(&mut s, h).is_err());
+    assert!(center_line(&mut s, [0.; 3], [0.; 3]).is_err());
+    assert!(construction_line(&mut s, [0.; 3], ConstructionDirection::Through([0.; 3])).is_err());
+    assert!(construction_line(&mut s, [0.; 3], ConstructionDirection::Degrees(f64::NAN)).is_err());
+    assert!(s.document == before);
+}
+
+#[test]
+fn copy_rejects_paper_before_stale_list() {
+    let mut session = Session::new();
+    apply_metric_profile(&mut session).unwrap();
+    let (id, _) = part(&mut session, "P1");
+    create_parts_list(&mut session, [0.; 3]).unwrap();
+    part(&mut session, "P2");
+    assert!(!audit(&session).unwrap().is_empty());
+    session.current_layout = "Layout1".into();
+    let error = copy_occurrence(&mut session, &id, [10., 0., 0.]).unwrap_err();
+    assert!(error.to_string().contains("model space only"));
+}
+
+#[test]
+fn initial_list_widths_fit_translated_titles_and_values_through_update_and_io() {
+    use document::{Dwg, Dxf, DxfVersion, Format};
+    let pt = [
+        "Item",
+        "Código",
+        "Descrição",
+        "Material",
+        "Revisão",
+        "Variante",
+        "Quantidade",
+    ];
+    for headers in [HEADERS, pt] {
+        for profile in [
+            MechanicalProfile::metric(),
+            MechanicalProfile::company_metric(),
+        ] {
+            let mut s = Session::new();
+            s.document = Document::with_version(DxfVersion::AC1032);
+            apply_profile(&mut s, profile).unwrap();
+            described_part(&mut s, "CH-001", "Placa de fixação especial");
+            let h = create_parts_list_with_headers_captured(
+                &mut s,
+                [0.; 3],
+                headers.map(str::to_owned),
+            )
+            .unwrap();
+            let Some(EntityType::Table(t)) = s.document.get_entity_mut(h) else {
+                panic!()
+            };
+            assert!(t.columns[2].width > 25.);
+            if headers == pt {
+                assert!(t.columns[6].width > 25.);
+            }
+            t.columns[0].width = 39.;
+            let widths: Vec<_> = t.columns.iter().map(|c| c.width).collect();
+            let check = |s: &Session| {
+                let Some(EntityType::Table(t)) = s.document.get_entity(h) else {
+                    panic!()
+                };
+                assert_eq!(t.columns.len(), headers.len());
+                for (c, title) in headers.iter().enumerate() {
+                    assert_eq!(t.cell_text(0, c), Some(*title));
+                    assert!((t.columns[c].width - widths[c]).abs() < 1e-6);
+                    assert_table_cell_glyphs_fit(s, h, 0, c);
+                }
+                let wires = ocs_model::entities::table::tessellate_table(
+                    t,
+                    &s.document,
+                    false,
+                    [1.; 4],
+                    1.,
+                    1.,
+                    false,
+                );
+                let runs: Vec<_> = wires.iter().flat_map(|w| &w.searchable_text).collect();
+                for title in headers {
+                    assert!(
+                        runs.iter().any(|r| r.text == title),
+                        "cabeçalho quebrado {title} em {widths:?}"
+                    );
+                }
+                let mut y = None;
+                for word in ["Placa", "de", "fixação", "especial"] {
+                    let run = runs
+                        .iter()
+                        .find(|r| r.text.split_whitespace().any(|w| w == word))
+                        .unwrap();
+                    assert!((run.origin[1] - *y.get_or_insert(run.origin[1])).abs() < 1e-5);
+                }
+            };
+            check(&s);
+            update_captured(&mut s).unwrap();
+            check(&s);
+            for format in [&Dwg as &dyn Format, &Dxf] {
+                let (data, losses) = format.write(&s.document).unwrap();
+                assert!(losses.is_empty(), "{losses:?}");
+                let (doc, losses) = format.read(&data).unwrap();
+                assert!(losses.is_empty(), "{losses:?}");
+                let mut reopened = Session::new();
+                reopened.document = doc;
+                check(&reopened);
+                update_captured(&mut reopened).unwrap();
+                check(&reopened);
+            }
+        }
     }
 }

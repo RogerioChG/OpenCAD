@@ -7,6 +7,10 @@ use std::sync::OnceLock;
 pub struct MechanicalModule;
 pub const COMMANDS: &[&str] = &[
     "OCMSETUP",
+    "OCMCENTER",
+    "OCMCONSTRUCTION",
+    "OCMEDIT",
+    "OCMCOPY",
     "OCMPARTREF",
     "OCMPARTEDIT",
     "OCMVIEWREF",
@@ -57,6 +61,24 @@ impl CadModule for MechanicalModule {
                     tools: vec![tool!("OCMSETUP", "Mechanical Profile", "setup")],
                 },
                 RibbonGroup {
+                    title: "Mechanical Drawing",
+                    tools: vec![
+                        tool!("OCMCENTER", "Center Marks and Lines", "center"),
+                        tool!(
+                            "OCMCONSTRUCTION",
+                            "Mechanical Construction Line",
+                            "construction"
+                        ),
+                    ],
+                },
+                RibbonGroup {
+                    title: "Mechanical Editing",
+                    tools: vec![
+                        tool!("OCMEDIT", "Edit Mechanical Object", "edit"),
+                        tool!("OCMCOPY", "Copy Occurrence", "copy"),
+                    ],
+                },
+                RibbonGroup {
                     title: "Mechanical Parts",
                     tools: vec![
                         tool!("OCMPARTREF", "Part Reference", "partref"),
@@ -103,6 +125,7 @@ mod tests {
                 assert!(matches!(&tool.event, ModuleEvent::Command(command) if command == tool.id));
             }
         }
+        assert_eq!(shown.len(), 15);
         assert_eq!(shown.len(), COMMANDS.len());
         let names = crate::command::all_registered_command_names();
         for command in COMMANDS {

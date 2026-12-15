@@ -2,6 +2,7 @@
 use crate::command::{CadCommand, CmdOption, CmdResult, InputKind, SelectionGathering};
 use document::{EntityType, Handle};
 use glam::DVec3;
+use ocs_session::mechanical::ConstructionDirection;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -44,9 +45,21 @@ pub struct Apply {
     pub position: Option<[f64; 3]>,
     #[serde(default)]
     pub item_number: Option<u32>,
+    #[serde(default)]
+    pub company_metric: bool,
+    #[serde(default)]
+    pub direction: Option<ConstructionDirection>,
+}
+
+#[derive(Clone, Copy)]
+pub enum EditTarget {
+    Balloon(u64),
+    PartsList,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
+    Direction,
+    Angle,
     Select,
     Target,
     Field(usize),
@@ -61,6 +74,7 @@ pub struct MechanicalCommand {
     apply: Apply,
     step: Step,
     parts: BTreeMap<u64, PartFields>,
+    annotations: BTreeMap<u64, EditTarget>,
 }
 impl MechanicalCommand {
     pub fn new(
@@ -77,7 +91,9 @@ impl MechanicalCommand {
                     Step::Field(0)
                 }
             }
-            "OCMPARTEDIT" | "OCMBALLOON" | "OCMVIEWREF" | "OCMITEMNUMBER" => Step::Target,
+            "OCMCONSTRUCTION" => Step::Direction,
+            "OCMEDIT" | "OCMCENTER" | "OCMCOPY" | "OCMPARTEDIT" | "OCMBALLOON" | "OCMVIEWREF"
+            | "OCMITEMNUMBER" => Step::Target,
             "OCMPARTSLIST" => Step::Position,
             _ => Step::Confirm,
         };
@@ -85,6 +101,7 @@ impl MechanicalCommand {
             name,
             step,
             parts,
+            annotations: BTreeMap::new(),
             apply: Apply {
                 document,
                 command: name.into(),
@@ -98,15 +115,21 @@ impl MechanicalCommand {
                 anchor: None,
                 position: None,
                 item_number: None,
+                company_metric: false,
+                direction: None,
             },
         };
-        if step == Step::Target {
+        if step == Step::Target && !matches!(name, "OCMEDIT" | "OCMCENTER") {
             if let Some(h) = selected.iter().find(|h| cmd.parts.contains_key(&h.value())) {
                 cmd.target(*h);
             }
         }
         cmd
     }
+    pub fn set_edit_targets(&mut self, annotations: BTreeMap<u64, EditTarget>) {
+        self.annotations = annotations;
+    }
+
     fn dispatch(&self) -> CmdResult {
         CmdResult::Dispatch(format!(
             "_OCMAPPLY {}",
@@ -114,6 +137,33 @@ impl MechanicalCommand {
         ))
     }
     fn target(&mut self, h: Handle) -> CmdResult {
+        if self.name == "OCMCENTER" {
+            self.apply.target = Some(h.value());
+            return self.dispatch();
+        }
+        if self.name == "OCMEDIT" {
+            match self.annotations.get(&h.value()) {
+                Some(EditTarget::PartsList) => {
+                    self.apply.command = "OCMUPDATE".into();
+                    self.step = Step::Confirm;
+                    return CmdResult::NeedPoint;
+                }
+                Some(EditTarget::Balloon(part)) => {
+                    self.apply.command = "OCMITEMNUMBER".into();
+                    self.apply.target = Some(*part);
+                    self.step = Step::ItemNumber;
+                    return CmdResult::NeedPoint;
+                }
+                None if self.parts.contains_key(&h.value()) => {
+                    self.apply.command = "OCMPARTEDIT".into()
+                }
+                None => {
+                    return CmdResult::ReportError(
+                        crate::t!("This object has no editable mechanical reference.").into_owned(),
+                    )
+                }
+            }
+        }
         let Some(fields) = self.parts.get(&h.value()) else {
             return CmdResult::ReportError(
                 crate::t!("Select an existing mechanical part.").into_owned(),
@@ -121,7 +171,7 @@ impl MechanicalCommand {
         };
         self.apply.target = Some(h.value());
         self.apply.fields = fields.clone();
-        self.step = match self.name {
+        self.step = match self.apply.command.as_str() {
             "OCMPARTEDIT" => Step::Field(0),
             "OCMVIEWREF" => Step::Select,
             "OCMITEMNUMBER" => Step::ItemNumber,
@@ -156,6 +206,10 @@ impl CadCommand for MechanicalCommand {
     fn prompt(&self) -> String {
         let text = match self.step {
             Step::Select => crate::t!("Select mechanical geometry, then Enter (or type hexadecimal handles):").into_owned(),
+            Step::Direction => crate::t!("Choose a construction line [Horizontal/Vertical/Angle/Two points]:").into_owned(),
+            Step::Angle => crate::t!("Enter the construction angle in degrees:").into_owned(),
+            Step::Target if self.name=="OCMEDIT" => crate::t!("Select a mechanical part, balloon or parts list:").into_owned(),
+            Step::Target if self.name=="OCMCENTER" => crate::t!("Select a circle or arc, or choose [Line]:").into_owned(),
             Step::Target => crate::t!("Select an existing part reference (or type its hexadecimal handle):").into_owned(),
             Step::ItemNumber => crate::t!("Enter a fixed item number (positive integer), or 0 to release:").into_owned(),
             Step::Field(i) => {
@@ -165,10 +219,15 @@ impl CadCommand for MechanicalCommand {
                 };
                 format!("{label} <{}> {}", self.apply.fields.field(i), crate::t!("Enter keeps value; - clears optional field."))
             },
+            Step::Anchor if self.name=="OCMCOPY" => crate::t!("Specify the base point of the occurrence:").into_owned(),
+            Step::Position if self.name=="OCMCOPY" => crate::t!("Specify the destination point of the occurrence:").into_owned(),
+            Step::Anchor if self.name!="OCMBALLOON" => crate::t!("Specify the first point of the line:").into_owned(),
+            Step::Position if self.apply.direction.is_some() => crate::t!("Specify a point on the construction line:").into_owned(),
+            Step::Position if matches!(self.name,"OCMCENTER"|"OCMCONSTRUCTION") => crate::t!("Specify the second point of the line:").into_owned(),
             Step::Anchor => crate::t!("Specify balloon arrow point:").into_owned(),
             Step::Position if self.name == "OCMPARTSLIST" => crate::t!("Specify mechanical parts list insertion point:").into_owned(),
             Step::Position => crate::t!("Specify balloon text point:").into_owned(),
-            Step::Confirm if self.name == "OCMSETUP" => crate::t!("Apply the metric mechanical profile? Type METRIC to confirm (existing geometry is not scaled):").into_owned(),
+            Step::Confirm if self.name == "OCMSETUP" => crate::t!("Choose a profile in millimeters [METRIC/COMPANY] (existing geometry is not scaled):").into_owned(),
             Step::Confirm => crate::t!("Apply mechanical annotation changes? [Apply] (Esc cancels):").into_owned(),
         };
         format!("{}  {text}", self.name)
@@ -180,9 +239,21 @@ impl CadCommand for MechanicalCommand {
         }
     }
     fn options(&self) -> Vec<CmdOption> {
-        if self.step == Step::Confirm {
+        if self.step == Step::Direction {
+            vec![
+                CmdOption::new("Horizontal", "H"),
+                CmdOption::new("Vertical", "V"),
+                CmdOption::new("Angle", "A"),
+                CmdOption::new("Two points", "2P"),
+            ]
+        } else if self.step == Step::Target && self.name == "OCMCENTER" {
+            vec![CmdOption::new("Line", "LINE")]
+        } else if self.step == Step::Confirm {
             if self.name == "OCMSETUP" {
-                vec![CmdOption::new("Metric", "METRIC")]
+                vec![
+                    CmdOption::new("Metric", "METRIC"),
+                    CmdOption::new("Company metric", "COMPANY"),
+                ]
             } else {
                 vec![CmdOption::new("Apply", "APPLY")]
             }
@@ -208,6 +279,54 @@ impl CadCommand for MechanicalCommand {
                     crate::t!("Enter a whole item number from 0 to 4294967295.").into_owned(),
                 ),
             },
+            Step::Target
+                if self.name == "OCMCENTER"
+                    && matches!(
+                        text.trim().to_ascii_uppercase().as_str(),
+                        "L" | "LINE" | "LINHA"
+                    ) =>
+            {
+                self.step = Step::Anchor;
+                CmdResult::NeedPoint
+            }
+            Step::Direction => {
+                let direction = match text.trim().to_ascii_uppercase().as_str() {
+                    "H" | "HORIZONTAL" => ConstructionDirection::Horizontal,
+                    "V" | "VERTICAL" => ConstructionDirection::Vertical,
+                    "A" | "ANGLE" | "ANGULO" | "ÂNGULO" => {
+                        self.step = Step::Angle;
+                        return Some(CmdResult::NeedPoint);
+                    }
+                    "2P" | "2" | "TWO" | "TWO POINTS" | "DOIS PONTOS" => {
+                        self.step = Step::Anchor;
+                        return Some(CmdResult::NeedPoint);
+                    }
+                    _ => {
+                        return Some(CmdResult::ReportError(
+                            crate::t!("Choose H, V, A or 2P.").into_owned(),
+                        ))
+                    }
+                };
+                self.apply.direction = Some(direction);
+                self.step = Step::Position;
+                CmdResult::NeedPoint
+            }
+            Step::Angle => {
+                let Some(angle) = text
+                    .trim()
+                    .replace(',', ".")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|a| a.is_finite())
+                else {
+                    return Some(CmdResult::ReportError(
+                        crate::t!("Enter a finite angle in degrees.").into_owned(),
+                    ));
+                };
+                self.apply.direction = Some(ConstructionDirection::Degrees(angle));
+                self.step = Step::Position;
+                CmdResult::NeedPoint
+            }
             Step::Target => match u64::from_str_radix(text.trim(), 16) {
                 Ok(h) => self.target(Handle::new(h)),
                 Err(_) => CmdResult::ReportError(
@@ -226,6 +345,12 @@ impl CadCommand for MechanicalCommand {
                     }
                 }
                 CmdResult::NeedPoint
+            }
+            Step::Confirm
+                if self.name == "OCMSETUP" && text.trim().eq_ignore_ascii_case("COMPANY") =>
+            {
+                self.apply.company_metric = true;
+                self.dispatch()
             }
             Step::Confirm
                 if (self.name == "OCMSETUP" && text.trim().eq_ignore_ascii_case("METRIC"))
@@ -261,6 +386,9 @@ impl CadCommand for MechanicalCommand {
                 CmdResult::NeedPoint
             }
             Step::Position => {
+                if self.name == "OCMCONSTRUCTION" && self.apply.anchor.is_some() {
+                    self.apply.direction = Some(ConstructionDirection::Through(point.to_array()));
+                }
                 self.apply.position = Some(point.to_array());
                 self.dispatch()
             }
@@ -293,6 +421,15 @@ impl crate::command::PreviewExtras for MechanicalCommand {
         };
         if let Some(anchor) = self.apply.anchor {
             vec![line(DVec3::from_array(anchor), point)]
+        } else if let Some(direction) = self.apply.direction {
+            use document::entities::XLine;
+            let base = document::types::Vector3::new(point.x, point.y, point.z);
+            vec![EntityType::XLine(match direction {
+                ConstructionDirection::Horizontal => XLine::horizontal(base),
+                ConstructionDirection::Vertical => XLine::vertical(base),
+                ConstructionDirection::Degrees(a) => XLine::at_angle(base, a.to_radians()),
+                ConstructionDirection::Through(_) => return vec![],
+            })]
         } else {
             // Só a área de inserção; a sessão deriva a TABLE com estilo.
             let a = point;
@@ -380,5 +517,51 @@ mod tests {
             c.on_text_input("METRIC"),
             Some(CmdResult::Dispatch(_))
         ));
+    }
+
+    #[test]
+    fn construction_rejects_nonfinite_angle_and_cancel_never_dispatches() {
+        let mut c = MechanicalCommand::new("OCMCONSTRUCTION", 1, vec![], BTreeMap::new());
+        assert_eq!(
+            c.options()
+                .iter()
+                .map(|o| o.keyword.as_str())
+                .collect::<Vec<_>>(),
+            ["H", "V", "A", "2P"]
+        );
+        c.on_text_input("A");
+        assert!(matches!(
+            c.on_text_input("NaN"),
+            Some(CmdResult::ReportError(_))
+        ));
+        assert_eq!(c.step, Step::Angle);
+        c.on_text_input("22,5");
+        assert_eq!(
+            c.apply.direction,
+            Some(ConstructionDirection::Degrees(22.5))
+        );
+        assert!(matches!(c.on_escape(), CmdResult::Cancel));
+    }
+
+    #[test]
+    fn contextual_edit_rejects_unknown_and_routes_list_and_balloon_handles() {
+        for (target, expected, step) in [
+            (2, "OCMUPDATE", Step::Confirm),
+            (3, "OCMITEMNUMBER", Step::ItemNumber),
+        ] {
+            let mut c = MechanicalCommand::new("OCMEDIT", 1, vec![], BTreeMap::new());
+            c.set_edit_targets(BTreeMap::from([
+                (2, EditTarget::PartsList),
+                (3, EditTarget::Balloon(5)),
+            ]));
+            assert!(matches!(
+                c.on_text_input("A"),
+                Some(CmdResult::ReportError(_))
+            ));
+            assert_eq!(c.step, Step::Target);
+            c.on_entity_pick(Handle::new(target), DVec3::ZERO);
+            assert_eq!(c.apply.command, expected);
+            assert_eq!(c.step, step);
+        }
     }
 }

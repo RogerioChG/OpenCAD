@@ -137,6 +137,14 @@ impl Scene {
                         return false;
                     }
                     crate::scene::apply_default_page_setup(layout, &plot_style);
+                    layout.raw_plot_settings_codes = None;
+                    if self.session.current_layout == layout_name {
+                        let (xmin, ymin) = layout.min_limits;
+                        let (xmax, ymax) = layout.max_limits;
+                        let header = &mut self.session.document.header;
+                        header.paper_space_limits_min = document::types::Vector2::new(xmin, ymin);
+                        header.paper_space_limits_max = document::types::Vector2::new(xmax, ymax);
+                    }
                     // A sheet written for a layout never set up is not the
                     // page's; it is fitted to the page.
                     self.fit_layout_sheet(layout_name);

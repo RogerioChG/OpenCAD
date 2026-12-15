@@ -291,7 +291,6 @@ fn switch_language(
     result
 }
 
-#[cfg(target_arch = "wasm32")]
 pub fn active_language_tag() -> String {
     loader()
         .current_languages()
@@ -700,6 +699,26 @@ mod tests {
     use super::*;
     use rstest::rstest;
     use std::collections::BTreeSet;
+    #[test]
+    fn mechanical_creation_and_editing_use_both_catalogs() {
+        for language in Language::ALL.into_iter().filter(|l| *l != Language::System) {
+            let loader = FluentLanguageLoader::new("opencadstudio", "en-US".parse().unwrap());
+            load_language(&loader, language).unwrap();
+            for source in [
+                "Mechanical Drawing", "Mechanical Editing", "Center Marks and Lines",
+                "Mechanical Construction Line", "Edit Mechanical Object", "Copy Occurrence",
+                "Company metric", "This object has no editable mechanical reference.",
+                "Choose a profile in millimeters [METRIC/COMPANY] (existing geometry is not scaled):",
+            ] {
+                let (id, attr) = catalog_ids(source).unwrap();
+                assert_eq!(id, "mechanical-f1");
+                let label = loader.get_attr(id, attr);
+                assert!(!label.is_empty());
+                assert_eq!(label == source, language == Language::EnUs, "{source}");
+            }
+        }
+    }
+
 
     #[test]
     fn flip_frame_error_uses_each_locale_catalog() {

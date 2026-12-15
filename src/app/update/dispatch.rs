@@ -480,6 +480,7 @@ impl OpenCADStudio {
             Message::Script(msg) => self.update_script(msg),
             Message::LayerState(msg) => self.update_layer_state(msg),
             Message::LayerTranslator(msg) => self.update_layer_translator(msg),
+            Message::Help(msg) => self.update_help(msg),
             Message::ShortcutsPanel(msg) => self.update_shortcuts_panel(msg),
             Message::Layer(msg) => self.update_layer(msg),
             Message::OsWindow(msg) => self.update_os_window(msg),

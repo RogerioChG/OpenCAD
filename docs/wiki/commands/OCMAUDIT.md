@@ -6,7 +6,7 @@ ribbon: Mecânica › Verificação mecânica
 
 ## Uso
 
-Execute OCMAUDIT. Exibe códigos estáveis e handles dos objetos envolvidos, selecionando e aproximando os objetos localizáveis.
+Execute OCMAUDIT para listar os códigos e identificadores dos problemas. Cada objeto localizável indica a aba a que pertence. Se houver apenas uma aba envolvida, o comando abre essa aba e aproxima os objetos visíveis. Com problemas em várias abas, só seleciona os objetos visíveis da aba atual. Identificadores apagados aparecem apenas no diagnóstico.
 
 Inclui identidade duplicada, referência órfã, código ausente e lista desatualizada, além das verificações disponíveis no adaptador. É diagnóstico; não repara silenciosamente dados desconhecidos e não certifica uma fase inteira nem um formato de intercâmbio.
 

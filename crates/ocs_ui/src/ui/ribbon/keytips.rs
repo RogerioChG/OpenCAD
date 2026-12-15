@@ -362,6 +362,10 @@ pub(super) fn qat_codes(items: &[super::layout::QatItem]) -> Vec<Option<String>>
 const CODES: &[(&str, &str, &str)] = &[
     // Native mechanical tools (no reference-ribbon codes to preserve).
     ("mechanical", "OCMSETUP", "SP"),
+    ("mechanical", "OCMCENTER", "CE"),
+    ("mechanical", "OCMCONSTRUCTION", "CL"),
+    ("mechanical", "OCMEDIT", "ED"),
+    ("mechanical", "OCMCOPY", "CO"),
     ("mechanical", "OCMPARTREF", "PR"),
     ("mechanical", "OCMPARTEDIT", "PE"),
     ("mechanical", "OCMVIEWREF", "PV"),
@@ -1748,6 +1752,7 @@ mod tests {
         };
         let tips = ribbon.module_tips(index);
         let commands = crate::modules::mechanical::COMMANDS;
+        assert_eq!(commands.len(), 15);
         let tools: Vec<_> = tips
             .iter()
             .filter(|tip| commands.contains(&tip.target.as_ref()))

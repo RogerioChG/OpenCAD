@@ -4705,7 +4705,7 @@ bg={bg_ms:.1}ms n={view_count}"
         } else {
             base
         };
-        self.with_window_frame(top, covered)
+        self.with_window_frame(self.with_local_help(top), covered || self.local_help.is_some())
     }
 
     /// The window without a system frame: invisible edges to resize it by

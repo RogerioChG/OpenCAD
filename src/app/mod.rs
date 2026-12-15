@@ -134,6 +134,7 @@ mod measurement;
 mod model_ops;
 mod civil;
 mod electrical;
+mod local_help;
 mod mechanical;
 #[cfg(test)]
 mod civil_tests;
@@ -545,6 +546,7 @@ pub(crate) struct VpMaxState {
 }
 
 pub(super) struct OpenCADStudio {
+    local_help: Option<local_help::Help>,
     /// The application's run (`Lifecycle`).
     pub(crate) lifecycle: Lifecycle,
     /// Data extraction tables gone out of date (`ExtractionState`).
@@ -2824,6 +2826,7 @@ impl OpenCADStudio {
         // explicitly (File → New); we never auto-spawn Drawing1.
         let start_tab = DocumentTab::new_start();
         let mut app = Self {
+            local_help: None,
             lifecycle: Lifecycle {
                 headless: false,
                 read_only: false,

@@ -5,6 +5,8 @@ use glam::DVec3;
 
 #[path = "balloon_bounds_tests.rs"]
 mod balloon_bounds_tests;
+#[path = "f1_tests.rs"]
+mod f1_tests;
 
 #[path = "legacy_table_history_tests.rs"]
 mod legacy_table_history_tests;
@@ -321,6 +323,8 @@ fn mechanical_cancel_and_wrong_document_leave_state_unchanged() {
         anchor: None,
         position: None,
         item_number: None,
+        company_metric: false,
+        direction: None,
     };
     let _ = app.automation_op(r#"{"op":"new"}"#);
     let new_i = app.active_tab;
@@ -528,6 +532,12 @@ fn mechanical_parts_list_pt_br_headers_survive_update() {
             "Quantidade"
         ]
     );
+    let doc = &app.tabs[i].scene.session.document;
+    let Some(EntityType::Table(initial)) = doc.get_entity(table) else { panic!() };
+    assert!(initial.columns[6].width > 25.);
+    let wires = crate::entities::table::tessellate_table(initial, doc, false, [1.; 4], 1., 1., false);
+    assert!(wires.iter().flat_map(|wire| &wire.searchable_text).any(|run| run.text == "Quantidade"));
+    let widths = initial.columns.clone();
     // Um cabeçalho intencional do usuário é dado de apresentação, mantido pela atualização.
     app.push_undo_snapshot(i, "Custom mechanical header");
     let Some(EntityType::Table(t)) = app.tabs[i].scene.session.document.get_entity_mut(table)
@@ -541,6 +551,8 @@ fn mechanical_parts_list_pt_br_headers_survive_update() {
     text(&mut app, "APPLY");
     assert_eq!(headers(&app)[1], "Código interno");
     assert_eq!(headers(&app)[6], "Quantidade");
+    let Some(EntityType::Table(updated)) = app.tabs[i].scene.session.document.get_entity(table) else { panic!() };
+    assert_eq!(updated.columns, widths);
 }
 
 #[test]
@@ -882,7 +894,7 @@ fn mechanical_repaired_fill_uses_real_cells_and_baked_renderer_with_table_color_
 #[test]
 fn mechanical_capture_wrong_drawing_and_graph_scope_do_not_enable_extra_repair() {
     let mut app=genuine_7766_app();let i=app.active_tab;let before=app.tabs[i].scene.session.document.clone();let depth=app.tabs[i].history.undo_stack.len();
-    let request=Apply{document:app.tabs[i].id+1,command:"OCMUPDATE".into(),handles:vec![],target:None,fields:PartFields::default(),anchor:None,position:None,item_number:None};
+    let request=Apply{document:app.tabs[i].id+1,command:"OCMUPDATE".into(),handles:vec![],target:None,fields:PartFields::default(),anchor:None,position:None,item_number:None,company_metric:false,direction:None};
     let _=app.run_command_line(&format!("_OCMAPPLY {}",serde_json::to_string(&request).unwrap()));
     assert_eq!(app.tabs[i].scene.session.document,before);assert_eq!(app.tabs[i].history.undo_stack.len(),depth);assert!(app.tabs[i].history.pending.is_none());
     let payloads:Vec<_>=genuine_table_handles(&app).into_iter().map(|h|{

@@ -77,6 +77,25 @@ pub struct MechanicalProfile {
 }
 
 impl MechanicalProfile {
+    /// Sobrescrita empresarial em milímetros, com recursos independentes do perfil base.
+    pub fn company_metric() -> Self {
+        let mut profile = Self::metric();
+        profile.id = "OCS_COMPANY_METRIC".into();
+        profile.text_height = 3.5;
+        profile.arrow_size = 3.5;
+        for layer in &mut profile.layers {
+            layer.name = layer.name.replacen("OCM_", "OCM_EMP_", 1);
+        }
+        profile
+    }
+
+    pub fn layer_name(&self, role: LayerRole) -> Option<&str> {
+        self.layers
+            .iter()
+            .find(|layer| layer.role == role)
+            .map(|layer| layer.name.as_str())
+    }
+
     /// Padrões métricos iniciais de criação. Nenhuma conformidade normativa é afirmada.
     pub fn metric() -> Self {
         use LayerRole::*;

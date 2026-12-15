@@ -878,6 +878,16 @@ impl OpenCADStudio {
 
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         crate::sys::startup_times::update_tick();
+        if self.local_help.is_some() {
+            if matches!(msg, Message::CommandLine(CommandLineMsg::Escape))
+                || matches!(&msg, Message::Shortcut(ShortcutMsg::Pressed(key)) if key.rsplit('+').next() == Some("ESCAPE"))
+            {
+                return self.update_help(crate::ui::message::HelpMsg::Close);
+            }
+            if is_modal_blocked_key_msg(&msg) || matches!(msg, Message::CommandLine(_)) {
+                return Task::none();
+            }
+        }
         // Whatever makes another document active (switching, opening,
         // creating or closing a tab), the contextual ribbon tab follows that
         // document's selection.

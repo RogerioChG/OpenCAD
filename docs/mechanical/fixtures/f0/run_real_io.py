@@ -17,6 +17,10 @@ repo = source.parents[3]
 harness = Path(os.environ.get("OCS_F0_HARNESS_DIR", "/tmp/opencad-f0-io-harness"))
 harness.mkdir(parents=True, exist_ok=True)
 quote = lambda path: json.dumps(str(path))
+root_manifest = (repo / "Cargo.toml").read_text()
+# Usa a mesma dependência do codec que a raiz (a revisão muda nos merges do upstream).
+document_line = next(line for line in root_manifest.splitlines()
+                     if line.startswith("document = ") and "opencaddocument" in line)
 manifest = f'''[package]
 name = "opencad-f0-real-io-proof"
 version = "0.0.0"
@@ -28,7 +32,7 @@ ocs_io = {{ path = {quote(repo / "crates/ocs_io")} }}
 ocs_session = {{ path = {quote(repo / "crates/ocs_session")} }}
 ocs_mechanical = {{ path = {quote(repo / "crates/ocs_mechanical")} }}
 serde_json = "1"
-document = {{ package = "opencaddocument", git = "https://github.com/HakanSeven12/opencaddocument.git", rev = "78f2bc0290c30343117badc47340607285927048", features = ["serde", "mline-pilot"] }}
+{document_line}
 [[test]]
 name = "mechanical_f0_real_io"
 path = {quote(source / "io_harness.rs")}
@@ -36,7 +40,6 @@ path = {quote(source / "io_harness.rs")}
 # Preserva a resolução dos patches de codec/UI do checkout e os perfis de
 # compilação. Sem eles, o teste usaria outra fonte do iced e recompilaria as
 # dependências otimizadas do codec com outro perfil, apesar de copiar o Cargo.lock.
-root_manifest = (repo / "Cargo.toml").read_text()
 patch_start = root_manifest.index("[patch.")
 patch_end = root_manifest.index("[target.", patch_start)
 profile_start = root_manifest.index("[profile.dev]")

@@ -8,7 +8,17 @@ use crate::ui::messages::ArrowKey;
 
 
 #[derive(Debug, Clone)]
+pub enum HelpMsg {
+    Search(String),
+    Index(usize),
+    Open(String),
+    First,
+    Close,
+}
+
+#[derive(Debug, Clone)]
 pub enum Message {
+    Help(HelpMsg),
     /// The civil Create Points menu at the canvas's right edge.
     PointsMenu(crate::ui::points_menu::PointsMenuMsg),
     GraphicAttributes(crate::ui::window::graphic_attributes::GraphicAttributesMsg),

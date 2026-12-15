@@ -1,9 +1,23 @@
 //! Categorias de erro voltadas ao usuário; detalhes técnicos do adaptador ficam no log.
-pub(super) fn text(error: &str) -> String {
+pub(in crate::app) fn text(error: &str) -> String {
     log::warn!("Mechanical command: {error}");
     #[cfg(test)]
     eprintln!("MECHANICAL_TECHNICAL_ERROR {error}");
-    let message = if error.contains("already reserved")
+    let message = if error.contains("Select an XY circle") {
+        crate::t!("Select an XY circle or arc in the current space.")
+    } else if error.contains("distinct mechanical points") {
+        crate::t!("Specify two distinct points.")
+    } else if error.contains("Construction layer is plottable") {
+        crate::t!("Turn off plotting for the construction layer before drawing.")
+    } else if error.contains("Mechanical layer is locked") {
+        crate::t!("Unlock the mechanical layer before drawing.")
+    } else if error.contains("active viewport") {
+        crate::t!("Exit the viewport before drawing in paper space.")
+    } else if error.contains("model space only") || error.contains("source type or space is unsupported") {
+        crate::t!("Copy supported geometry and annotations in model space only.")
+    } else if error.contains("OCMSETUP") {
+        crate::t!("Run OCMSETUP to create the mechanical profile and its resources.")
+    } else if error.contains("already reserved")
         || error.contains("item number space exhausted")
     {
         crate::t!("The mechanical item number is reserved or unavailable. Choose another number.")

@@ -1264,7 +1264,7 @@ pub fn start_allowed(cmd: &str) -> bool {
                 .ends_with(".style_dialogs.dsd");
     is_spacemouse_command(cmd)
         || sheet_list
-        || matches!(verb, "OPEN" | "SCRIPT" | "SCR" | "FILEDIA" | "SDI" | "EXIT")
+        || matches!(verb, "OPEN" | "SCRIPT" | "SCR" | "FILEDIA" | "SDI" | "EXIT" | "HELP")
         || matches!(
             cmd,
             "NEW"
@@ -1277,7 +1277,6 @@ pub fn start_allowed(cmd: &str) -> bool {
             | "PLUGINS"
             | "PLUGINMANAGER"
             | "APPLOAD"
-            | "HELP"
             | "PERF"
             | "CUI"
             | "ALIASEDIT"

@@ -490,6 +490,9 @@ fn command_summaries_reach_the_catalog_in_pt_br() {
                 continue;
             }
             let name = path.file_stem().unwrap().to_string_lossy().to_ascii_uppercase();
+            if name.ends_with(".PT-BR") || name.ends_with(".EN-US") {
+                continue;
+            }
             let text = std::fs::read_to_string(&path).unwrap();
             // A mesma leitura do build.rs de ocs_commands.
             if let Some(summary) = text

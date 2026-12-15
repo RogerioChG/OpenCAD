@@ -6,8 +6,10 @@ ribbon: Mecânica › Documentação mecânica
 
 ## Uso
 
-1. Execute OCMPARTSLIST.
+1. No modelo ou em um layout, execute OCMPARTSLIST. Para inserir no papel, saia da viewport e indique o ponto no papel.
 2. Capture ou digite o ponto de inserção; Esc cancela.
+
+Na criação, cada coluna mede pelo menos 25 mm e se alarga conforme o cabeçalho e os valores iniciais.
 
 Cria entidade TABLE real com vínculo à BOM. A prévia é somente uma indicação aproximada de posição, não a tabela final. OCMUPDATE atualiza os valores; posicionamento, estilo e dimensões da tabela são preservados pelo adaptador no escopo suportado.
 

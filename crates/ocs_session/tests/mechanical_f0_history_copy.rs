@@ -565,6 +565,9 @@ fn cross_document_copy_resolves_content_conflicts_and_equal_numeric_handles() {
     let Some(EntityType::Table(source_table)) = source.document.get_entity_mut(table) else {
         panic!("source table")
     };
+    // A lista nova mede o conteúdo. Reproduza a largura autoral antiga para
+    // manter a prova de quebra e de preservação da largura durante a cópia.
+    source_table.set_uniform_column_width(25.0);
     source_table.rows[1].height = 13.0;
     let Some(EntityType::Table(destination_table)) = target.document.get_entity_mut(target_table)
     else {

@@ -8295,6 +8295,12 @@ struct CellTextExtent {
     anchor_shift: f64,
 }
 
+pub fn unwrapped_column_widths(table: &Table, document: &document::Document) -> Vec<f64> {
+    let mut widths = vec![0.0; table.columns.len()];
+    measure_cell_text(table, document, false, Some(&mut widths));
+    widths
+}
+
 /// Lays out the text of every text cell in its wrapped width. A cell
 /// whose text content is empty has no ink: no width, one text height.
 /// With `blank_cells`, a cell without any content counts as such an empty
@@ -8304,6 +8310,15 @@ fn cell_text_extents(
     table: &Table,
     document: &document::Document,
     blank_cells: bool,
+) -> Vec<CellTextExtent> {
+    measure_cell_text(table, document, blank_cells, None)
+}
+
+fn measure_cell_text(
+    table: &Table,
+    document: &document::Document,
+    blank_cells: bool,
+    mut unwrapped: Option<&mut [f64]>,
 ) -> Vec<CellTextExtent> {
     let blank = document::entities::table::CellContent::new();
     use document::entities::table::CellStylePropertyFlags as P;
@@ -8385,13 +8400,14 @@ fn cell_text_extents(
                 .sum::<f64>()
                 - side(P::MARGIN_LEFT)
                 - side(P::MARGIN_RIGHT);
+            let rect_w = if unwrapped.is_some() { 0.0 } else { width.max(0.0) as f32 };
             let layout_for = |v_anchor| layout_mtext(&MTextRenderOpts {
                 layer_color: None,
                 columns: Default::default(),
                 value: text,
                 insertion: [0.0; 3],
                 height: height as f32,
-                rect_w: width.max(0.0) as f32,
+                rect_w,
                 rotation: 0.0,
                 style: &resolved,
                 attach_h_anchor: 0.0,
@@ -8404,6 +8420,21 @@ fn cell_text_extents(
                 break_long_words: true,
             });
             let layout = layout_for(MTextVAnchor::Top);
+            if let Some(widths) = unwrapped.as_deref_mut() {
+                if ci == c1 && ci < widths.len() {
+                    let advance = layout.line_widths.iter().copied().fold(0.0, f32::max);
+                    let ink = layout.local_bounds[2] - layout.local_bounds[0];
+                    let sides = side(P::MARGIN_LEFT).max(height / 2.0)
+                        + side(P::MARGIN_RIGHT).max(height / 2.0);
+                    let pad = if crate::text::web_font::requires_shaping(text) {
+                        0.0
+                    } else {
+                        crate::text::glyph_quads::atlas_plane_pad(height)
+                    };
+                    widths[ci] = widths[ci].max(sides + f64::from(advance.max(ink)) + 2.0 * pad);
+                }
+                continue;
+            }
             let lines = layout.line_count.max(1) as f64;
             let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
             for run in &layout.strokes {

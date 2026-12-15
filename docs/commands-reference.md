@@ -1114,11 +1114,15 @@ Type a name to read it and be prompted for a new value (`OSMODE <4133>`). A dash
 
 ## Mechanical F1 — native mechanical documentation
 
-The Mechanical ribbon and command line use the same document-bound interactive commands. This increment supports a metric profile, explicit part references and a flat drawing BOM; it does not certify the full Mechanical F1 acceptance gate or ACM interoperability.
+The Mechanical ribbon and command line use the same document-bound interactive commands. This increment supports two metric profiles, explicit part references and a flat drawing BOM; it does not certify the full Mechanical F1 acceptance gate or ACM interoperability.
 
 | Command | Action |
 | --- | --- |
-| [`OCMSETUP`](wiki/commands/OCMSETUP.md) | Aplica o perfil mecânico métrico. |
+| [`OCMSETUP`](wiki/commands/OCMSETUP.md) | Escolhe o perfil métrico padrão ou empresarial. |
+| [`OCMCENTER`](wiki/commands/OCMCENTER.md) | Cria uma marca de centro ou uma linha de centro. |
+| [`OCMCONSTRUCTION`](wiki/commands/OCMCONSTRUCTION.md) | Traça uma linha de construção na camada não plotável do perfil. |
+| [`OCMEDIT`](wiki/commands/OCMEDIT.md) | Edita uma peça ou um balão ou atualiza a tabela de materiais. |
+| [`OCMCOPY`](wiki/commands/OCMCOPY.md) | Copia uma ocorrência física com deslocamento. |
 | [`OCMPARTREF`](wiki/commands/OCMPARTREF.md) | Identifica geometria existente como uma ocorrência física de peça. |
 | [`OCMPARTEDIT`](wiki/commands/OCMPARTEDIT.md) | Edita as propriedades da definição de peça de uma referência. |
 | [`OCMVIEWREF`](wiki/commands/OCMVIEWREF.md) | Associa geometria de uma vista adicional à mesma ocorrência física. |
@@ -1130,4 +1134,4 @@ The Mechanical ribbon and command line use the same document-bound interactive c
 | [`OCMAUDIT`](wiki/commands/OCMAUDIT.md) | Verifica referências, identidades e documentação mecânica. |
 | [`OCMUPDATE`](wiki/commands/OCMUPDATE.md) | Regenera os dados das listas e balões mecânicos. |
 
-Esc cancels before mutation. Confirmed changes use snapshot UNDO/REDO. OCMSETUP requires METRIC; OCMRENUMBER and OCMUPDATE require APPLY. Part fields accept spaces; Enter preserves a value and `-` clears optional fields. OCMITEMNUMBER accepts a positive fixed item number or 0 to release it; collisions are rejected atomically.
+Esc cancels before mutation. Confirmed changes use snapshot UNDO/REDO. OCMSETUP accepts METRIC or COMPANY. OCMRENUMBER and OCMUPDATE require APPLY. Part fields accept spaces; Enter preserves a value and `-` clears optional fields. OCMITEMNUMBER accepts a positive fixed item number or 0 to release it; collisions are rejected atomically.

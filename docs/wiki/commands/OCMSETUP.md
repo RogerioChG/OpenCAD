@@ -1,18 +1,16 @@
 ---
-summary: Aplica o perfil mecânico métrico.
+summary: Escolhe o perfil métrico padrão ou empresarial.
 related: OCMBOM, OCMUPDATE, OCMAUDIT
 ribbon: Mecânica › Preparação mecânica
 ---
 
 ## Uso
 
-1. Execute OCMSETUP.
-2. Confirme com o botão Metric ou digite METRIC. Enter ou Esc cancela.
+Execute OCMSETUP e escolha o perfil. Enter ou Esc cancela.
 
-Cria/reutiliza camadas e configuração métrica da sessão de forma idempotente. A geometria existente não é redimensionada: confirme a coerência das unidades do desenho antes de aplicar. Não há opção imperial nesta F1.
+- **METRIC** usa milímetros, camadas `OCM_*`, estilo `OCM_METRIC_1` e altura de texto de 2,5 mm.
+- **COMPANY** é uma sobrescrita empresarial em milímetros. Usa camadas `OCM_EMP_*`, estilo `OCM_EMP_1` e altura de texto de 3,5 mm.
 
-## Histórico e limites da F1
+Os dois perfis são autorais. A troca cria apenas os recursos ausentes e vale para novas entidades. As camadas e os estilos de objetos existentes permanecem como estavam. UNDO restaura o perfil anterior.
 
-Esc cancela a entrada sem alterar o desenho. As alterações confirmadas usam o histórico snapshot existente: UNDO e REDO abrangem entidades e metadados mecânicos do documento de origem. A faixa Mecânica e a linha de comando iniciam o mesmo fluxo; campos com espaços aceitam texto livre. Identificadores digitados são handles hexadecimais do desenho atual.
-
-A F1 trabalha com referências explícitas de geometria 2D e BOM plana do desenho. O perfil inicial é métrico autoral, sem declaração de conformidade normativa. Cópia/colagem genérica, blocos aninhados, projeto multifolha e interoperabilidade semântica ACM não são certificados por estes comandos. A prévia de lista é um retângulo de posicionamento aproximado; a de balão mostra a linha guia. O aplicativo visual não foi executado nesta entrega.
+Na primeira configuração, um desenho sem unidade passa a usar milímetros. Confirme antes se as medidas estão em milímetros. Unidades incompatíveis ou divergentes do perfil salvo impedem a aplicação. A geometria nunca é redimensionada.

@@ -1,6 +1,6 @@
 //! O enquadramento usa o posicionamento resolvido do TEXT e a geometria dos glifos do
 //! modelo, a mesma geometria usada na exibição. Sem renderizador, UI, IO nem ajuste por contagem de caracteres.
-use super::{marker_matches, storage, Balloon, MechanicalError};
+use super::{marker_matches, storage, Balloon, BalloonId, MechanicalDocument, MechanicalError};
 use document::entities::{
     Circle, Text, TextHorizontalAlignment as HA, TextVerticalAlignment as VA,
 };
@@ -149,7 +149,11 @@ pub(super) fn border_point(previous: Vector3, circle: &Circle) -> Result<Vector3
     Ok(point)
 }
 
-fn component(doc: &Document, text: Handle, code: i32) -> Result<Handle, MechanicalError> {
+pub(super) fn component(
+    doc: &Document,
+    text: Handle,
+    code: i32,
+) -> Result<Handle, MechanicalError> {
     let record = doc
         .xrecord(text, storage::DICTIONARY)
         .ok_or_else(|| MechanicalError::message("Balloon component inventory is missing"))?;
@@ -233,6 +237,26 @@ pub(super) fn refresh(doc: &mut Document, balloon: &Balloon) -> Result<(), Mecha
             .expect("validated balloon component") = replacement;
     }
     Ok(())
+}
+
+/// Somente o inventário do texto original autoriza tratar as três entidades como
+/// um balão. Uma cópia CAD com o mesmo ID nunca deve apagar o original.
+pub fn linked_balloons(
+    doc: &Document,
+    model: &MechanicalDocument,
+) -> Vec<(BalloonId, [Handle; 3])> {
+    model.balloons.iter().filter_map(|b| {
+        let text = Handle::new(b.entity_id);
+        let circle = component(doc, text, 340).ok()?;
+        let leader = component(doc, text, 341).ok()?;
+        (marker_matches(doc, text, "balloon", b.id.0)
+            && marker_matches(doc, circle, "balloon_component", b.id.0)
+            && marker_matches(doc, leader, "balloon_component", b.id.0)
+            && matches!(doc.get_entity(text),Some(EntityType::Text(_)))
+            && matches!(doc.get_entity(circle),Some(EntityType::Circle(_)))
+            && matches!(doc.get_entity(leader),Some(EntityType::Leader(l)) if l.annotation_handle == text))
+            .then_some((b.id,[text,circle,leader]))
+    }).collect()
 }
 
 #[cfg(test)]

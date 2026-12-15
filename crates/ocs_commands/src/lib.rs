@@ -9,6 +9,7 @@
 pub mod automation;
 pub mod command;
 pub mod entity_creation;
+pub mod help;
 pub mod loader;
 pub mod modules;
 pub mod output;

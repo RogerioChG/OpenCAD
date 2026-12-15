@@ -5,9 +5,11 @@
 
 mod balloon;
 mod copy;
+mod drawing;
 mod storage;
+pub use drawing::{center_line, center_mark, construction_line, ConstructionDirection};
 use crate::Session;
-pub use balloon::{balloon_text_bounds, BALLOON_TEXT_MARGIN_FACTOR};
+pub use balloon::{balloon_text_bounds, linked_balloons, BALLOON_TEXT_MARGIN_FACTOR};
 pub use copy::{copy_occurrence, copy_occurrence_between, OccurrenceCopy};
 use document::entities::{
     CellStyle, CellStylePropertyFlags, Circle, Leader, Table, TableRow, Text,
@@ -208,27 +210,64 @@ fn vec3(point: [f64; 3]) -> Result<Vector3, MechanicalError> {
     }
     Ok(Vector3::new(point[0], point[1], point[2]))
 }
-fn require_metric_graphics(
-    doc: &Document,
-    model: &MechanicalDocument,
-) -> Result<(), MechanicalError> {
-    if model.profile.as_ref() != Some(&MechanicalProfile::metric()) {
-        return Err(MechanicalError::message("Apply the supported metric profile with OCMSETUP before inserting a parts list or balloon; existing profile revisions require explicit migration"));
+fn style_name(profile: &MechanicalProfile) -> Result<&'static str, MechanicalError> {
+    if profile == &MechanicalProfile::metric() {
+        Ok("OCM_METRIC_1")
+    } else if profile == &MechanicalProfile::company_metric() {
+        Ok("OCM_EMP_1")
+    } else {
+        Err(MechanicalError::message(
+            "Existing mechanical profile/revision is preserved; explicit migration required",
+        ))
     }
-    if doc.header.insertion_units != 4 || doc.header.measurement != 1 {
-        return Err(MechanicalError::message("Drawing units differ from the persisted metric profile; restore millimeter units explicitly before creating mechanical annotations"));
-    }
-    if !doc.text_styles.contains("OCM_METRIC_1")
-        || !doc.dim_styles.contains("OCM_METRIC_1")
-        || !doc.layers.contains("OCM_PARTSLIST")
-        || !doc.layers.contains("OCM_BALLOON")
-    {
+}
+
+fn require_drawing_space(session: &Session) -> Result<(), MechanicalError> {
+    if session.active_viewport.is_some() {
         return Err(MechanicalError::message(
-            "Mechanical profile resources are missing; run OCMSETUP before inserting annotations",
+            "Exit the active viewport before drawing mechanical objects",
         ));
     }
     Ok(())
 }
+
+fn active_resources<'a>(
+    doc: &Document,
+    model: &'a MechanicalDocument,
+    role: LayerRole,
+) -> Result<(&'a MechanicalProfile, &'a str, &'static str), MechanicalError> {
+    let missing =
+        || MechanicalError::message("Mechanical profile resources are missing; run OCMSETUP");
+    let profile = model.profile.as_ref().ok_or_else(missing)?;
+    let style = style_name(profile)?;
+    if doc.header.insertion_units != 4 || doc.header.measurement != 1 {
+        return Err(MechanicalError::message(
+            "Drawing units differ from the persisted metric profile",
+        ));
+    }
+    let name = profile.layer_name(role).ok_or_else(missing)?;
+    let layer = doc.layers.get(name).ok_or_else(missing)?;
+    if layer.is_locked() {
+        return Err(MechanicalError::message("Mechanical layer is locked"));
+    }
+    if !doc.text_styles.contains(style)
+        || !doc.dim_styles.contains(style)
+        || [LayerRole::Balloon, LayerRole::PartsList]
+            .into_iter()
+            .any(|role| {
+                profile
+                    .layer_name(role)
+                    .is_none_or(|name| !doc.layers.contains(name))
+            })
+    {
+        return Err(missing());
+    }
+    if role == LayerRole::Construction && layer.is_plottable {
+        return Err(MechanicalError::message("Construction layer is plottable"));
+    }
+    Ok((profile, name, style))
+}
+
 fn properties(
     model: &MechanicalDocument,
     occurrence: OccurrenceId,
@@ -319,19 +358,33 @@ fn marker_matches(doc: &Document, handle: Handle, role: &str, id: u64) -> bool {
 }
 
 pub fn apply_metric_profile(session: &mut Session) -> Result<bool, MechanicalError> {
-    apply_metric_profile_impl(RepresentationPolicy::Legacy, session)
+    apply_profile(session, MechanicalProfile::metric())
 }
 pub fn apply_metric_profile_captured(session: &mut Session) -> Result<bool, MechanicalError> {
-    apply_metric_profile_impl(RepresentationPolicy::Authoring, session)
+    apply_profile_captured(session, MechanicalProfile::metric())
 }
-fn apply_metric_profile_impl(policy: RepresentationPolicy,session: &mut Session) -> Result<bool, MechanicalError> {
+pub fn apply_profile(
+    session: &mut Session,
+    profile: MechanicalProfile,
+) -> Result<bool, MechanicalError> {
+    apply_profile_impl(RepresentationPolicy::Legacy, session, profile)
+}
+pub fn apply_profile_captured(
+    session: &mut Session,
+    profile: MechanicalProfile,
+) -> Result<bool, MechanicalError> {
+    apply_profile_impl(RepresentationPolicy::Authoring, session, profile)
+}
+fn apply_profile_impl(
+    policy: RepresentationPolicy,
+    session: &mut Session,
+    profile: MechanicalProfile,
+) -> Result<bool, MechanicalError> {
     let before = session.document.snapshot_structure();
     transaction_with_policy(session, policy, |doc, model, _| {
-        let profile = MechanicalProfile::metric();
+        let style_id = style_name(&profile)?;
         if let Some(existing) = &model.profile {
-            if existing != &profile {
-                return Err(MechanicalError::message("Existing mechanical profile/revision is preserved; explicit migration required"));
-            }
+            style_name(existing)?;
             if doc.header.insertion_units != 4 || doc.header.measurement != 1 {
                 return Err(MechanicalError::message(
                     "Drawing units diverge from persisted metric profile",
@@ -343,7 +396,6 @@ fn apply_metric_profile_impl(policy: RepresentationPolicy,session: &mut Session)
                     "Drawing has other units; convert explicitly before applying metric profile",
                 ));
             }
-            model.apply_metric_profile();
             doc.header.insertion_units = 4;
             doc.header.measurement = 1;
         }
@@ -353,21 +405,22 @@ fn apply_metric_profile_impl(policy: RepresentationPolicy,session: &mut Session)
             }
             let mut layer = document::tables::Layer::new(&spec.name);
             layer.handle = doc.allocate_handle();
+            layer.is_plottable = spec.role != LayerRole::Construction;
             layer.color = document::Color::from_index(i16::from(spec.color_index));
             layer.line_weight =
                 document::LineWeight::from_value((spec.lineweight_mm * 100.0).round() as i16);
             doc.layers.add(layer).map_err(MechanicalError::from_error)?;
         }
-        if !doc.text_styles.contains("OCM_METRIC_1") {
-            let mut style = document::tables::TextStyle::new("OCM_METRIC_1");
+        if !doc.text_styles.contains(style_id) {
+            let mut style = document::tables::TextStyle::new(style_id);
             style.handle = doc.allocate_handle();
             style.last_height = profile.text_height;
             doc.text_styles
                 .add(style)
                 .map_err(MechanicalError::from_error)?;
         }
-        if !doc.dim_styles.contains("OCM_METRIC_1") {
-            let mut style = document::tables::DimStyle::new("OCM_METRIC_1");
+        if !doc.dim_styles.contains(style_id) {
+            let mut style = document::tables::DimStyle::new(style_id);
             style.handle = doc.allocate_handle();
             style.dimtxt = profile.text_height;
             style.dimasz = profile.arrow_size;
@@ -375,6 +428,7 @@ fn apply_metric_profile_impl(policy: RepresentationPolicy,session: &mut Session)
                 .add(style)
                 .map_err(MechanicalError::from_error)?;
         }
+        model.profile = Some(profile);
         Ok(())
     })?;
     Ok(before != session.document.snapshot_structure())
@@ -672,9 +726,10 @@ fn create_parts_list_with_headers_impl(policy: RepresentationPolicy,
     position: [f64; 3],
     headers: [String; 7],
 ) -> Result<Handle, MechanicalError> {
+    require_drawing_space(session)?;
     let point = vec3(position)?;
     transaction_with_policy(session, policy, |doc, model, layout| {
-        require_metric_graphics(doc, model)?;
+        let (profile, layer, style_id) = active_resources(doc, model, LayerRole::PartsList)?;
         let rows = model.try_bom()?;
         let mut table = Table::new(point, rows.len() + 1, 7);
         for (column, header) in headers.iter().enumerate() {
@@ -683,14 +738,19 @@ fn create_parts_list_with_headers_impl(policy: RepresentationPolicy,
         let mut style = CellStyle::new();
         style.property_flags =
             CellStylePropertyFlags::TEXT_HEIGHT | CellStylePropertyFlags::TEXT_STYLE;
-        style.text_height = model.profile.as_ref().map_or(2.5, |p| p.text_height);
-        style.text_style_name = "OCM_METRIC_1".into();
-        style.text_style_handle = doc.text_styles.get("OCM_METRIC_1").map(|s| s.handle);
+        style.text_height = profile.text_height;
+        style.text_style_name = style_id.into();
+        style.text_style_handle = doc.text_styles.get(style_id).map(|s| s.handle);
         table.base_style = Some(style);
-        table.common.layer = "OCM_PARTSLIST".into();
-        table.set_uniform_column_width(25.0);
+        table.common.layer = layer.into();
         table.set_uniform_row_height(6.0);
         write_table(&mut table, &rows, &[]);
+        // Só no nascimento da lista. A folga evita nova quebra pelo arredondamento
+        // de coordenadas em f32 na tela e preserva o mínimo anterior de 25 mm.
+        let widths = ocs_model::entities::table::unwrapped_column_widths(&table, doc);
+        for (column, width) in table.columns.iter_mut().zip(widths) {
+            column.width = (width + 0.1).max(25.0);
+        }
         let fresh: Vec<_> = (0..table.rows.len()).collect();
         fit_new_table_rows(&mut table, doc, &fresh);
         let handle = doc
@@ -726,29 +786,31 @@ fn create_balloon_impl(policy: RepresentationPolicy,
     position: [f64; 3],
 ) -> Result<Handle, MechanicalError> {
     let occurrence = parse_occurrence(occurrence_id)?;
+    require_drawing_space(session)?;
     let anchor = vec3(anchor)?;
     let position = vec3(position)?;
     transaction_with_policy(session, policy, |doc, model, layout| {
-        require_metric_graphics(doc, model)?;
+        let (profile, layer, style_id) = active_resources(doc, model, LayerRole::Balloon)?;
         let rows = model.try_bom()?;
         let row = rows
             .iter()
             .find(|r| r.occurrence_ids.contains(&occurrence))
             .ok_or_else(|| MechanicalError::message("Occurrence has no BOM item"))?;
-        let height = model.profile.as_ref().map_or(2.5, |p| p.text_height);
+        let height = profile.text_height;
         let mut text = Text::new();
         text.value = row.item_number.to_string();
         text.insertion_point = position;
         text.height = height;
-        text.style = "OCM_METRIC_1".into();
-        text.common.layer = "OCM_BALLOON".into();
+        text.style = style_id.into();
+        text.common.layer = layer.into();
         let mut circle = Circle::from_center_radius(position, height * 1.5);
-        circle.common.layer = "OCM_BALLOON".into();
+        circle.common.layer = layer.into();
         balloon::fit_label(doc, &mut text, &mut circle)?;
         let endpoint = balloon::border_point(anchor, &circle)?;
         let handle = doc
             .add_entity_to_layout(EntityType::Text(text), layout)
             .map_err(MechanicalError::from_error)?;
+        let leader_layer = layer.to_owned();
         let id = model.create_balloon_for_occurrence(occurrence, handle.value())?;
         stamp(doc, handle, "balloon", id.0)?;
         let circle = doc
@@ -756,9 +818,9 @@ fn create_balloon_impl(policy: RepresentationPolicy,
             .map_err(MechanicalError::from_error)?;
         stamp(doc, circle, "balloon_component", id.0)?;
         let mut leader = Leader::two_point(anchor, endpoint);
-        leader.common.layer = "OCM_BALLOON".into();
+        leader.common.layer = leader_layer;
         leader.annotation_handle = handle;
-        leader.dimension_style = "OCM_METRIC_1".into();
+        leader.dimension_style = style_id.into();
         leader.text_height = height;
         let leader = doc
             .add_entity_to_layout(EntityType::Leader(leader), layout)

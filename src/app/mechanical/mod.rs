@@ -1,15 +1,17 @@
 //! Camada de integração mecânica: operações diretas e síncronas da Session, vinculadas ao id de uma aba.
 use crate::app::{Message, OpenCADStudio};
-use crate::command::CadCommand;
+use crate::command::{CadCommand, CmdResult};
 use crate::modules::mechanical::{
-    interactive::{Apply, MechanicalCommand, PartFields},
+    interactive::{Apply, EditTarget, MechanicalCommand, PartFields},
     COMMANDS,
 };
 use document::Handle;
 use iced::Task;
 use ocs_session::mechanical;
-use std::collections::BTreeMap;
-mod errors;
+use std::collections::{BTreeMap, BTreeSet};
+pub(in crate::app) mod errors;
+mod erase;
+pub(in crate::app) use erase::expand_balloon_erase;
 
 fn fields(input: mechanical::PartInput) -> PartFields {
     PartFields {
@@ -36,16 +38,15 @@ fn start(app: &mut OpenCADStudio, text: &str, i: usize) -> Option<Task<Message>>
         .copied()
         .find(|name| text.eq_ignore_ascii_case(name))?;
     if matches!(name, "OCMBOM" | "OCMAUDIT") {
-        report(app, i, name);
-        return Some(Task::none());
+        return Some(report(app, i, name));
     }
     let session = &app.tabs[i].scene.session;
     let parts = if matches!(
         name,
-        "OCMPARTEDIT" | "OCMVIEWREF" | "OCMBALLOON" | "OCMITEMNUMBER"
+        "OCMEDIT" | "OCMCOPY" | "OCMPARTEDIT" | "OCMVIEWREF" | "OCMBALLOON" | "OCMITEMNUMBER"
     ) {
         match mechanical::part_inputs_by_handle(session) {
-            Ok(parts) if !parts.is_empty() => parts
+            Ok(parts) if !parts.is_empty() || name == "OCMEDIT" => parts
                 .into_iter()
                 .map(|(handle, p)| (handle.value(), fields(p)))
                 .collect(),
@@ -65,12 +66,70 @@ fn start(app: &mut OpenCADStudio, text: &str, i: usize) -> Option<Task<Message>>
     } else {
         BTreeMap::new()
     };
-    let cmd = MechanicalCommand::new(
-        name,
-        app.tabs[i].id,
-        app.tabs[i].scene.selected_handles_in_order(),
-        parts,
-    );
+    let selected = app.tabs[i].scene.selected_handles_in_order();
+    let first = selected.first().copied();
+    let mut cmd = MechanicalCommand::new(name, app.tabs[i].id, selected, parts);
+    if matches!(name, "OCMEDIT" | "OCMBALLOON") {
+        if let Ok(mechanical::LoadedDocument::Known(model)) =
+            mechanical::load_document(&session.document)
+        {
+            if name == "OCMEDIT" {
+                let mut targets = BTreeMap::new();
+                for list in &model.parts_lists {
+                    if matches!(
+                        session.document.get_entity(Handle::new(list.entity_id)),
+                        Some(document::EntityType::Table(_))
+                    ) {
+                        targets.insert(list.entity_id, EditTarget::PartsList);
+                    }
+                }
+                for (id, members) in mechanical::linked_balloons(&session.document, &model) {
+                    let part = model
+                        .balloons
+                        .iter()
+                        .find(|b| b.id == id)
+                        .and_then(|b| model.occurrences.iter().find(|o| o.id == b.occurrence_id))
+                        .and_then(|o| o.entity_ids.first());
+                    if let Some(&part) = part {
+                        targets.extend(members.map(|h| (h.value(), EditTarget::Balloon(part))));
+                    }
+                }
+                cmd.set_edit_targets(targets);
+            } else if session.current_layout != "Model" && session.active_viewport.is_none() {
+                // No papel a peça não é selecionável pela viewport. Liste um identificador por ocorrência.
+                app.command_line
+                    .push_output(&crate::t!("Part handle / Code / Description"));
+                for occurrence in &model.occurrences {
+                    let definition = model
+                        .definitions
+                        .iter()
+                        .find(|d| d.id == occurrence.definition_id);
+                    let handle = occurrence
+                        .entity_ids
+                        .iter()
+                        .find(|&&h| session.document.get_entity(Handle::new(h)).is_some());
+                    if let (Some(h), Some(d)) = (handle, definition) {
+                        app.command_line.push_output(&format!(
+                            "{h:X} / {} / {}",
+                            d.properties.code, d.properties.description
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    if matches!(name, "OCMEDIT" | "OCMCENTER") {
+        if let Some(h) = first {
+            match cmd.on_entity_pick(h, glam::DVec3::ZERO) {
+                CmdResult::Dispatch(line) => return apply(app, &line, i),
+                CmdResult::ReportError(error) => {
+                    app.command_line.push_error(&error);
+                    return Some(Task::none());
+                }
+                _ => {}
+            }
+        }
+    }
     if name == "OCMVIEWREF" {
         // A referência de origem já foi capturada. Reúna só a geometria da nova vista.
         app.tabs[i].scene.replace_selection_exact(&[]);
@@ -79,9 +138,11 @@ fn start(app: &mut OpenCADStudio, text: &str, i: usize) -> Option<Task<Message>>
     app.tabs[i].active_cmd = Some(Box::new(cmd));
     Some(app.finish_dispatch(text))
 }
+
 inventory::submit!(crate::app::commands::AppCommandStart::new(COMMANDS, start));
 
-fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
+fn report(app: &mut OpenCADStudio, i: usize, name: &str) -> Task<Message> {
+    let mut task = Task::none();
     let result: Result<Vec<String>, String> = if name == "OCMBOM" {
         mechanical::bom(&app.tabs[i].scene.session)
             .map(|rows| {
@@ -107,7 +168,12 @@ fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
     } else {
         mechanical::audit(&app.tabs[i].scene.session)
             .map(|diagnostics| {
-                let mut handles = vec![];
+                let scene = &app.tabs[i].scene;
+                let layouts: BTreeMap<_, _> = scene.layout_names().into_iter()
+                    .map(|name| (scene.layout_block_handle(&name), name))
+                    .filter(|(owner, _)| owner.is_valid())
+                    .collect();
+                let mut by_layout: BTreeMap<String, BTreeSet<Handle>> = BTreeMap::new();
                 let mut lines = vec![];
                 for d in diagnostics {
                     let label = match d.code.as_str() {
@@ -132,10 +198,19 @@ fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
                     let locations = d
                         .handles
                         .iter()
-                        .map(|h| format!("{:X}", h.value()))
+                        .map(|&h| {
+                            let label = format!("{:X}", h.value());
+                            let Some(entity) = scene.session.document.get_entity(h) else {
+                                return label;
+                            };
+                            let Some(name) = layouts.get(&entity.common().owner_handle) else {
+                                return label;
+                            };
+                            by_layout.entry(name.clone()).or_default().insert(h);
+                            format!("{label} ({name})")
+                        })
                         .collect::<Vec<_>>()
                         .join(", ");
-                    handles.extend(d.handles);
                     lines.push(format!("{}  {label} [{}]", d.code, locations));
                 }
                 if lines.is_empty() {
@@ -144,10 +219,32 @@ fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
                             .into_owned(),
                     );
                 }
-                if !handles.is_empty() {
-                    app.tabs[i].scene.select_entities(&handles);
-                    app.tabs[i].scene.zoom_to_entities(&handles);
+                // A seleção exata evita que grupos ou chamadas tragam entidades de outra aba.
+                if by_layout.len() == 1 && app.tabs[i].active_block_edit.is_none() {
+                    let target = by_layout.keys().next().unwrap();
+                    if scene.session.current_layout != *target || scene.session.active_viewport.is_some() {
+                        task = app.on_layout_switch(target.clone());
+                    }
                 }
+                let scene = &mut app.tabs[i].scene;
+                let mut handles = vec![];
+                if scene.block_edit.block_edit_block.is_none() && scene.session.active_viewport.is_none() {
+                    let walk = scene.current_space_walk_visible();
+                    let scale = scene.displayed_annotation_scale_handle();
+                    if let Some(candidates) = by_layout.get(&scene.session.current_layout) {
+                        handles.extend(candidates.iter().copied().filter(|&h| {
+                            scene.entity_belongs_to_active_space(h)
+                                && scene.session.document.get_entity(h).is_some_and(|entity| {
+                                    scene.entity_visible_for_offscreen(entity, false, scale, walk.as_ref(), None)
+                                })
+                        }));
+                    }
+                }
+                scene.replace_selection_exact(&handles);
+                if !handles.is_empty() {
+                    scene.zoom_to_entities(&handles);
+                }
+                app.refresh_properties();
                 lines
             })
             .map_err(|e| e.to_string())
@@ -160,9 +257,15 @@ fn report(app: &mut OpenCADStudio, i: usize, name: &str) {
         }
         Err(e) => app.command_line.push_error(&errors::text(&e)),
     }
+    task
 }
 
-fn apply_operation(app: &mut OpenCADStudio, i: usize, request: Apply, captured: bool) -> Result<Option<mechanical::RepresentationReport>, String> {
+fn apply_operation(
+    app: &mut OpenCADStudio,
+    i: usize,
+    request: Apply,
+    captured: bool,
+) -> Result<Option<mechanical::RepresentationReport>, String> {
     if request.document != app.tabs[i].id {
         return Err(crate::t!("The mechanical command belongs to another drawing.").into_owned());
     }
@@ -181,19 +284,76 @@ fn apply_operation(app: &mut OpenCADStudio, i: usize, request: Apply, captured: 
             .ok_or_else(|| crate::t!("Specify a finite mechanical insertion point.").into_owned())
     };
     let result = match request.command.as_str() {
-        "OCMSETUP" => (if captured { mechanical::apply_metric_profile_captured } else { mechanical::apply_metric_profile })(session).map(|_| ()),
-        "OCMPARTREF" => {
-            (if captured { mechanical::reference_part_captured } else { mechanical::reference_part })(session, &handles, input(request.fields)).map(|_| ())
+        "OCMSETUP" => {
+            let profile = if request.company_metric {
+                mechanical::MechanicalProfile::company_metric()
+            } else {
+                mechanical::MechanicalProfile::metric()
+            };
+            (if captured {
+                mechanical::apply_profile_captured
+            } else {
+                mechanical::apply_profile
+            })(session, profile)
+            .map(|_| ())
         }
+        "OCMCOPY" => {
+            let id = occurrence(session)?;
+            let base = request.anchor.ok_or("Missing base point")?;
+            let dest = position()?;
+            let offset = std::array::from_fn(|axis| dest[axis] - base[axis]);
+            if offset == [0.; 3] {
+                return Err("Specify distinct mechanical points".into());
+            }
+            mechanical::copy_occurrence(session, &id, offset).map(|_| ())
+        }
+        "OCMCENTER" => if let Some(h) = request.target {
+            mechanical::center_mark(session, Handle::new(h))
+        } else {
+            mechanical::center_line(
+                session,
+                request.anchor.ok_or("Missing first point")?,
+                position()?,
+            )
+        }
+        .map(|_| ()),
+        "OCMCONSTRUCTION" => {
+            let base = request.anchor.unwrap_or(position()?);
+            mechanical::construction_line(
+                session,
+                base,
+                request.direction.ok_or("Missing construction direction")?,
+            )
+            .map(|_| ())
+        }
+        "OCMPARTREF" => (if captured {
+            mechanical::reference_part_captured
+        } else {
+            mechanical::reference_part
+        })(session, &handles, input(request.fields))
+        .map(|_| ()),
         "OCMPARTEDIT" => {
             let id = occurrence(session)?;
-            (if captured { mechanical::edit_part_captured } else { mechanical::edit_part })(session, &id, input(request.fields))
+            (if captured {
+                mechanical::edit_part_captured
+            } else {
+                mechanical::edit_part
+            })(session, &id, input(request.fields))
         }
         "OCMVIEWREF" => {
             let id = occurrence(session)?;
-            (if captured { mechanical::add_view_captured } else { mechanical::add_view })(session, &id, &handles).map(|_| ())
+            (if captured {
+                mechanical::add_view_captured
+            } else {
+                mechanical::add_view
+            })(session, &id, &handles)
+            .map(|_| ())
         }
-        "OCMPARTSLIST" => (if captured { mechanical::create_parts_list_with_headers_captured } else { mechanical::create_parts_list_with_headers })(
+        "OCMPARTSLIST" => (if captured {
+            mechanical::create_parts_list_with_headers_captured
+        } else {
+            mechanical::create_parts_list_with_headers
+        })(
             session,
             position()?,
             [
@@ -214,14 +374,31 @@ fn apply_operation(app: &mut OpenCADStudio, i: usize, request: Apply, captured: 
                 .anchor
                 .filter(|p| p.iter().all(|v| v.is_finite()))
                 .ok_or_else(|| crate::t!("Specify a finite balloon arrow point.").into_owned())?;
-            (if captured { mechanical::create_balloon_captured } else { mechanical::create_balloon })(session, &id, anchor, position()?).map(|_| ())
+            (if captured {
+                mechanical::create_balloon_captured
+            } else {
+                mechanical::create_balloon
+            })(session, &id, anchor, position()?)
+            .map(|_| ())
         }
-        "OCMRENUMBER" => (if captured { mechanical::renumber_captured } else { mechanical::renumber })(session),
+        "OCMRENUMBER" => (if captured {
+            mechanical::renumber_captured
+        } else {
+            mechanical::renumber
+        })(session),
         "OCMITEMNUMBER" => {
             let id = occurrence(session)?;
-            (if captured { mechanical::set_item_number_captured } else { mechanical::set_item_number })(session, &id, request.item_number)
+            (if captured {
+                mechanical::set_item_number_captured
+            } else {
+                mechanical::set_item_number
+            })(session, &id, request.item_number)
         }
-        "OCMUPDATE" if captured => return mechanical::update_captured(session).map(Some).map_err(|e| e.to_string()),
+        "OCMUPDATE" if captured => {
+            return mechanical::update_captured(session)
+                .map(Some)
+                .map_err(|e| e.to_string())
+        }
         "OCMUPDATE" => mechanical::update(session),
         _ => return Err(crate::t!("Unknown mechanical operation.").into_owned()),
     };

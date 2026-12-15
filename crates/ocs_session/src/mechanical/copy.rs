@@ -38,6 +38,7 @@ pub fn copy_occurrence(
     occurrence_id: &str,
     offset: [f64; 3],
 ) -> Result<OccurrenceCopy, MechanicalError> {
+    ensure_model_space(session)?;
     ensure_clean(session)?;
     let source = session.document.clone();
     copy_document(&source, session, occurrence_id, offset, true)
@@ -53,9 +54,19 @@ pub fn copy_occurrence_between(
     occurrence_id: &str,
     offset: [f64; 3],
 ) -> Result<OccurrenceCopy, MechanicalError> {
+    ensure_model_space(target)?;
     ensure_clean(source)?;
     ensure_clean(target)?;
     copy_document(&source.document, target, occurrence_id, offset, false)
+}
+
+fn ensure_model_space(target: &Session) -> Result<(), MechanicalError> {
+    if target.current_layout != "Model" || target.active_viewport.is_some() {
+        return Err(MechanicalError::message(
+            "Mechanical occurrence copy supports model space only",
+        ));
+    }
+    Ok(())
 }
 
 fn ensure_clean(session: &Session) -> Result<(), MechanicalError> {
@@ -167,11 +178,6 @@ fn copy_document(
     if !offset.iter().all(|value| value.is_finite()) {
         return Err(MechanicalError::message(
             "Mechanical copy translation must be finite",
-        ));
-    }
-    if target.current_layout != "Model" || target.active_viewport.is_some() {
-        return Err(MechanicalError::message(
-            "Mechanical occurrence copy supports model space only",
         ));
     }
     let source_model = super::storage::known(source)?;
