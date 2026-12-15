@@ -52,6 +52,137 @@ impl Definition {
     }
 }
 
+/// Chave do manifesto com o estilo gráfico das camadas publicadas (F2-04).
+pub(super) const PROJECT_WIRE_LAYERS: &str = "OCS_PROJECT_WIRELAYERS";
+
+impl Definition {
+    /// O estilo gráfico da camada (cor, tipo e espessura de linha, descrição,
+    /// plotagem e transparência) e o padrão do tipo de linha usado, em JSON,
+    /// para que uma folha nova sem modelo receba a mesma camada publicada.
+    /// Um tipo de linha complexo (com texto ou forma) não é levado: a folha
+    /// nova usa o seu, se já o tiver.
+    pub fn style(&self) -> serde_json::Value {
+        let layer = &self.source.rows[0].layer;
+        let color = match layer.color {
+            document::types::Color::Index(n) => serde_json::json!({ "aci": n }),
+            document::types::Color::Rgb { r, g, b } => serde_json::json!({ "rgb": [r, g, b] }),
+            _ => serde_json::Value::Null,
+        };
+        let linetype = self
+            .source
+            .linetypes
+            .iter()
+            .find(|lt| lt.name.eq_ignore_ascii_case(&layer.line_type))
+            .filter(|lt| lt.elements.iter().all(|e| e.complex.is_none()))
+            .map(|lt| {
+                serde_json::json!({
+                    "name": lt.name,
+                    "description": lt.description,
+                    "elements": lt.elements.iter().map(|e| e.length).collect::<Vec<_>>(),
+                    "pattern_length": lt.pattern_length,
+                })
+            });
+        let transparency = match layer.transparency {
+            document::types::Transparency::Explicit(n) => serde_json::json!(n),
+            _ => serde_json::Value::Null,
+        };
+        serde_json::json!({
+            "name": self.name,
+            "color": color,
+            "line_type": layer.line_type,
+            "line_weight": layer.line_weight.value(),
+            "description": layer.description,
+            "plottable": layer.is_plottable,
+            "transparency": transparency,
+            "linetype": linetype,
+        })
+    }
+}
+
+/// Junta os estilos publicados ao valor atual do manifesto, substituindo as
+/// camadas de mesmo nome (sem distinção de maiúsculas).
+pub(super) fn merge_layer_styles(current: Option<&str>, styles: Vec<serde_json::Value>) -> String {
+    let mut list: Vec<serde_json::Value> =
+        current.and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+    let name = |v: &serde_json::Value| v["name"].as_str().unwrap_or_default().to_ascii_uppercase();
+    for style in styles {
+        list.retain(|v| name(v) != name(&style));
+        list.push(style);
+    }
+    serde_json::Value::Array(list).to_string()
+}
+
+/// Cria ou sobrescreve as camadas descritas por [`PROJECT_WIRE_LAYERS`] no
+/// desenho, trazendo o tipo de linha que faltar. Um valor ilegível é erro.
+pub(super) fn apply_layer_styles(doc: &mut Document, value: &str) -> Result<(), String> {
+    use document::tables::{Layer, LineType, LineTypeElement};
+    use document::types::{Color, LineWeight, Transparency};
+    let list: Vec<serde_json::Value> = serde_json::from_str(value).map_err(|e| e.to_string())?;
+    let mut rows = vec![];
+    let mut linetypes = vec![];
+    for v in &list {
+        let Some(name) = v["name"].as_str().filter(|n| !n.trim().is_empty()) else {
+            continue;
+        };
+        let mut layer = Layer::new(name);
+        if let Some(n) = v["color"]["aci"].as_u64() {
+            layer.color = Color::from_index(n as i16);
+        } else if let Some([r, g, b]) = v["color"]["rgb"].as_array().map(|a| a.as_slice()) {
+            let c = |x: &serde_json::Value| x.as_u64().unwrap_or(0) as u8;
+            layer.color = Color::Rgb { r: c(r), g: c(g), b: c(b) };
+        }
+        if let Some(lt) = v["linetype"].as_object() {
+            let mut t = LineType::new(lt["name"].as_str().unwrap_or_default());
+            t.description = lt["description"].as_str().unwrap_or_default().into();
+            t.elements = lt["elements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_f64())
+                .map(|length| LineTypeElement { length, complex: None })
+                .collect();
+            t.pattern_length = lt["pattern_length"].as_f64().unwrap_or_default();
+            if !t.name.is_empty() {
+                linetypes.push(t);
+            }
+        }
+        let line_type = v["line_type"].as_str().unwrap_or("Continuous");
+        // Sem a definição do tipo de linha, a camada fica contínua.
+        layer.line_type = if doc.line_types.contains(line_type)
+            || linetypes.iter().any(|t| t.name.eq_ignore_ascii_case(line_type))
+        {
+            line_type.into()
+        } else {
+            "Continuous".into()
+        };
+        layer.line_weight = LineWeight::from_value(v["line_weight"].as_i64().unwrap_or(-3) as i16);
+        layer.description = v["description"].as_str().unwrap_or_default().into();
+        layer.is_plottable = v["plottable"].as_bool().unwrap_or(true);
+        if let Some(n) = v["transparency"].as_u64() {
+            layer.transparency = Transparency::Explicit(n as u8);
+        }
+        rows.push(ImportRow {
+            layer,
+            ticked: true,
+            exists: false,
+            differs: vec![],
+        });
+    }
+    let state = LayerImportState {
+        source: String::new(),
+        rows,
+        linetypes,
+        linetype_styles: vec![],
+        on_conflict: OnConflict::Overwrite,
+        search: String::new(),
+        bring_groups: false,
+        groups: vec![],
+        filters: vec![],
+    };
+    layer_import::import_layers(doc, &state);
+    Ok(())
+}
+
 /// Índices compartilhados por todas as setas desta leitura. A rede lógica
 /// fornece o número e a física limita a alteração de camada ao lado de destino.
 #[derive(Debug, Default)]

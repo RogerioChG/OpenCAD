@@ -356,6 +356,18 @@ impl OpenCADStudio {
                 .collect::<Vec<_>>()
                 .join(";");
             next.defaults.insert("OCS_PROJECT_WIRETYPES".into(), types);
+            // O estilo gráfico completo acompanha o cadastro, para a folha nova
+            // sem modelo ficar igual às existentes (F2-04).
+            let styles = intent
+                .layers
+                .iter()
+                .filter_map(|name| src.definitions.get(name).map(|d| d.style()))
+                .collect();
+            let merged = super::super::sync::merge_layer_styles(
+                next.defaults.get(super::super::sync::PROJECT_WIRE_LAYERS).map(String::as_str),
+                styles,
+            );
+            next.defaults.insert(super::super::sync::PROJECT_WIRE_LAYERS.into(), merged);
             let host = &mut self.palettes.electrical.project;
             let active = host.session.as_mut().unwrap();
             if next != active.manifest {

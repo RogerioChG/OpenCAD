@@ -113,6 +113,10 @@ impl OpenCADStudio {
           effective.insert("OCS_WIRETYPES".into(),types);
           super::super::drawing::ensure_wire_type_layers(&mut doc,&s);
         }
+        // A camada publicada leva também cor, tipo e espessura de linha (F2-04).
+        if let Some(styles)=effective.remove(super::super::sync::PROJECT_WIRE_LAYERS){
+          super::super::sync::apply_layer_styles(&mut doc,&styles)?;
+        }
       }
       drawings::apply_settings(&mut doc,&effective);
       let bytes=ocs_save::serialize_document(&doc,"dwg")?;

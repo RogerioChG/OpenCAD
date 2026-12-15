@@ -445,3 +445,84 @@ fn f2ad_manifest_preserves_live_fields_wire_type_and_local_grid_on_reopen() {
         assert_eq!(snap.schematic.components[0].tag, "=U+P-CR100");
     }
 }
+
+/// F2-04: a folha nova sem modelo recebe a camada publicada com a mesma cor,
+/// tipo e espessura de linha das folhas existentes, e isso sobrevive à ida e
+/// volta por DXF (grupos 62, 6 e 370) e DWG.
+#[test]
+fn f2ad_new_sheet_without_template_gets_the_published_layer_style() {
+    use document::types::{Color, LineWeight};
+    let (_dir, mut app) = fixture(1);
+    let a = open(&mut app, 0);
+    let mut s = app.electrical_snapshot(a).schematic.settings;
+    let layer = s.add_wire_type("AZUL", "2.5", false).unwrap();
+    s.wire_types.last_mut().unwrap().user[19] = "Setor A".into();
+    app.electrical(a, Request::WireTypes(s));
+    app.finish_all_pending_history();
+    {
+        let doc = &mut app.tabs[a].scene.session.document;
+        if !doc.line_types.contains("DASHED") {
+            let mut dashed = document::tables::LineType::new("DASHED");
+            dashed.add_element(document::tables::LineTypeElement::dash(0.5));
+            dashed.add_element(document::tables::LineTypeElement::space(-0.25));
+            dashed.handle = doc.allocate_handle();
+            doc.line_types.add(dashed).unwrap();
+        }
+        let elements = doc.line_types.get("DASHED").unwrap().elements.len();
+        assert!(elements > 0);
+        let l = doc.layers.get_mut(&layer).unwrap();
+        l.color = Color::from_index(6);
+        l.line_type = "DASHED".into();
+        l.line_weight = LineWeight::from_value(50);
+    }
+    app.electrical(a, Request::SyncWireTypes { signals: false, layers: vec![layer.clone()] });
+    app.finish_all_pending_history();
+    let task = app.project_command("AENEWSHEET", "");
+    drive(&mut app, task);
+    for field in &mut app.palettes.electrical.project.state.form.as_mut().unwrap().fields {
+        if field.key == "number" {
+            field.value = "04".into();
+        }
+    }
+    let task = app.project_submit();
+    drive(&mut app, task);
+    assert!(app.palettes.electrical.project.error.is_none(), "{:?}", app.palettes.electrical.project.error);
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let doc = saved_document(session, 1);
+    let check = |doc: &document::Document, how: &str| {
+        let l = doc.layers.get(&layer).unwrap_or_else(|| panic!("{how}: sem {layer}"));
+        assert_eq!(l.color, Color::from_index(6), "{how}");
+        assert!(l.line_type.eq_ignore_ascii_case("DASHED"), "{how}: {}", l.line_type);
+        assert_eq!(l.line_weight.value(), 50, "{how}");
+        let lt = doc.line_types.get("DASHED").unwrap_or_else(|| panic!("{how}: sem DASHED"));
+        assert!(!lt.elements.is_empty(), "{how}");
+    };
+    check(&doc, "folha nova");
+    let settings = drawing::read(&doc).schematic.settings;
+    assert_eq!(settings.wire_type(&layer).unwrap().user[19], "Setor A");
+    assert!(!settings.wire_numbered(&layer));
+    for ext in ["dxf", "dwg"] {
+        let bytes = ocs_save::serialize_document(&doc, ext).unwrap();
+        if ext == "dxf" {
+            // A tabela LAYER do DXF traz os grupos 62 (cor), 6 (tipo) e 370 (espessura).
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().map(str::trim).collect();
+            let at = lines
+                .windows(2)
+                .position(|w| w[0] == "2" && w[1] == layer)
+                .expect("registro da camada no DXF");
+            // Pares código/valor a partir do nome, até o próximo registro.
+            let pairs: Vec<(&str, &str)> = lines[at..]
+                .chunks(2)
+                .take_while(|c| c[0] != "0")
+                .map(|c| (c[0], c.get(1).copied().unwrap_or_default()))
+                .collect();
+            let group = |code: &str| pairs.iter().find(|(c, _)| *c == code).map(|(_, v)| *v);
+            assert_eq!(group("62"), Some("6"), "grupo 62");
+            assert_eq!(group("6"), Some("DASHED"), "grupo 6");
+            assert_eq!(group("370"), Some("50"), "grupo 370");
+        }
+        let back = crate::io::load_bytes(&format!("x.{ext}"), bytes).unwrap();
+        check(&back, ext);
+    }
+}
