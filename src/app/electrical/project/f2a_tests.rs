@@ -407,3 +407,41 @@ fn f2ad_sync_signal_uses_xy_source_and_zone_destination() {
     let b = open(&mut app, 5);
     assert_eq!(app.electrical_snapshot(b).arrows[0].xref, "05-D.A");
 }
+
+#[test]
+fn f2ad_manifest_preserves_live_fields_wire_type_and_local_grid_on_reopen() {
+    let (_dir, app) = fixture(1);
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let mut doc = saved_document(session, 0);
+    let mut s = drawing::read(&doc).schematic.settings;
+    s.layer_format = "%C_%S".into();
+    s.live_mode = ocs_electrical::settings::LiveMode::Offline;
+    s.grid.dx = 22.5;
+    s.grid.origin = p(4., 8.);
+    let layer = s.add_wire_type("AZUL", "2.5", true).unwrap();
+    for (n, field) in s.wire_types[0].user.iter_mut().enumerate() {
+        *field = format!("Campo {}", n + 1);
+    }
+    drawings::apply_settings(&mut doc, &s.to_pairs().into_iter().collect());
+    drawings::apply_settings(
+        &mut doc,
+        &BTreeMap::from([
+            ("OCS_IEC".into(), "1".into()),
+            ("OCS_REFMODE".into(), "XY".into()),
+            ("IEC_INST".into(), "U".into()),
+            ("IEC_LOC".into(), "P".into()),
+        ]),
+    );
+    for ext in ["dwg", "dxf"] {
+        let bytes = ocs_save::serialize_document(&doc, ext).unwrap();
+        let reopened = crate::io::load_bytes(&format!("integrado.{ext}"), bytes).unwrap();
+        let snap = drawing::read(&reopened);
+        let read = &snap.schematic.settings;
+        assert_eq!(read.live_mode, s.live_mode);
+        assert_eq!(read.layer_format, s.layer_format);
+        assert_eq!(read.wire_type(&layer), s.wire_type(&layer));
+        assert_eq!(read.grid.mode, ocs_electrical::reference::Mode::XY);
+        assert_eq!((read.grid.dx, read.grid.origin), (s.grid.dx, s.grid.origin));
+        assert_eq!(snap.schematic.components[0].tag, "=U+P-CR100");
+    }
+}

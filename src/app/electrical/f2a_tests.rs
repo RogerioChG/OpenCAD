@@ -691,3 +691,31 @@ fn f2ad_batch_move_labels_and_size_marks() {
         assert!((label.tip.y % 30. - 3.).abs() < 0.001);
     }
 }
+
+#[test]
+fn f2ad_offline_wire_move_updates_grid_once_and_preserves_fixed_number() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let mut settings = a.electrical_snapshot(i).schematic.settings;
+    settings.grid.mode = el::reference::Mode::XY;
+    a.electrical(i, Request::Settings(settings.clone()));
+    a.finish_all_pending_history();
+    let key = wire(&mut a, i, p(5., -5.), p(25., -5.));
+    settings.live_mode = LiveMode::Offline;
+    a.electrical(i, Request::Settings(settings));
+    a.finish_all_pending_history();
+    select(&mut a, key);
+    feed(&mut a, &["MOVE", "0,0", "40,-30"]);
+    assert_eq!(a.electrical_snapshot(i).wire_numbers[0].text, "1A");
+    feed(&mut a, &["AELIVEUPDATE"]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.wire_numbers[0].text, "2B");
+    a.electrical(i, Request::FixWireNumber(snap.wire_numbers[0].handle.value()));
+    a.finish_all_pending_history();
+    select(&mut a, key);
+    feed(&mut a, &["MOVE", "0,0", "40,-30", "AELIVEUPDATE"]);
+    let snap = a.electrical_snapshot(i);
+    assert_eq!(snap.wire_numbers.len(), 1);
+    assert!(snap.wire_numbers[0].fixed);
+    assert_eq!(snap.wire_numbers[0].text, "2B");
+    assert_eq!(snap.wire_numbers[0].at, p(95., -65.));
+}
