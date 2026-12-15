@@ -817,13 +817,19 @@ impl OpenCADStudio {
     }
 
     fn el_wire_numbers(&mut self, i: usize, all: bool, fixed: bool) {
-        let snap = self.electrical_snapshot(i);
+        let mut snap = self.electrical_snapshot(i);
+        let mut reserved = std::collections::HashSet::new();
+        #[cfg(feature = "electrical-project")]
+        {
+            self.apply_live_settings(i, &mut snap.schematic);
+            self.live_peers(i, &mut Default::default(), &mut reserved);
+        }
         let s = &snap.schematic;
         let nets = snap.networks();
         // Renumerar tudo dá números novos; numerar só os novos
         // mantém todo número já desenhado e nunca entrega um deles a
         // outra rede.
-        let numbers = if all { s.wire_numbers(&nets) } else { s.current_wire_numbers(&nets) };
+        let numbers = s.assign_wire_numbers(&nets, !all, None, reserved);
         // Redes que já têm um número o mantêm, a menos que `all`.
         let numbered = |net: &el::model::Network| -> Vec<Handle> {
             snap.wire_numbers

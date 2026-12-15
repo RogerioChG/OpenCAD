@@ -305,7 +305,9 @@ impl Schematic {
         self.assign_wire_numbers(nets, true, Some(affected), reserved)
     }
 
-    fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool, affected: Option<&HashSet<usize>>, mut taken: HashSet<String>) -> Vec<Option<String>> {
+    /// Aloca na folha já reservando números externos, tanto para AEWIRENO
+    /// quanto para o subconjunto alterado por uma edição ao vivo.
+    pub fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool, affected: Option<&HashSet<usize>>, mut taken: HashSet<String>) -> Vec<Option<String>> {
         let s = &self.settings;
         let mut out: Vec<Option<String>> = vec![None; nets.len()];
         for (k, net) in nets.iter().enumerate() {

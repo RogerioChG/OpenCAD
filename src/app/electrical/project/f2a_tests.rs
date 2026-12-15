@@ -246,3 +246,22 @@ fn f2ad_closed_sheet_read_once_and_local_update_on_failure() {
     let child = snap.schematic.components.iter().find(|c| c.role == ocs_electrical::symbols::Role::Child).unwrap();
     assert_eq!(child.xref, "1-103");
 }
+
+#[test]
+fn f2ad_aewireno_reserves_other_sheets_in_both_modes() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    app.electrical(a, Request::WireNumbers { all: true, fixed: false });
+    app.finish_all_pending_history();
+    let first = app.electrical_snapshot(a);
+    assert!(first.wire_numbers.iter().any(|n| n.text == "100"));
+    for all in [false, true] {
+        app.electrical(b, Request::WireNumbers { all, fixed: false });
+        app.finish_all_pending_history();
+        let second = app.electrical_snapshot(b);
+        assert!(!second.wire_numbers.is_empty());
+        assert!(second.wire_numbers.iter().all(|n| n.text.starts_with("100")
+            && !first.wire_numbers.iter().any(|m| m.text == n.text)));
+    }
+}
