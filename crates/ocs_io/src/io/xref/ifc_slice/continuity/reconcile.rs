@@ -29,7 +29,7 @@ fn policy() -> ComparisonPolicy {
         revision: revision.into(),
     };
     // These are the explicitly qualified OCS consumer pairs; no wildcard.
-    for (a, b) in [("2", "3"), ("3", "3")] {
+    for (a, b) in [("2", "3"), ("3", "3"), ("2", "4"), ("3", "4"), ("4", "4")] {
         policy.allowed_generation_pairs.push(GenerationPair {
             previous: sem(a),
             current: sem(b),
@@ -71,14 +71,18 @@ fn stage_feature_lines(
             validate_feature_evidence(view, evidence).map_err(|e| e.to_string())?;
         }
     }
+    // The visibility tolerance changes which strokes are emitted. Keep comparing
+    // independently qualified strokes under the existing endpoint and provenance
+    // checks when the only option change is this known OCS default transition.
+    let comparison_baseline = visibility_bias_baseline(&previous.view, &current);
     let comparison = compare_feature_views(
-        &previous.view,
+        comparison_baseline.as_ref().unwrap_or(&previous.view),
         &current,
         previous.features.as_ref(),
         features.as_ref(),
         &policy,
     );
-    let (report, reuse_refusal) = match comparison {
+    let (mut report, reuse_refusal) = match comparison {
         Ok(report) => (report, None),
         Err(error)
             if matches!(
@@ -116,6 +120,13 @@ fn stage_feature_lines(
         }
         Err(error) => return Err(error.to_string()),
     };
+    if reuse_refusal.is_none() {
+        if let Some(matches) = unchanged_partial_matches(previous, &current, digest) {
+            report.matches = matches;
+            report.previous_unmatched.clear();
+            report.current_unmatched.clear();
+        }
+    }
     let mut handles = vec![None; current.lines.len()];
     let mut reverse_current = BTreeSet::new();
     for matched in &report.matches {
@@ -146,9 +157,13 @@ fn stage_feature_lines(
         assigned.push(handle);
     }
     let packet = SavedIfcXrefSnapshotV1 {
-        diagnostics:None,
+        diagnostics: None,
         features,
-        schema: 2,
+        schema: if current.snapshot_contract_version == 2 {
+            4
+        } else {
+            2
+        },
         token: previous.token.clone(),
         view: current,
         source_handles: assigned,
@@ -163,6 +178,89 @@ fn stage_feature_lines(
         reverse_current,
         report,
     })
+}
+
+fn visibility_bias_baseline(
+    previous: &ComparisonView,
+    current: &ComparisonView,
+) -> Option<ComparisonView> {
+    let stamp = |absolute: f64, pixel: f64| {
+        format!(
+            "|absolute_bias={:016x}|pixel_bias={:016x}",
+            absolute.to_bits(),
+            pixel.to_bits()
+        )
+    };
+    let before = previous
+        .context
+        .projection_configuration
+        .strip_suffix(&stamp(0.02, 4.))?;
+    let after = current
+        .context
+        .projection_configuration
+        .strip_suffix(&stamp(0.001, 0.))?;
+    if before != after || current.context.generation.semantics.revision != "4" {
+        return None;
+    }
+    let mut baseline = previous.clone();
+    baseline.context.projection_configuration = current.context.projection_configuration.clone();
+    Some(baseline)
+}
+
+/// Reopening an accepted partial result may reconstruct its existing strokes
+/// from the identical IFC. Any change in settings, shape or contributors still
+/// needs an explicit reload and never inherits an unproven key.
+fn unchanged_partial_matches(
+    previous: &SavedIfcXrefSnapshotV1,
+    current: &ComparisonView,
+    digest: &str,
+) -> Option<Vec<FeatureLineMatch>> {
+    let old = &previous.view;
+    if old.completion != Completion::Partial
+        || current.completion != Completion::Partial
+        || old.preparation != current.preparation
+        || old.context.generation.semantics.identity
+            != current.context.generation.semantics.identity
+        || old.context.generation.semantics.revision
+            != current.context.generation.semantics.revision
+        || old.context.generation.output_contract_version
+            != current.context.generation.output_contract_version
+        || old.context.projection_configuration != current.context.projection_configuration
+        || old.context.recipe != current.context.recipe
+        || previous.source_digest != digest
+        || old.lines.len() != current.lines.len()
+    {
+        return None;
+    }
+    old.lines
+        .iter()
+        .zip(&current.lines)
+        .enumerate()
+        .map(|(i, (a, b))| {
+            if a.role != b.role
+                || a.presentation != b.presentation
+                || a.contributors != b.contributors
+                || a.eligibility != b.eligibility
+            {
+                return None;
+            }
+            let orientation = if a.ends_metres == b.ends_metres {
+                EndpointOrientation::Preserved
+            } else if a.ends_metres == [b.ends_metres[1], b.ends_metres[0]] {
+                EndpointOrientation::Reversed
+            } else {
+                return None;
+            };
+            Some(FeatureLineMatch {
+                kind: FeatureMatchKind::Unchanged,
+                previous: ComparisonLineIndex(i),
+                current: ComparisonLineIndex(i),
+                orientation,
+                endpoint_errors_metres: [0.; 2],
+                presentation_changed: false,
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug)]
@@ -259,7 +357,11 @@ pub fn initial_packet(
     let packet = SavedIfcXrefSnapshotV1 {
         diagnostics: None,
         features: None,
-        schema: 1,
+        schema: if view.snapshot_contract_version == 2 {
+            4
+        } else {
+            1
+        },
         token: token.into(),
         view,
         source_handles,
@@ -281,7 +383,9 @@ pub fn stage_initial(
     let mut packet = initial_packet(view, digest, token, occupied)?;
     packet.features =
         Some(ocs_ifc::comparison::capture_features(slice).map_err(|e| e.to_string())?);
-    packet.schema = 2;
+    if packet.schema < 2 {
+        packet.schema = 2;
+    }
     wire::encode_packet(&packet)?;
     let cad = bind_cad(slice, &packet, &BTreeSet::new())?;
     Ok(StagedInitial { packet, cad })

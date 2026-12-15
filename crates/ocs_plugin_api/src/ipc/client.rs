@@ -1132,6 +1132,22 @@ impl HostApi for PluginHostApi {
         }
     }
 
+    fn refresh_table(&mut self, panel_id: &str) -> bool {
+        match self.client.request(PluginRequest::RefreshPanelTable {
+            panel_id: panel_id.to_string(),
+        }) {
+            Ok(PluginResponse::Bool(done)) => done,
+            Ok(other) => {
+                eprintln!("[plugin] unexpected RefreshPanelTable response: {other:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!("[plugin] RefreshPanelTable request failed: {e}");
+                false
+            }
+        }
+    }
+
     fn toggle_panel(&mut self, panel_id: &str, show: Option<bool>) -> bool {
         match self.client.request(PluginRequest::TogglePanel {
             panel_id: panel_id.to_string(),
@@ -1181,6 +1197,15 @@ impl HostApi for PluginHostApi {
             }),
             Ok(PluginResponse::StatusTextSet(true))
         )
+    }
+
+    fn plot_media_names(&mut self, device: &str) -> Result<Vec<String>, String> {
+        match self.client.request(PluginRequest::PlotMediaNames { device: device.to_owned() }) {
+            Ok(PluginResponse::PlotMediaNames(result)) => result,
+            Ok(PluginResponse::Error(error)) => Err(error),
+            Ok(other) => Err(format!("unexpected PlotMediaNames response: {other:?}")),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn xrefs(&mut self) -> Result<Vec<crate::host::XrefInfo>, String> {

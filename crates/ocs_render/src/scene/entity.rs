@@ -2278,8 +2278,11 @@ impl Scene {
         annotation_scale_handle: Option<Handle>,
         all_visible: bool,
         viewport: Option<Handle>,
-    ) -> Vec<HatchModel> {
-        self.instanced_hatch_models_filtered(
+    ) -> Vec<(Handle, HatchModel)> {
+        // Each fill with the top-level reference that places it, so a cache
+        // can tell which references to watch.
+        self.instanced_hatch_models_hosted_for_document(
+            &self.session.document,
             layout_block,
             hatch_bg,
             tint_selected,
@@ -3184,7 +3187,7 @@ impl Scene {
         // The gradient's first stop is the fill's start colour (not the
         // entity colour); capture it so the HatchModel draws stop-0 → stop-1.
         let mut gradient_color1: Option<[f32; 4]> = None;
-        let mut pattern = if dxf.gradient_color.is_enabled() {
+        let pattern = if dxf.gradient_color.is_enabled() {
             let stop = |i: usize| {
                 dxf.gradient_color
                     .colors
@@ -3229,7 +3232,9 @@ impl Scene {
         } else {
             let pat_name = &dxf.pattern.name;
             if let Some(entry) = crate::scene::model::hatch_patterns::find(pat_name) {
-                entry.gpu.clone()
+                // A hatch with no stored lines is drawn from the catalog at
+                // its size in the current drawing, imperial or metric.
+                crate::scene::model::hatch_patterns::drawing_pattern(entry)
             } else if matches!(
                 dxf.pattern_type,
                 document::entities::hatch::HatchPatternType::UserDefined
@@ -3307,51 +3312,6 @@ impl Scene {
             [0.0, 0.0]
         };
 
-        // Anchor the prebaked families near the geometry, tracking the pattern
-        // origin. The DWG base points sit at the pattern's *authored* origin,
-        // which on a UTM drawing can be ~1e6 units from the hatch. Handing the
-        // shader `base - world_origin` (~1e6) is wrong two ways: it consumes
-        // `x0/y0` as f32 (so ~0.5 m quantization shreds the phase — boundaries
-        // are unaffected, they ride the double-single relative-to-eye path), AND
-        // it evaluates the pattern that far from its origin. Multi-family
-        // aggregate patterns (AR-CONC, AR-SAND, GRAVEL, …) are effectively
-        // quasi-periodic: their families only cohere into the intended
-        // stones/grains near their shared origin and dissolve into scattered
-        // dashes at large offsets.
-        //
-        // So fold the origin's offset from `world_origin` down to a small,
-        // coherence-safe remainder on a grid of `spacing * 64` (many multiples
-        // of the pattern spacing — well inside the coherence range yet far
-        // larger than any realistic grip drag). Applying ONE common fold (from
-        // the reference line) preserves each family's relative phase, which is
-        // what forms the stones. Because the origin grip / Origin X/Y edit
-        // shifts every base point by the same delta, the sub-grid remainder
-        // tracks that delta 1:1, so the grip still moves the fill; a grid
-        // crossing (a whole `spacing * 64` drag) is never hit in practice.
-        if prebaked {
-            if let model::hatch_model::HatchPattern::Pattern(fams) = &mut pattern {
-                if let Some(rb) = dxf.pattern.lines.first().map(|l| l.base_point) {
-                    let spacing = dxf
-                        .pattern
-                        .lines
-                        .iter()
-                        .map(|l| l.offset.length())
-                        .fold(0.0_f64, f64::max)
-                        .max(1e-6);
-                    let cell = spacing * 64.0;
-                    let fold = |v: f64, o: f64| -> f64 {
-                        let d = v - o;
-                        d - (d / cell).round() * cell
-                    };
-                    let ox = fold(rb.x, world_origin[0]);
-                    let oy = fold(rb.y, world_origin[1]);
-                    for (fam, ln) in fams.iter_mut().zip(dxf.pattern.lines.iter()) {
-                        fam.x0 = (ln.base_point.x - rb.x + ox) as f32;
-                        fam.y0 = (ln.base_point.y - rb.y + oy) as f32;
-                    }
-                }
-            }
-        }
         let project = |point: [f64; 2]| {
             let [x, y] = to_xy(point[0], point[1]);
             [
@@ -3393,7 +3353,7 @@ impl Scene {
             .collect();
 
         let storage = crate::entities::curve::ocs_plane(dxf.normal, dxf.elevation);
-        Some(HatchModel {
+        let mut model = HatchModel {
             entity: None,
             effective_layer: None,
             pattern_origin: Some([dxf.pattern_origin().x, dxf.pattern_origin().y]),
@@ -3429,7 +3389,56 @@ impl Scene {
             },
             world_origin,
             draw_depth: 0.0,
-        })
+        };
+        // Anchor the prebaked families near the geometry, tracking the pattern
+        // origin. The DWG base points sit at the pattern's *authored* origin,
+        // which on a UTM drawing can be ~1e6 units from the hatch. Handing the
+        // shader `base - world_origin` (~1e6) is wrong two ways: it consumes
+        // `x0/y0` as f32 (so ~0.5 m quantization shreds the phase — boundaries
+        // are unaffected, they ride the double-single relative-to-eye path), AND
+        // it evaluates the pattern that far from its origin. Multi-family
+        // aggregate patterns (AR-CONC, AR-SAND, GRAVEL, …) are effectively
+        // quasi-periodic: their families only cohere into the intended
+        // stones/grains near their shared origin and dissolve into scattered
+        // dashes at large offsets.
+        //
+        // So fold the origin's offset from `world_origin` down to a small,
+        // coherence-safe remainder on a grid of `spacing * 64` (many multiples
+        // of the pattern spacing — well inside the coherence range yet far
+        // larger than any realistic grip drag). Applying ONE common fold (from
+        // the reference line) preserves each family's relative phase, which is
+        // what forms the stones. Because the origin grip / Origin X/Y edit
+        // shifts every base point by the same delta, the sub-grid remainder
+        // tracks that delta 1:1, so the grip still moves the fill; a grid
+        // crossing (a whole `spacing * 64` drag) is never hit in practice.
+        // A fill that does not lie level is patterned in its own plane, from
+        // its anchor there rather than from `world_origin` (#4896).
+        let anchor = model.pattern_anchor();
+        if prebaked {
+            if let model::hatch_model::HatchPattern::Pattern(fams) = &mut model.pattern {
+                if let Some(rb) = dxf.pattern.lines.first().map(|l| l.base_point) {
+                    let spacing = dxf
+                        .pattern
+                        .lines
+                        .iter()
+                        .map(|l| l.offset.length())
+                        .fold(0.0_f64, f64::max)
+                        .max(1e-6);
+                    let cell = spacing * 64.0;
+                    let fold = |v: f64, o: f64| -> f64 {
+                        let d = v - o;
+                        d - (d / cell).round() * cell
+                    };
+                    let ox = fold(rb.x, anchor[0]);
+                    let oy = fold(rb.y, anchor[1]);
+                    for (fam, ln) in fams.iter_mut().zip(dxf.pattern.lines.iter()) {
+                        fam.x0 = (ln.base_point.x - rb.x + ox) as f32;
+                        fam.y0 = (ln.base_point.y - rb.y + oy) as f32;
+                    }
+                }
+            }
+        }
+        Some(model)
     }
 
     /// Decode and cache all RasterImage entities from the current document.
@@ -4169,13 +4178,14 @@ impl Scene {
     /// What a blank document gets on top of the codec's defaults: the
     /// standard linetypes and a compatible page setup on every paper layout.
     pub fn populate_new_drawing_defaults(&mut self) {
+        // Metric before the linetypes go in: they take the drawing's sizes.
+        self.session.document.header.measurement = 1;
         crate::catalog::linetypes::populate_document(&mut self.session.document);
         // The visual styles of the reference's new drawing.
         crate::catalog::visual_styles::populate_document(&mut self.session.document);
         // A new drawing is metric, as the reference's new drawing: metre
-        // insertion units, metric measurement, and the ISO-25 dimension style
-        // current. Standard stays available for imperial work.
-        self.session.document.header.measurement = 1;
+        // insertion units, metric measurement (set above), and the ISO-25
+        // dimension style current. Standard stays available for imperial work.
         self.session.document.header.insertion_units = 6;
         // And the metric template's limits, an A3 sheet from the origin:
         // ZOOM All, and the view a new drawing opens on, show the origin at

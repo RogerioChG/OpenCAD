@@ -51,7 +51,7 @@ fn roundtrip(doc: &CadDocument, tag: &str) -> CadDocument {
     let path = std::env::temp_dir().join(format!("rt_align_{tag}_{}_{}.dwg", std::process::id(), n));
     DwgWriter::write_to_file(&path, doc).unwrap();
     let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-    let _ = std::fs::remove_file(&path);
+    std::fs::remove_file(&path).unwrap();
     back
 }
 
@@ -90,7 +90,7 @@ fn rt_align_siteless_curves_and_kinds_round_trip() {
     let elements = a.alignment_elements().unwrap();
     assert_eq!(elements.iter().map(|e| (e.id, e.previous, e.next)).collect::<Vec<_>>(), [(1, 0, 4), (2, 4, 5), (3, 5, 0), (4, 1, 2), (5, 2, 3)]);
     assert_eq!(elements[3].kind, FreeArc { radius: arc_r });
-    assert_eq!(elements[4].kind, FreeSpiralCurveSpiral { spiral_in: 20.0, radius: 50.0, spiral_out: 20.0 });
+    assert_eq!(elements[4].kind, FreeSpiralCurveSpiral { spiral_in: 20.0, radius: 50.0, spiral_out: 20.0, shape: acadrust::classes::civil::SpiralShape::Clothoid });
     let pieces = a.alignment_pieces();
     assert_eq!(pieces.iter().map(|p| p.0).collect::<Vec<_>>(), [
         AlignmentPiece::Line,
@@ -760,11 +760,10 @@ fn rt_align_transitions_over_arcs_round_trip() {
     let arc: Vec<(f64, f64)> = spans
         .iter()
         .filter(|(kind, k, _)| *kind == AlignmentPiece::Curve && k.abs() > 0.0)
-        .scan(0.0, |at, (kind, k, pts)| {
+        .scan(0.0, |at, (_, _, pts)| {
             let len: f64 = pts.windows(2).map(|w| w[0].distance(&w[1])).sum();
             let span = (*at, *at + len);
             *at += len;
-            let _ = (kind, k);
             Some(span)
         })
         .collect();
@@ -1094,7 +1093,7 @@ fn rt_align_the_best_fit_tail_rebuilds_live_station_exact() {
     assert!(matches!(chain[0], K::FixedLine { .. }));
     assert!(matches!(chain[1], K::FreeArc { radius } if radius.to_bits() == head_radius.to_bits()));
     assert!(matches!(chain[2], K::FixedLine { .. }));
-    assert!(matches!(chain[3], K::FreeSpiralCurveSpiral { spiral_in, radius, spiral_out } if spiral_in == scs.0 && radius == scs.1 && spiral_out == scs.2));
+    assert!(matches!(chain[3], K::FreeSpiralCurveSpiral { spiral_in, radius, spiral_out, .. } if spiral_in == scs.0 && radius == scs.1 && spiral_out == scs.2));
     assert!(matches!(chain[4], K::FixedLine { .. }));
     let K::BestFitArc { radius, points, before_radius, after_radius } = &chain[5] else {
         panic!("the sixth record is the best-fit arc, got {:?}", chain[5]);
@@ -1105,7 +1104,7 @@ fn rt_align_the_best_fit_tail_rebuilds_live_station_exact() {
     // them from the decoded source, never as zeros.
     assert_eq!(before_radius, &regression.before_radius);
     assert_eq!(after_radius, &regression.after_radius);
-    let K::FloatingSpiralSpiralCurve { spiral_out, spiral_in, radius, end } = &chain[6] else {
+    let K::FloatingSpiralSpiralCurve { spiral_out, spiral_in, radius, end, .. } = &chain[6] else {
         panic!("the last record is the tail, got {:?}", chain[6]);
     };
     assert_eq!((spiral_out.to_bits(), spiral_in.to_bits(), radius.to_bits()), (tail.0.to_bits(), tail.1.to_bits(), tail.2.to_bits()));
@@ -1200,8 +1199,7 @@ fn rt_align_the_best_fit_replay_refuses_the_unclosable_and_out_of_bounds_forms()
         [VertexCurve::Arc(199.99999999999943), VertexCurve::SpiralCurveSpiral { spiral_in: 50.0, radius: 200.0, spiral_out: 50.0 }, VertexCurve::BestFitArcTo { start, mid: v(5106.770848386904, 3509.0996525061037), end: v(5292.070810482214, 3634.063290008554), spiral_out: 75.0, spiral_in: 75.0, curve_radius: 200.0 }]
     };
     let ends = [l1.0, pi(l1, l2), l3.0, l3.1, v(5581.933193457283, 3753.1142979150336)];
-    let good = add_alignment_with_best_fit_regression(&mut doc, "ONGAPLINE", &ends, &replay(on_line), Some(&regression(334.4)), None).expect("the start on the line before rebuilds");
-    let _ = good;
+    add_alignment_with_best_fit_regression(&mut doc, "ONGAPLINE", &ends, &replay(on_line), Some(&regression(334.4)), None).expect("the start on the line before rebuilds");
     let err = add_alignment_with_best_fit_regression(&mut doc, "GAP", &ends, &replay(off), Some(&regression(334.4)), None).unwrap_err();
     assert!(err.to_string().contains("do not fit"), "{err}");
 }

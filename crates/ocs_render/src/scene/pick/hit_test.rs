@@ -184,12 +184,11 @@ fn text_quad_hit_area(
     bounds: Rectangle,
 ) -> Option<f32> {
     let mut best = f32::MAX;
-    for quad in verts.chunks_exact(6) {
-        // push_glyph_vertices emits BL, BR, TR, BL, TR, TL.
+    for quad in verts.chunks_exact(4) {
+        // push_glyph_vertices emits BL, BR, TR, TL.
         let mut screen = [Point::ORIGIN; 4];
         let mut visible = true;
-        for (dst, src) in screen.iter_mut().zip([0usize, 1, 2, 5]) {
-            let v = quad[src];
+        for (dst, v) in screen.iter_mut().zip(quad) {
             let world = glam::DVec3::new(
                 v.pos[0] as f64 + v.pos_low[0] as f64,
                 v.pos[1] as f64 + v.pos_low[1] as f64,
@@ -537,7 +536,7 @@ pub fn click_hit<'a, W: WireSource + Sync + ?Sized>(
                 continue;
             }
             let start = glyph.start as usize;
-            let Some(vertices) = wire.text_verts.get(start..start + 6) else {
+            let Some(vertices) = wire.text_verts.get(start..start + 4) else {
                 continue;
             };
             if let Some(area) = text_quad_hit_area(cursor, vertices, view_rot, eye, bounds) {
@@ -918,7 +917,7 @@ pub fn click_hits_all<W: WireSource + ?Sized>(
                 continue;
             }
             let start = glyph.start as usize;
-            let Some(vertices) = wire.text_verts.get(start..start + 6) else {
+            let Some(vertices) = wire.text_verts.get(start..start + 4) else {
                 continue;
             };
             if text_quad_hit_area(cursor, vertices, view_rot, eye, bounds).is_some() {
@@ -1690,9 +1689,9 @@ fn projected_text_quad(
     eye: glam::DVec3,
     bounds: Rectangle,
 ) -> Option<[Point; 6]> {
-    let vertices = wire.text_verts.get(start..start + 6)?;
+    let vertices = wire.text_verts.get(start..start + 4)?;
     let mut screen = [Point::ORIGIN; 6];
-    for (offset, dst) in screen.iter_mut().enumerate() {
+    for (dst, offset) in screen.iter_mut().zip([0, 1, 2, 0, 2, 3]) {
         let vertex = vertices[offset];
         *dst = projection::project_screen(
             view_rot,
@@ -2339,7 +2338,7 @@ pub fn box_hit<W: WireSource + ?Sized>(
                 }));
 
             let mut glyph_crosses = false;
-            for start in (0..wire.text_verts.len()).step_by(6) {
+            for start in (0..wire.text_verts.len()).step_by(4) {
                 let Some(screen) = projected_text_quad(wire, start, view_rot, eye, bounds) else {
                     continue;
                 };
@@ -2428,7 +2427,7 @@ pub fn box_hit<W: WireSource + ?Sized>(
             let glyphs_present = !wire.text_verts.is_empty();
             let mut glyphs_inside = true;
             if all_inside && glyphs_present {
-                for start in (0..wire.text_verts.len()).step_by(6) {
+                for start in (0..wire.text_verts.len()).step_by(4) {
                     let Some(screen) = projected_text_quad(wire, start, view_rot, eye, bounds)
                     else {
                         glyphs_inside = false;
@@ -2548,7 +2547,7 @@ pub fn poly_hit<'a, W: WireSource + ?Sized>(
             }
 
             let mut glyph_crosses = false;
-            for start in (0..wire.text_verts.len()).step_by(6) {
+            for start in (0..wire.text_verts.len()).step_by(4) {
                 let Some(screen) = projected_text_quad(wire, start, view_rot, eye, bounds) else {
                     continue;
                 };
@@ -2631,7 +2630,7 @@ pub fn poly_hit<'a, W: WireSource + ?Sized>(
             let glyphs_present = !wire.text_verts.is_empty();
             let mut glyphs_inside = true;
             if all_inside && glyphs_present {
-                for start in (0..wire.text_verts.len()).step_by(6) {
+                for start in (0..wire.text_verts.len()).step_by(4) {
                     let Some(screen) = projected_text_quad(wire, start, view_rot, eye, bounds)
                     else {
                         glyphs_inside = false;
@@ -3031,23 +3030,29 @@ fn hatch_contains_screen_point(
     // boundary verts are stored as small f32 offsets from
     // `world_origin` (f64). Reconstruct offset-rel WCS before
     // projecting to screen.
-    let (ox, oy) = (hatch.world_origin[0], hatch.world_origin[1]);
-    let screen: Vec<Point> = hatch
-        .boundary
-        .iter()
-        .map(|&[x, y]| {
-            // A vertex behind the eye becomes a path separator, exactly like a
-            // non-finite one: it cannot be part of a visible boundary (#64).
-            projection::project_screen(
-                view_rot,
-                eye,
-                bounds,
-                glam::DVec3::new(x as f64 + ox, y as f64 + oy, 0.0),
-            )
-            .unwrap_or(Point::new(f32::NAN, f32::NAN))
-        })
-        .collect();
+    let screen = hatch_screen_outline(hatch, view_rot, eye, bounds);
     screen.len() >= 3 && point_in_polygon(cursor, &screen)
+}
+
+/// The fill's boundary on the screen, from where each point lies in the
+/// world, height included: a FRONT or RIGHT hatch has no area seen from
+/// above (#4896). A vertex behind the eye splits the boundary at a NaN, like
+/// any other vertex without a screen position (#64).
+fn hatch_screen_outline(
+    hatch: &HatchModel,
+    view_rot: Mat4,
+    eye: glam::DVec3,
+    bounds: Rectangle,
+) -> Vec<Point> {
+    let (ox, oy) = (hatch.world_origin[0], hatch.world_origin[1]);
+    hatch
+        .world_outline()
+        .into_iter()
+        .map(|[x, y, z]| {
+            projection::project_screen(view_rot, eye, bounds, glam::DVec3::new(x + ox, y + oy, z))
+                .unwrap_or(Point::new(f32::NAN, f32::NAN))
+        })
+        .collect()
 }
 
 /// Return Handles of hatches selected by a completed rectangular selection box.
@@ -3069,22 +3074,7 @@ fn hatch_box_hit(
     }
     let inside =
         |point: Point| point.x >= min_x && point.x <= max_x && point.y >= min_y && point.y <= max_y;
-    let (ox, oy) = (hatch.world_origin[0], hatch.world_origin[1]);
-    let screen: Vec<Point> = hatch
-        .boundary
-        .iter()
-        .map(|&[x, y]| {
-            // Behind-eye vertices split the boundary at a NaN, like any other
-            // vertex without a screen position (#64).
-            projection::project_screen(
-                view_rot,
-                eye,
-                bounds,
-                glam::DVec3::new(x as f64 + ox, y as f64 + oy, 0.0),
-            )
-            .unwrap_or(Point::new(f32::NAN, f32::NAN))
-        })
-        .collect();
+    let screen = hatch_screen_outline(hatch, view_rot, eye, bounds);
     if !screen
         .iter()
         .any(|point| point.x.is_finite() && point.y.is_finite())
@@ -3239,22 +3229,7 @@ fn hatch_polygon_hit(
     if poly.len() < 3 || hatch.boundary.is_empty() {
         return false;
     }
-    let (ox, oy) = (hatch.world_origin[0], hatch.world_origin[1]);
-    let screen: Vec<Point> = hatch
-        .boundary
-        .iter()
-        .map(|&[x, y]| {
-            // Behind-eye vertices split the boundary at a NaN, like any other
-            // vertex without a screen position (#64).
-            projection::project_screen(
-                view_rot,
-                eye,
-                bounds,
-                glam::DVec3::new(x as f64 + ox, y as f64 + oy, 0.0),
-            )
-            .unwrap_or(Point::new(f32::NAN, f32::NAN))
-        })
-        .collect();
+    let screen = hatch_screen_outline(hatch, view_rot, eye, bounds);
     if !screen
         .iter()
         .any(|point| point.x.is_finite() && point.y.is_finite())
@@ -3490,8 +3465,6 @@ mod aabb_reject_tests {
         block.text_verts = vec![
             vertex(-0.1, -0.1),
             vertex(0.1, -0.1),
-            vertex(0.1, 0.1),
-            vertex(-0.1, -0.1),
             vertex(0.1, 0.1),
             vertex(-0.1, 0.1),
         ];
@@ -4001,20 +3974,22 @@ mod behind_eye_tests {
             pen: 0.0,
             bg_rule: 0.0,
         };
-        let quad = |z: f32| -> [TextVertex; 6] {
+        let quad = |z: f32| -> [TextVertex; 4] {
             [
                 tv([-5.0, -5.0, z]),
                 tv([5.0, -5.0, z]),
                 tv([5.0, 5.0, z]),
-                tv([-5.0, -5.0, z]),
-                tv([5.0, 5.0, z]),
                 tv([-5.0, 5.0, z]),
             ]
         };
-        let make_text_wire = |name: &str, quads: Vec<[TextVertex; 6]>| WireModel {
+        let make_text_wire = |name: &str, quads: Vec<[TextVertex; 4]>| WireModel {
             name: name.to_string().into(),
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                text_verts: quads.into_iter().flatten().collect(),
+                extras: crate::display::wire_model::WireExtras {
+                    text_verts: quads.into_iter().flatten().collect(),
+                    ..Default::default()
+                }
+                .into_optional(),
                 ..Default::default()
             }),
             ..Default::default()

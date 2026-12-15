@@ -340,7 +340,9 @@ pub(in crate::app) fn vertices(entity: &EntityType) -> Result<Vec<(Vector3, f64)
 fn feature_line_vertices(document: &document::Document, line: Handle) -> Option<Vec<c3d::FeatureLineVertex>> {
     let container = arch(document, line)?.feature_line_container()?;
     let document::objects::ObjectType::Arch(o) = document.objects.get(&Handle::new(container))? else { return None };
-    let index = o.site_members().iter().position(|h| *h == line.value())?;
+    // A siteless line's own container lists no members.
+    let members = o.site_members();
+    let index = members.iter().position(|h| *h == line.value()).or_else(|| members.is_empty().then_some(0))?;
     let topology = o.topology()?;
     let mut run = topology.edges.get(index)?.clone();
     // A closed edge repeats its first point last.
@@ -1038,6 +1040,10 @@ impl OpenCADStudio {
                 c3d::set_feature_line_vertices(&mut self.tabs[i].scene.session.document, line, &vertices).map_err(refused)?;
                 // The site's container is written again: redraw everything.
                 crate::t!("Feature line edited.").into_owned()
+            }
+            "CREATEFEATURELINES" => {
+                self.start_feature_lines_from_objects(&req.objects[0])?;
+                return Ok(String::new());
             }
             "CREATEPARCELFROMOBJECTS" => {
                 self.start_parcel_from_objects(&req.objects[0], &req.picks[0])?;
@@ -1767,9 +1773,11 @@ impl OpenCADStudio {
                     }
                 }
                 let doc = &self.tabs[i].scene.session.document;
-                // Coordinates as the drawing's units show them: 4 places, m or '.
+                // Coordinates as the drawing's units show them: its coordinate
+                // precision (4 places where it keeps none), m or '.
                 let unit = crate::modules::civil::point_alignment::unit_mark(doc.header.insertion_units);
-                let (n, e) = (format!("{:.4}{unit}", at.y), format!("{:.4}{unit}", at.x));
+                let places = c3d::ambient_precision(doc).coordinate.map_or(4, |p| p as usize);
+                let (n, e) = (format!("{:.*}{unit}", places, at.y), format!("{:.*}{unit}", places, at.x));
                 self.tabs[i].dirty = true;
                 self.tabs[i].scene.bump_entities(&[(point, ChangeKind::Added)]);
                 if echo {

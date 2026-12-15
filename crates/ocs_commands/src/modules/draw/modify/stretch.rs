@@ -966,9 +966,9 @@ impl CadCommand for StretchCommand {
             Step::Base => t!("STRETCH  Specify base point:").into_owned(),
             Step::Displacement => t!("STRETCH  Specify displacement:").into_owned(),
             Step::Target { base } => {
-                let bx = format!("{:.3}", base.x);
+                let bx = crate::entities::prompt_values::length(base.x);
                 // The catalog key keeps its old `bz` name; the value is the Y.
-                let bz = format!("{:.3}", base.y);
+                let bz = crate::entities::prompt_values::length(base.y);
                 t!(
                     "STRETCH  Specify new point  [base %{bx},%{bz}]:",
                     bx = bx,
@@ -2009,7 +2009,7 @@ mod shift_stretch_tests {
                 [0.0, 0.0, 0.0],
             ]
         );
-        assert_eq!(wires[0].pattern_length, 0.0, "WP preview is solid");
+        assert_eq!(wires[0].pattern_length(), 0.0, "WP preview is solid");
 
         let mut fence = StretchCommand::new(vec![], vec![]);
         assert!(matches!(
@@ -2030,7 +2030,7 @@ mod shift_stretch_tests {
             wires[0].points,
             vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [5.0, 5.0, 0.0]]
         );
-        assert!(wires[0].pattern_length > 0.0, "Fence preview is dashed");
+        assert!(wires[0].pattern_length() > 0.0, "Fence preview is dashed");
 
         // Polygon point count is bounded to MAX_STRETCH_POLYGON_POINTS: an
         // over-long path is rejected rather than silently truncated.
@@ -2264,3 +2264,7 @@ mod wipeout_stretch_tests {
         assert!(stretched(&w, away, DVec3::new(1.0, 0.0, 0.0)).is_none());
     }
 }
+
+#[cfg(test)]
+#[path = "stretch_prompt_units_tests.rs"]
+mod stretch_prompt_units_tests;

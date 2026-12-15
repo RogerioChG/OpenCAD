@@ -96,18 +96,16 @@ fn is_ifccad_path(path: &Path, bytes: Option<&[u8]>) -> bool {
 pub async fn open_path_with_phase(
     path: PathBuf,
     progress: Arc<OpenProgressState>,
-    model_bg: [f32; 4],
-    paper_bg: [f32; 4],
+    view_backgrounds: Option<([f32; 4], [f32; 4])>,
 ) -> Result<OpenedDrawing, OpenLoadError> {
-    open_path_with_phase_attempt(path, progress, model_bg, paper_bg, OpenAttempt::Strict).await
+    open_path_with_phase_attempt(path, progress, view_backgrounds, OpenAttempt::Strict).await
 }
 
 #[cfg(target_arch = "wasm32")]
 pub async fn open_path_with_phase(
     _path: PathBuf,
     _progress: Arc<OpenProgressState>,
-    _model_bg: [f32; 4],
-    _paper_bg: [f32; 4],
+    _view_backgrounds: Option<([f32; 4], [f32; 4])>,
 ) -> Result<OpenedDrawing, OpenLoadError> {
     Err(OpenLoadError::from(
         "filesystem path opening is unavailable on this target",
@@ -118,16 +116,14 @@ pub async fn open_path_with_phase(
 pub async fn recover_path_with_phase(
     path: PathBuf,
     progress: Arc<OpenProgressState>,
-    model_bg: [f32; 4],
-    paper_bg: [f32; 4],
+    view_backgrounds: Option<([f32; 4], [f32; 4])>,
     initial_error: String,
     initial_stats: Option<document::ReadStats>,
 ) -> Result<OpenedDrawing, OpenLoadError> {
     open_path_with_phase_attempt(
         path,
         progress,
-        model_bg,
-        paper_bg,
+        view_backgrounds,
         OpenAttempt::Recovery(initial_error, initial_stats),
     )
     .await
@@ -137,8 +133,7 @@ pub async fn recover_path_with_phase(
 async fn open_path_with_phase_attempt(
     path: PathBuf,
     progress: Arc<OpenProgressState>,
-    model_bg: [f32; 4],
-    paper_bg: [f32; 4],
+    view_backgrounds: Option<([f32; 4], [f32; 4])>,
     attempt: OpenAttempt,
 ) -> Result<OpenedDrawing, OpenLoadError> {
     let name = path
@@ -238,6 +233,17 @@ async fn open_path_with_phase_attempt(
                             callback
                         };
                         crate::io::xref::register_underlay_sources(&doc, base_dir);
+                        // That registration (in ocs_io, below the render
+                        // layer) can replace bytes at a stored underlay path
+                        // without going through pdf_raster::register_source,
+                        // where pdf_vector::forget lives. Forget here so
+                        // converted vectors from previous bytes at those
+                        // paths cannot replay.
+                        for object in doc.objects.values() {
+                            if let document::objects::ObjectType::UnderlayDefinition(def) = object {
+                                crate::scene::model::pdf_vector::forget(&def.file_path);
+                            }
+                        }
                         crate::io::xref::resolve_xrefs_with_progress_in_session(
                             &mut doc,
                             base_dir,
@@ -281,16 +287,18 @@ async fn open_path_with_phase_attempt(
                     }
                     progress2.set(OPEN_PHASE_FINALIZING, 9600, 0, 1);
                     let t_finalize = Instant::now();
-                    let (prepared_doc, prepared_geometry) =
-                        crate::scene::prepare_open_geometry_with_sheet(
-                            doc,
-                            &mut caches,
-                            model_bg,
-                            Some(paper_bg),
-                        );
+                    if let Some((model_bg, paper_bg)) = view_backgrounds {
+                        let (prepared_doc, prepared_geometry) =
+                            crate::scene::prepare_open_geometry_with_sheet(
+                                doc,
+                                &mut caches,
+                                model_bg,
+                                Some(paper_bg),
+                            );
+                        doc = prepared_doc;
+                        caches.prepared_geometry = Some(prepared_geometry);
+                    }
                     caches.timings.finalize_ms = t_finalize.elapsed().as_millis() as u32;
-                    doc = prepared_doc;
-                    caches.prepared_geometry = Some(prepared_geometry);
                     progress2.set(OPEN_PHASE_FINALIZING, 9950, 1, 1);
                     crate::perf_record!(
                     "[perf] open-phases parse={}ms purge={}ms xref={}ms caches={}ms finalize={}ms",
@@ -370,7 +378,7 @@ pub async fn pick_and_load_web(progress: Arc<OpenProgressState>) -> WebOpenOutco
         .add_filter(
             crate::t!("CAD Files").as_ref(),
             &[
-                "dwg", "dxf", "dwt", "DWG", "DXF", "DWT", "ifccad", "ifcx", "IFCCAD", "IFCX",
+                "dwg", "dxf", "dwt", "DWG", "DXF", "DWT", "ifccad", "ifcx", "IFCCAD", "IFCX", "cbor", "CBOR",
             ],
         )
         .add_filter(
@@ -610,6 +618,7 @@ async fn load_web_bytes_with_project(
         fix_dxf_attribute_insertion(&mut doc);
     }
     fix_viewport_status_flags(&mut doc);
+    fix_empty_layout_viewport_lists(&mut doc);
     fix_double_placed_dimension_pictures(&mut doc);
     fix_current_style_names(&mut doc);
     crate::entities::field::local_header_dates(&mut doc);

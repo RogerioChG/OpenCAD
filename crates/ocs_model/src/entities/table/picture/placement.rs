@@ -598,6 +598,11 @@ fn member_shape(doc: &Document, e: &EntityType, source: Handle) -> Option<String
             );
             obj.remove("extents_width");
             obj.remove("extents_height");
+            // Só diz em que layout o registro DWG R2018 guardou o preenchimento
+            // de um MText com moldura; não muda o que é desenhado. Fica fora da
+            // prova para que provas gravadas antes do campo existir (acadrust
+            // e4143072) continuem válidas.
+            obj.remove("frame_fill_properties");
             if t.column_data.column_type == 0 {
                 obj.insert(
                     "column_data".into(),

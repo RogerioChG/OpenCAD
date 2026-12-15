@@ -49,6 +49,7 @@ pub mod raster_reseed;
 pub mod raster_scale;
 pub mod reaper;
 pub mod render_graph;
+pub mod clip_boundary;
 pub mod section_cull;
 pub mod sub_select;
 pub mod text;
@@ -58,6 +59,8 @@ pub mod view;
 // blocks and/or free functions). Pure text-move from the original mod.rs.
 #[cfg(test)]
 mod annotation_visibility_tests;
+#[cfg(test)]
+mod dimension_text_grip_tests;
 #[cfg(test)]
 mod ucsicon_roundtrip_tests;
 #[cfg(test)]
@@ -287,12 +290,14 @@ pub fn tessellate_entity(
                 )
             };
             for wire in &mut construction {
-                wire.name = handle.value().to_string().into();
+                wire.name = crate::display::wire_model::WireName::from_handle(handle);
                 if !wire.selected {
                     wire.color = [1.0, 0.25, 0.25, wire.color[3]];
                 }
-                wire.fill_tris.clear();
-                wire.fill_tris_low.clear();
+                if !wire.fill_tris.is_empty() || !wire.fill_tris_low.is_empty() {
+                    wire.fill_tris.clear();
+                    wire.fill_tris_low.clear();
+                }
             }
             wires.extend(construction);
         }
@@ -978,7 +983,7 @@ fn drop_stale_text(
         memo.retain(|_, run| {
             scene
                 .resolve_memo_run(run)
-                .is_some_and(|hit| hit.wires().iter().all(|w| w.text_verts.is_empty()))
+                .is_some_and(|hit| !hit.wires().iter().any(WireModel::has_text_geometry))
         });
         cell.set(now);
     }
@@ -1240,7 +1245,7 @@ fn wire_meets_xy_box(wire: &WireModel, query: [f64; 4]) -> bool {
             model::point_residuals::ResidualView::Xyz(&wire.fill_tris_low),
         ))
         .chain(wire.key_vertices.iter().map(|point| [point[0], point[1]]))
-        .chain(wire.snap_pts.iter().map(|(point, _)| [point.x, point.y]))
+        .chain(wire.iter_snap_points().map(|(point, _)| [point.x, point.y]))
     {
         if x.is_finite() && y.is_finite() {
             aabb = [
@@ -1438,10 +1443,10 @@ pub struct ResidentWireLayout {
     /// remains here with no range so grip commit can restore it in place.
     order: Vec<Handle>,
     /// Flat wire range `(start, len)` for each currently visible entity.
-    ranges: HashMap<Handle, (usize, usize)>,
+    ranges: HashMap<Handle, (u32, u32)>,
     /// Blanked ranges retained in the flat Vec. Undo/Redo and grip hide/show can
     /// restore a same-shaped entity in place without shifting every later run.
-    vacant: HashMap<Handle, (usize, usize)>,
+    vacant: HashMap<Handle, (u32, u32)>,
     /// Number of blank WireModel slots currently retained. Excessive waste
     /// triggers the normal full-build compaction fallback.
     tombstoned_wires: usize,
@@ -1631,20 +1636,13 @@ pub struct PreparedOpenGeometry {
     insert_hatches: Option<(u64, Arc<HashMap<Handle, Vec<HatchModel>>>)>,
     /// The complex-linetype factor the loader's memo was built under.
     tess_complex_lt: u64,
-    /// The sheet the drawing opens on, or else its first, to be drawn on a
-    /// worker once the drawing is open (see [`SheetPrewarmJob`]).
-    pub sheet_job: Option<Box<SheetPrewarmJob>>,
-    /// The same, already built: a drawing that opens on that sheet draws its
-    /// first frame from it, so it is built before the open finishes.
+    /// The saved paper layout's first frame, when the drawing opens on one.
     pub sheet_ready: Option<Box<PreparedSheet>>,
 }
 
-/// Builds the wire sets, fills and solids of one sheet's viewports on a
-/// worker, from a copy of the drawing as it opened: the first switch to that
-/// sheet then draws from them instead of tessellating the model for its
-/// viewports on the UI thread (~1 s on a 500k-object drawing).
-#[derive(Clone)]
-pub struct SheetPrewarmJob {
+/// Builds the saved paper layout's viewports on the opening worker.
+#[cfg(not(target_arch = "wasm32"))]
+struct SheetPrewarmJob {
     document: Document,
     hatches: HashMap<Handle, HatchModel>,
     meshes: HashMap<Handle, MeshLodSet>,
@@ -1653,12 +1651,10 @@ pub struct SheetPrewarmJob {
     local_center: [f64; 2],
     model_bg: [f32; 4],
     paper_bg: [f32; 4],
-    /// The sheets to prepare, the one the drawing opens on (or its first)
-    /// first.
-    sheets: Vec<String>,
+    sheet: String,
 }
 
-/// What a [`SheetPrewarmJob`] built, for [`Scene::install_prepared_sheet`].
+/// Saved-layout geometry for [`Scene::install_prepared_sheet`].
 #[derive(Clone)]
 pub struct PreparedSheet {
     paper_bg: [f32; 4],
@@ -1691,8 +1687,9 @@ impl std::fmt::Debug for PreparedSheet {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl SheetPrewarmJob {
-    pub fn run(self) -> PreparedSheet {
+    fn run(self) -> PreparedSheet {
         let started = crate::perf::enabled().then(iced::time::Instant::now);
         let mut scene = Scene::new();
         scene.session.document = self.document;
@@ -1704,31 +1701,24 @@ impl SheetPrewarmJob {
         scene.view_state.bg_color = self.model_bg;
         scene.view_state.paper_bg_color = self.paper_bg;
         scene.sync_annotation_scale_from_header();
-        let mut viewport_count = 0;
-        let mut primary = HashSet::default();
-        for (position, sheet) in self.sheets.into_iter().enumerate() {
-            // As the UI enters a sheet: its own layout state (PSLTSCALE among
-            // it) decides the keys its sets are found under.
-            scene.set_current_layout(sheet);
-            let _ = scene.paper_sheet_wires_arc();
-            let viewports = scene.paper_viewport_handles().2;
-            viewport_count += viewports.len();
-            for &viewport in viewports.iter() {
-                let _ = scene.model_wires_for_viewport_arc(viewport, 0.0);
-                let frozen = scene.viewport_hidden_handles(viewport);
-                let _ = scene.hatch_models_for_viewport(viewport, &frozen, false);
-                let _ = scene.wipeout_models_for_viewport(viewport, &frozen);
-                let _ = scene.meshes_for_viewport(viewport, &frozen);
-            }
-            for &viewport in viewports.iter() {
-                scene.session.active_viewport = Some(viewport);
-                scene.warm_interaction_caches();
-            }
-            scene.session.active_viewport = None;
-            if position == 0 {
-                primary = scene.tessellation.resident_wire_sets.borrow().keys().copied().collect();
-            }
+        // Enter the saved layout so its PSLTSCALE and frozen layers determine
+        // the keys used by the receiving scene.
+        scene.set_current_layout(self.sheet);
+        let _ = scene.paper_sheet_wires_arc();
+        let viewports = scene.paper_viewport_handles().2;
+        for &viewport in viewports.iter() {
+            let _ = scene.model_wires_for_viewport_arc(viewport, 0.0);
+            let frozen = scene.viewport_hidden_handles(viewport);
+            let _ = scene.hatch_models_for_viewport(viewport, &frozen, false);
+            let _ = scene.wipeout_models_for_viewport(viewport, &frozen);
+            let _ = scene.meshes_for_viewport(viewport, &frozen);
         }
+        for &viewport in viewports.iter() {
+            scene.session.active_viewport = Some(viewport);
+            scene.warm_interaction_caches();
+        }
+        scene.session.active_viewport = None;
+        let primary = scene.tessellation.resident_wire_sets.borrow().keys().copied().collect();
         let fill_hatches = std::mem::take(&mut *scene.caches.insert_hatch_cache.borrow_mut())
             .into_iter()
             .map(|(_, space, hatches)| (space, hatches))
@@ -1764,7 +1754,7 @@ impl SheetPrewarmJob {
             crate::perf_record!(
                 "[perf] sheet-prewarm {:.1}ms viewports={}",
                 started.elapsed().as_secs_f64() * 1000.0,
-                viewport_count,
+                viewports.len(),
             );
         }
         let face3d = Arc::new(
@@ -2168,7 +2158,14 @@ struct PaperSheetRenderCache {
     layout: String,
     selected: u64,
     paper_bg: [f32; 4],
+    /// The sheet's annotation scale and whether its layout shows every scale:
+    /// together they decide which annotative fills the sheet shows.
+    annotation_scale: Option<Handle>,
+    annotation_all_visible: bool,
     hatches: Arc<Vec<HatchModel>>,
+    /// The block references that placed fills in `hatches`: one repointed to
+    /// a block without fills (BLOCKREPLACE) still changes them.
+    fill_hosts: rustc_hash::FxHashSet<Handle>,
     wipeouts: Arc<Vec<HatchModel>>,
     images: Arc<Vec<ImageModel>>,
 }
@@ -2551,9 +2548,7 @@ pub fn prepare_open_geometry(
     prepare_open_geometry_with_sheet(doc, caches, model_bg, None)
 }
 
-/// [`prepare_open_geometry`], also preparing the sheet the drawing opens on,
-/// or else its first sheet, on `paper_bg` (see [`SheetPrewarmJob`]): built
-/// here when the drawing opens on it, else handed over to run after the open.
+/// Also prepares the saved paper layout when the drawing opens on one.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn prepare_open_geometry_with_sheet(
     doc: Document,
@@ -2569,26 +2564,11 @@ pub fn prepare_open_geometry_with_sheet(
     // Built before it, a sheet's sets keyed on complex linetypes the drawing
     // did not have yet and were never found.
     crate::catalog::linetypes::repair_document(&mut scene.session.document);
-    // Two jobs that read the drawing alone run on a thread of their own,
-    // from a copy, while the wires are tessellated (0.9 s on a 180k-object
-    // drawing): the layer/style reverse lookup, and the text styles. The
-    // Properties palette resolves each text style at its first refresh, on
-    // the UI thread; resolved here, the font files of the styles that no
-    // model-space text uses are read on a worker.
-    let dependency_job = {
-        let document = scene.session.document.clone();
-        std::thread::Builder::new()
-            .name("ocs-open-index".into())
-            .spawn(move || {
-                for style in document.text_styles.iter() {
-                    let _ = crate::entities::text_support::resolve_text_style(&style.name, &document);
-                }
-                let mut other = Scene::new();
-                other.session.document = document;
-                Arc::new(other.rebuild_dependency_index())
-            })
-            .ok()
-    };
+    // Resolve style fonts on the loader so Properties need not read them on
+    // its first refresh. Use this scene for the dependency index below.
+    for style in scene.session.document.text_styles.iter() {
+        let _ = crate::entities::text_support::resolve_text_style(&style.name, &scene.session.document);
+    }
     // Solid meshes give solid wires their corner snaps; lent to the scene
     // for the build and handed back below.
     scene.models.meshes = std::mem::take(&mut caches.meshes);
@@ -2605,61 +2585,29 @@ pub fn prepare_open_geometry_with_sheet(
         .map_or(scene.session.document.header.show_model_space, |name| {
             name.eq_ignore_ascii_case("Model")
         });
-    // The sheet the drawing opens on, or else its first, is drawn on a
-    // worker after the open, from this copy of the drawing.
-    // A few sheets beside it follow in tab order: viewports at a scale one
-    // of them already showed share its sets, so each costs only its scales.
-    const PREPARED_SHEETS: usize = 4;
-    let opens_on_sheet = !saved_model;
-    let paper_bg = paper_bg.filter(|_| !Scene::low_memory_viewing());
-    let mut sheets: Vec<String> = Vec::new();
-    if paper_bg.is_some() {
-        let names = scene.layout_names();
-        if let Some(first) = crate::entities::drawing_vars::saved_active_layout(&scene.session.document)
-            .filter(|name| !name.eq_ignore_ascii_case("Model"))
-            .and_then(|name| names.iter().find(|known| known.eq_ignore_ascii_case(&name)).cloned())
-            .or_else(|| names.get(1).cloned())
-        {
-            sheets.push(first);
-        }
-        for name in names.into_iter().skip(1) {
-            if sheets.len() >= PREPARED_SHEETS {
-                break;
-            }
-            if !sheets.contains(&name) {
-                sheets.push(name);
-            }
-        }
-    }
-    let make_job = |sheets: Vec<String>, paper_bg: [f32; 4]| {
-        Box::new(SheetPrewarmJob {
-            document: scene.session.document.clone(),
-            hatches: caches.hatches.clone(),
-            meshes: scene.models.meshes.clone(),
-            block_meshes: scene.models.block_meshes.clone(),
-            local_extent_max: caches.local_extent_max,
-            local_center: caches.local_center,
-            model_bg,
-            paper_bg,
-            sheets,
-        })
-    };
-    // The sheet a drawing opens on is drawn on its first frame: prepared
-    // here, the rest after the open.
-    let (sheet_ready, sheet_job) = match paper_bg {
-        Some(paper_bg) if !sheets.is_empty() => {
-            if opens_on_sheet {
-                let rest = sheets.split_off(1);
-                (
-                    Some(Box::new(make_job(sheets, paper_bg).run())),
-                    (!rest.is_empty()).then(|| make_job(rest, paper_bg)),
-                )
-            } else {
-                (None, Some(make_job(sheets, paper_bg)))
-            }
-        }
-        _ => (None, None),
-    };
+    // Prepare only the layout used on the first frame. Other layouts build
+    // on demand and do not keep a second document alive after opening.
+    let sheet_ready = paper_bg
+        .filter(|_| !saved_model && !Scene::low_memory_viewing())
+        .and_then(|paper_bg| {
+            let names = scene.layout_names();
+            let sheet = crate::entities::drawing_vars::saved_active_layout(&scene.session.document)
+                .and_then(|name| names.iter().skip(1).find(|known| known.eq_ignore_ascii_case(&name)))
+                .or_else(|| names.get(1))?
+                .clone();
+            let job = SheetPrewarmJob {
+                document: scene.session.document.clone(),
+                hatches: caches.hatches.clone(),
+                meshes: scene.models.meshes.clone(),
+                block_meshes: scene.models.block_meshes.clone(),
+                local_extent_max: caches.local_extent_max,
+                local_center: caches.local_center,
+                model_bg,
+                paper_bg,
+                sheet,
+            };
+            Some(Box::new(job.run()))
+        });
     let wires = if !saved_model || Scene::low_memory_viewing() {
         Arc::default()
     } else {
@@ -2707,16 +2655,11 @@ pub fn prepare_open_geometry_with_sheet(
             .into_iter()
             .map(|(key, (_epoch, cache))| (key, cache))
             .collect();
-    // Layer changes are interactive. Build their reverse lookup beside the
-    // other loader indexes so the first pick doesn't scan the whole DWG.
-    // A panic there fails the open as it did when the index was built here;
-    // building it again would only panic a second time.
-    let built = dependency_job.map(|job| job.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+    // Reuse the index if first-view preparation already built it.
     let dependency_index = scene
         .caches.dependency_index_cache
         .get_mut()
         .take()
-        .or(built)
         .unwrap_or_else(|| Arc::new(scene.rebuild_dependency_index()));
     let doc = std::mem::replace(&mut scene.session.document, Document::new());
     caches.meshes = std::mem::take(&mut scene.models.meshes);
@@ -2739,7 +2682,6 @@ pub fn prepare_open_geometry_with_sheet(
             handle_index: None,
             insert_hatches: None,
             tess_complex_lt,
-            sheet_job,
             sheet_ready,
         },
     )
@@ -4480,10 +4422,17 @@ pub struct RenderCaches {
     frozen_hatch_cache: RefCell<HashMap<(Handle, String, u64), (u64, u64, Arc<Vec<HatchModel>>)>>,
     frozen_wipeout_cache: RefCell<HashMap<(Handle, String, u64), (u64, Arc<Vec<HatchModel>>)>>,
     frozen_image_cache: RefCell<HashMap<(Handle, u64), (u64, Arc<Vec<ImageModel>>)>>,
-    /// Point clouds shown by the model content, keyed by target block and
-    /// frozen-layer signature, per geometry epoch.
+    /// Point clouds shown by the model content, keyed by target block,
+    /// frozen-layer signature and view, per geometry epoch and view focus.
     point_cloud_cache: RefCell<
-        HashMap<(Handle, u64), (u64, Arc<crate::scene::model::point_cloud::PointCloudSet>)>,
+        HashMap<
+            (Handle, u64, u64),
+            (
+                u64,
+                Option<crate::scene::model::point_cloud::ViewFocus>,
+                Arc<crate::scene::model::point_cloud::PointCloudSet>,
+            ),
+        >,
     >,
     frozen_mesh_cache: RefCell<HashMap<(Handle, String, u64), (u64, Arc<Vec<MeshLodSet>>)>>,
     /// Viewports that carry layer color/alpha/linetype/lineweight overrides.
@@ -4690,7 +4639,7 @@ struct ViewportFrozenWires {
 
 #[derive(Clone, Default)]
 struct FrozenWiresLayout {
-    ranges: HashMap<Handle, (usize, usize)>,
+    ranges: HashMap<Handle, (u32, u32)>,
     marker_start: usize,
     blanks: usize,
 }
@@ -4858,6 +4807,24 @@ fn keep_section_positive(
     plane: ocs_geom::space::Plane,
 ) -> Result<Option<ocs_solid::model::Brep>, ()> {
     let normal = plane.normal().ok_or(())?;
+    // A body wholly on one side, by its box, is decided here: the kernel's
+    // slice of a plane that misses the body can hand back the whole body as
+    // the front (CLIPBOUNDARY kept bodies beyond its edges, #4373).
+    let bounds = ocs_solid::model::aabb(body).ok_or(())?;
+    let size = (0..3).map(|axis| bounds.max[axis] - bounds.min[axis]).fold(1.0, f64::max);
+    let tolerance = 1e-9 * size;
+    let distances: Vec<f64> = (0..8usize)
+        .filter_map(|corner| {
+            let pick = |axis: usize| if corner >> axis & 1 == 0 { bounds.min[axis] } else { bounds.max[axis] };
+            plane.distance_to([pick(0), pick(1), pick(2)])
+        })
+        .collect();
+    if distances.iter().all(|d| *d >= -tolerance) {
+        return Ok(Some(body.clone()));
+    }
+    if distances.iter().all(|d| *d <= tolerance) {
+        return Ok(None);
+    }
     match ocs_solid::model::slice(body, plane.origin, normal) {
         Ok(Some((_, front))) => Ok(Some(front)),
         Ok(None) => {
@@ -5522,7 +5489,7 @@ impl Scene {
     /// The target scene has a different epoch from the temporary loader scene,
     /// so only immutable geometry is transferred and re-stamped here. The
     /// optional interaction index is cached against the exact same `Arc`.
-    /// Adopt what a [`SheetPrewarmJob`] built from the drawing as it was at
+    /// Adopt what the loader built from the drawing as it was at
     /// `epoch` / `block_epoch` (when the open finished). Edits made since
     /// are patched in from the journal like any stale set; past what the
     /// journal holds, or under another sheet colour, nothing is kept. What
@@ -6141,7 +6108,7 @@ impl Scene {
         if (self.highlights.count_display.is_some()
             || self.session.visibility.refedit_keep.is_some()
             || self.session.visibility.block_visibility_reveal)
-            && wires.iter().any(|wire| wire.stub.is_some())
+            && wires.iter().any(|wire| wire.stub().is_some())
         {
             *wires = crate::scene::model::instance_model::expand_stubs(wires).into_owned();
         }
@@ -6160,7 +6127,7 @@ impl Scene {
                 // duplicate references get instance groups of their own.
                 // ponytail: tags the two top bits of the source id, which the
                 // id counter never reaches.
-                if let Some(instance) = w.render_instance.as_mut() {
+                if let Some(instance) = w.render_instance.as_deref_mut() {
                     instance.source_id |= class << 62;
                 }
             }
@@ -6171,9 +6138,11 @@ impl Scene {
                     .is_some_and(|handle| self.visibility_revealed(handle))
                 {
                     wire.color = crate::scene::cache::block_cache::fade_toward_bg(wire.color, bg);
-                    for vertex in &mut wire.text_verts {
-                        vertex.color =
-                            crate::scene::cache::block_cache::fade_toward_bg(vertex.color, bg);
+                    if !wire.text_verts.is_empty() {
+                        for vertex in &mut wire.text_verts {
+                            vertex.color =
+                                crate::scene::cache::block_cache::fade_toward_bg(vertex.color, bg);
+                        }
                     }
                 }
             }
@@ -6184,9 +6153,11 @@ impl Scene {
                     .is_some_and(|handle| self.reveal_only(handle))
                 {
                     wire.color = crate::scene::cache::block_cache::fade_toward_bg(wire.color, bg);
-                    for vertex in &mut wire.text_verts {
-                        vertex.color =
-                            crate::scene::cache::block_cache::fade_toward_bg(vertex.color, bg);
+                    if !wire.text_verts.is_empty() {
+                        for vertex in &mut wire.text_verts {
+                            vertex.color =
+                                crate::scene::cache::block_cache::fade_toward_bg(vertex.color, bg);
+                        }
                     }
                 }
             }
@@ -6221,6 +6192,11 @@ impl Scene {
     /// active layout or its background are dropped.
     pub fn set_current_layout(&mut self, name: String) {
         if self.session.current_layout != name {
+            if self.tessellation.transient_prune_floor.get() == 0
+                && self.retained_view_bytes() > resident_wires::IDLE_CPU_VIEW_BUDGET
+            {
+                self.discard_idle_view_caches();
+            }
             self.session.persist_current_layout_state();
             self.session.current_layout = name;
             self.load_current_layout_state();
@@ -6408,15 +6384,14 @@ impl Scene {
         let expanded = handle
             .map(|handle| self.handles_expanded_for_selectable_groups(&[handle]))
             .unwrap_or_default();
-        let contribution = |expanded: &HashSet<Handle>, selected: &HashSet<Handle>| {
-            expanded
-                .iter()
-                .filter(|handle| !selected.contains(*handle))
-                .copied()
-                .collect::<HashSet<_>>()
-        };
-        let changed = contribution(&self.highlights.hover_expanded, &self.session.selection_set.selected)
-            != contribution(&expanded, &self.session.selection_set.selected);
+        // (A \ S) != (B \ S) iff (A Δ B) \ S is non-empty: same answer as
+        // building both difference sets, without either allocation.
+        let selected = &self.session.selection_set.selected;
+        let changed = self
+            .highlights
+            .hover_expanded
+            .symmetric_difference(&expanded)
+            .any(|handle| !selected.contains(handle));
         self.highlights.hover_highlight = handle;
         self.highlights.hover_expanded = expanded;
         if changed {
@@ -6872,10 +6847,27 @@ impl Scene {
                     matches!(
                         self.session.document.get_entity(*handle),
                         Some(EntityType::Viewport(_))
-                    )
+                    ) && !self.is_sheet_viewport_handle(*handle)
                 })
             })
             .or_else(|| self.first_viewport_handle())
+    }
+
+    /// Whether `handle` is a layout's own sheet viewport. A viewport of the
+    /// current layout is compared with the sheet kept with that layout's
+    /// viewports, not looked up among all the drawing's objects: the picked
+    /// viewport is asked about on every frame.
+    pub fn is_sheet_viewport_handle(&self, handle: Handle) -> bool {
+        let Some(EntityType::Viewport(viewport)) = self.session.document.get_entity(handle) else {
+            return false;
+        };
+        if self.session.current_layout != "Model" {
+            let (layout_block, sheet, _) = self.paper_viewport_handles();
+            if sheet.is_valid() && viewport.common.owner_handle == layout_block {
+                return handle == sheet;
+            }
+        }
+        Self::is_sheet_viewport(&self.session.document, viewport)
     }
 
     fn explicit_viewport_handle(&self) -> Option<Handle> {
@@ -6894,7 +6886,7 @@ impl Scene {
                     matches!(
                         self.session.document.get_entity(*handle),
                         Some(EntityType::Viewport(_))
-                    )
+                    ) && !self.is_sheet_viewport_handle(*handle)
                 })
             })
     }
@@ -7067,13 +7059,15 @@ impl Scene {
             .collect()
     }
 
-    /// Content viewports only, excluding the layout's own sheet viewport.
+    /// Content viewports only, excluding the layout's own sheet viewport. The
+    /// sheet is told by the layout's stored order, not by its number: some
+    /// drawings number it 2 and a viewport onto the model 1.
     pub fn layout_viewport_handles(&self) -> Vec<Handle> {
         let layout_block = self.current_layout_block_handle();
         self.session.document
             .entities()
             .filter_map(|entity| match entity {
-                EntityType::Viewport(vp) if vp.id > 1 && vp.common.owner_handle == layout_block => {
+                EntityType::Viewport(vp) if self.is_content_viewport_in_layout(vp, layout_block) => {
                     Some(vp.common.handle)
                 }
                 _ => None,
@@ -7122,6 +7116,12 @@ impl Scene {
     }
 
     pub fn set_viewport_scale_named_for(&mut self, viewport: Handle, name: &str) -> Option<Handle> {
+        // A viewport scale is for a viewport onto the model. The sheet's own
+        // viewport shows the paper, and the scale it stores decides which
+        // annotative objects on the sheet show.
+        if self.is_sheet_viewport_handle(viewport) {
+            return None;
+        }
         let scale_handle = self.scale_handle_ensuring(name)?;
 
         // Honor legacy standard ratios without converting custom/file ratios twice.
@@ -7175,6 +7175,9 @@ impl Scene {
     /// Scale `viewport` to `factor` paper units per model unit, as
     /// [`Self::set_viewport_scale_factor`] does for the active one.
     pub fn set_viewport_scale_factor_for(&mut self, viewport: Handle, factor: f64) -> bool {
+        if self.is_sheet_viewport_handle(viewport) {
+            return false;
+        }
         let named = self
             .session.document
             .objects
@@ -7229,7 +7232,10 @@ impl Scene {
     pub fn sync_viewport_annotation_scale(&mut self) -> bool {
         // Same fallback as the pill and the displayed scale name: an active
         // viewport wins, then a picked one, then the first with content.
-        let Some(viewport) = self.target_viewport_handle() else {
+        let Some(viewport) = self
+            .target_viewport_handle()
+            .filter(|viewport| !self.is_sheet_viewport_handle(*viewport))
+        else {
             return false;
         };
         let Some(scale_handle) = self.viewport_scale_handle(viewport) else {
@@ -7451,6 +7457,7 @@ impl Scene {
 }
 
 mod resident_wires;
+pub use resident_wires::IDLE_CPU_VIEW_BUDGET;
 
 /// What [`Scene::tessellation_context`] resolves: the background colour, the
 /// annotation scale and its handle, the block cache, and whether the layout
@@ -7612,9 +7619,8 @@ impl Scene {
             // On screen the wire shader multiplies dash patterns by this ratio;
             // a plot has no shader, so apply it to the patterns themselves.
             if let Some(ratio) = view::render::model_linetype_ratio(&self.session.document) {
-                for wire in wires.iter_mut().filter(|wire| wire.pattern_length > 0.0) {
-                    wire.pattern_length *= ratio;
-                    wire.pattern = wire.pattern.map(|value| value * ratio);
+                for wire in wires.iter_mut().filter(|wire| wire.pattern_length() > 0.0) {
+                    wire.scale_dash_pattern(ratio);
                 }
             }
             return (wires, Vec::new());
@@ -9291,7 +9297,7 @@ impl Scene {
             })
         });
         let walk = Self::layer_walk_sig(self.session.visibility.layer_walk.visible.get(&base));
-        let scale = self.displayed_annotation_scale_handle().map_or(0, |handle| handle.value());
+        let scale = self.interaction_annotation_scale_handle().map_or(0, |handle| handle.value());
         self.interaction_block_handle().value()
             ^ frozen.rotate_left(47)
             ^ walk.rotate_left(11)
@@ -9386,10 +9392,12 @@ impl Scene {
                 return Arc::clone(meshes);
             }
         }
+        // Meshes on the sheet are picked where the sheet places them: at the
+        // scale it stores, whatever viewport is picked.
         let meshes = Arc::new(self.mesh_models(
             block,
             None,
-            self.displayed_annotation_scale_handle(),
+            self.interaction_annotation_scale_handle(),
             self.annotation_all_visible(),
             self.session.active_viewport,
         ));
@@ -10118,11 +10126,16 @@ impl Scene {
     /// layers removed. The paper sheet shows none. The set is rebuilt per
     /// geometry epoch; unchanged clouds keep their placed points (and GPU
     /// buffers) by key.
+    /// `view` tells the views apart (each has its own focus) and `focus` is
+    /// what it shows: while the view moves the last set stays, and once it
+    /// settles the points in view get most of the budget (#4705).
     pub fn point_clouds_for_viewport(
         &self,
         viewport: Handle,
         frozen: &HashSet<Handle>,
         paper_sheet: bool,
+        view: u64,
+        focus: Option<crate::scene::model::point_cloud::ViewFocus>,
     ) -> Arc<crate::scene::model::point_cloud::PointCloudSet> {
         use crate::scene::model::point_cloud;
         static EMPTY: std::sync::OnceLock<Arc<point_cloud::PointCloudSet>> =
@@ -10139,9 +10152,13 @@ impl Scene {
         let key = (
             target_block,
             Self::frozen_layers_sig(frozen) ^ Self::layer_walk_sig(layer_walk),
+            view,
         );
-        if let Some((epoch, arc)) = self.caches.point_cloud_cache.borrow().get(&key) {
-            if *epoch == self.epochs.geometry_epoch {
+        let previous = self.caches.point_cloud_cache.borrow().get(&key).cloned();
+        if let Some((epoch, shown, arc)) = &previous {
+            if *epoch == self.epochs.geometry_epoch
+                && (*shown == focus || self.navigating_lod())
+            {
                 return Arc::clone(arc);
             }
         }
@@ -10191,6 +10208,7 @@ impl Scene {
                         object_color,
                         transform,
                         &point_cloud::hidden(data),
+                        focus.as_ref(),
                     ));
                 },
             );
@@ -10205,9 +10223,21 @@ impl Scene {
         } else {
             empty()
         };
+        // The same clouds again (a move that kept their samples) keep the
+        // set, so the view is not drawn again for nothing.
+        let arc = match previous {
+            Some((epoch, _, old))
+                if epoch == self.epochs.geometry_epoch
+                    && old.point_size == arc.point_size
+                    && old.clouds.iter().map(|c| c.key).eq(arc.clouds.iter().map(|c| c.key)) =>
+            {
+                old
+            }
+            _ => arc,
+        };
         self.caches.point_cloud_cache
             .borrow_mut()
-            .insert(key, (self.epochs.geometry_epoch, Arc::clone(&arc)));
+            .insert(key, (self.epochs.geometry_epoch, focus, Arc::clone(&arc)));
         arc
     }
 
@@ -10883,7 +10913,11 @@ impl Scene {
         candidate_handles: Option<&HashSet<Handle>>,
     ) -> HashMap<Handle, HatchModel> {
         let interactive = self.hatch_interaction_filter();
-        let visible = |h: Handle, m: &HatchModel| interactive(h).then(|| (h, m.clone()));
+        // A fill on the sheet is picked where the sheet draws it.
+        let drawn = self.sheet_drawn_hatch_model();
+        let visible = |h: Handle, m: &HatchModel| {
+            interactive(h).then(|| (h, drawn(h, m).unwrap_or_else(|| m.clone())))
+        };
         if let Some(handles) = candidate_handles {
             handles
                 .iter()
@@ -10933,6 +10967,42 @@ impl Scene {
                 return false;
             }
             self.belongs_to_visible_block(handle, common.owner_handle, block)
+        }
+    }
+
+    /// The fill the sheet draws for a hatch on it: the representation of the
+    /// scale the sheet stores, rebuilt as `paper_canvas_hatches` does, while
+    /// the cache holds the displayed scale's. `None` where the cached fill is
+    /// the drawn one. The sheet and its scale are resolved once per call.
+    fn sheet_drawn_hatch_model(&self) -> impl Fn(Handle, &HatchModel) -> Option<HatchModel> + '_ {
+        let sheet = self
+            .current_sheet_block_handle()
+            .map(|block| (block, self.session.paper_annotation_scale_handle()));
+        move |handle: Handle, model: &HatchModel| {
+            let (block, scale) = sheet?;
+            let entity = self.session.document.get_entity(handle)?;
+            if !matches!(entity, EntityType::Hatch(_))
+                || !self.belongs_to_visible_block(handle, entity.common().owner_handle, block)
+            {
+                return None;
+            }
+            // Only an object with representations draws another fill.
+            crate::scene::annotative::active_object_context_for_scale(
+                &self.session.document,
+                handle,
+                scale,
+            )?;
+            let contextual = crate::scene::annotative::entity_for_annotation_context(
+                &self.session.document,
+                entity,
+                scale,
+            );
+            let EntityType::Hatch(dxf) = contextual.as_ref() else {
+                return None;
+            };
+            let mut drawn = Self::hatch_model_from_dxf(dxf, model.color)?;
+            drawn.entity = model.entity;
+            Some(drawn)
         }
     }
 
@@ -11039,7 +11109,9 @@ impl Scene {
         // is memoised across instances.
         let mut hatch_memo: std::collections::HashMap<String, bool> =
             std::collections::HashMap::new();
-        let annotation_scale_handle = self.displayed_annotation_scale_handle();
+        // Fills placed as the space worked in draws them: the sheet at the
+        // scale it stores, whatever viewport is picked.
+        let annotation_scale_handle = self.interaction_annotation_scale_handle();
         let all_visible = self.annotation_all_visible();
         let depth_map = self.draw_depth_map();
         let frozen: HashSet<Handle> = self
@@ -11279,7 +11351,7 @@ impl Scene {
                 >= Self::INTERACTION_INDEX_MIN_WORK
             // A slot can stand for a whole block. Keep aperture queries
             // indexed even when the number of resident slots is small.
-            || wires.iter().any(|wire| wire.stub.is_some())
+            || wires.iter().any(|wire| wire.stub().is_some())
             || self.models.hatches.len() >= Self::INTERACTION_INDEX_MIN_WIRES
             || self.models.meshes.len().saturating_add(self.models.block_meshes.len())
                 >= Self::INTERACTION_INDEX_MIN_WIRES
@@ -11943,7 +12015,7 @@ impl Scene {
                 bounds,
                 category,
             ),
-            None => index.query_screen(wires, screen_rect, view_rot, eye, bounds),
+            None => index.query_pick_screen(wires, screen_rect, view_rot, eye, bounds),
         };
         if let Some((base_epoch, base, changes)) = self.full_space_interaction_overlay(&wires) {
             let perf = crate::perf::enabled();
@@ -12301,11 +12373,16 @@ impl Scene {
         let rebuild_started = crate::perf::enabled().then(iced::time::Instant::now);
         let mut entries: Vec<(u64, [f64; 6])> = Vec::new();
         let interactive = self.hatch_interaction_filter();
+        // A fill on the sheet is picked where the sheet draws it.
+        let drawn = self.sheet_drawn_hatch_model();
         for (&handle, hatch) in &self.models.hatches {
             if !interactive(handle) {
                 continue;
             }
-            if let Some([min_x, min_y, max_x, max_y]) = hatch_interaction_aabb(hatch) {
+            let on_sheet = drawn(handle, hatch);
+            if let Some([min_x, min_y, max_x, max_y]) =
+                hatch_interaction_aabb(on_sheet.as_ref().unwrap_or(hatch))
+            {
                 entries.push((handle.value(), [min_x, min_y, 0.0, max_x, max_y, 0.0]));
             }
         }
@@ -14729,12 +14806,34 @@ vis_a[layer={:.1} hidden={:.1} invis={:.1} walk={:.1} block={:.1} full={:.1}]",
         block_uses: &[render_graph::BlockUse],
         normalized_layer: &str,
     ) -> u64 {
+        // Streaming twin of `normalize_name(name).hash(hasher)`: same
+        // upper-case rule as the document crate's `normalize_name`, written
+        // char-by-char so no String is allocated per name (linetypes,
+        // styles and block names were allocated per entity per rebuild).
+        // Signature values differ from the allocating form; signatures are
+        // only equality-compared in-session and every producer switches
+        // together, so the partition is unchanged.
+        fn hash_normalized(hasher: &mut rustc_hash::FxHasher, name: &str) {
+            use std::hash::Hasher as _;
+            fn upper_case(c: char) -> char {
+                let mut upper = c.to_uppercase();
+                match (upper.next(), upper.next()) {
+                    (Some(u), None) if c.is_ascii() || !u.is_ascii() => u,
+                    _ => c,
+                }
+            }
+            let mut buf = [0u8; 4];
+            for ch in name.chars() {
+                hasher.write(upper_case(ch).encode_utf8(&mut buf).as_bytes());
+            }
+            hasher.write_u8(0xff);
+        }
         let mut hasher = rustc_hash::FxHasher::default();
         let common = entity.common();
         common.handle.hash(&mut hasher);
         common.owner_handle.hash(&mut hasher);
         normalized_layer.hash(&mut hasher);
-        normalize_name(&common.linetype).hash(&mut hasher);
+        hash_normalized(&mut hasher, &common.linetype);
 
         let category = match entity {
             EntityType::Point(_) => 1_u8,
@@ -14758,33 +14857,33 @@ vis_a[layer={:.1} hidden={:.1} invis={:.1} walk={:.1} block={:.1} full={:.1}]",
 
         for block_use in block_uses {
             block_use.block.hash(&mut hasher);
-            normalize_name(&block_use.insert.block_name).hash(&mut hasher);
+            hash_normalized(&mut hasher, &block_use.insert.block_name);
             block_use.role.hash(&mut hasher);
             block_use.scale_policy.hash(&mut hasher);
             block_use.active.hash(&mut hasher);
         }
 
         match entity {
-            EntityType::Text(text) => normalize_name(&text.style).hash(&mut hasher),
-            EntityType::MText(text) => normalize_name(&text.style).hash(&mut hasher),
+            EntityType::Text(text) => hash_normalized(&mut hasher, &text.style),
+            EntityType::MText(text) => hash_normalized(&mut hasher, &text.style),
             EntityType::AttributeDefinition(attribute) => {
-                normalize_name(&attribute.text_style).hash(&mut hasher)
+                hash_normalized(&mut hasher, &attribute.text_style)
             }
             EntityType::AttributeEntity(attribute) => {
-                normalize_name(&attribute.text_style).hash(&mut hasher)
+                hash_normalized(&mut hasher, &attribute.text_style)
             }
             EntityType::Insert(insert) => {
                 for attribute in &insert.attributes {
-                    normalize_name(&attribute.common.layer).hash(&mut hasher);
-                    normalize_name(&attribute.text_style).hash(&mut hasher);
+                    hash_normalized(&mut hasher, &attribute.common.layer);
+                    hash_normalized(&mut hasher, &attribute.text_style);
                 }
             }
             EntityType::Dimension(dimension) => {
-                normalize_name(&dimension.base().style_name).hash(&mut hasher)
+                hash_normalized(&mut hasher, &dimension.base().style_name)
             }
-            EntityType::Leader(leader) => normalize_name(&leader.dimension_style).hash(&mut hasher),
+            EntityType::Leader(leader) => hash_normalized(&mut hasher, &leader.dimension_style),
             EntityType::Tolerance(tolerance) => {
-                normalize_name(&tolerance.dimension_style_name).hash(&mut hasher)
+                hash_normalized(&mut hasher, &tolerance.dimension_style_name)
             }
             EntityType::Table(table) => {
                 table.table_style_handle.hash(&mut hasher);

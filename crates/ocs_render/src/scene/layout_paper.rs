@@ -1,5 +1,13 @@
 use super::*;
 
+#[cfg(any(test, feature = "test-hooks"))]
+thread_local! {
+    /// How many times this thread went through a list of objects to leave
+    /// the layouts' sheet viewports out (`without_sheet_viewports`).
+    pub static SHEET_FILTER_PASSES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 impl Scene {
     pub fn layout_sheet_viewport_handle(
         document: &document::Document,
@@ -42,6 +50,8 @@ impl Scene {
     /// The handles an edit command may act on: layout sheet viewports are
     /// not user-editable. Model space has no sheet viewport.
     pub fn without_sheet_viewports(&self, handles: &[Handle]) -> Vec<Handle> {
+        #[cfg(any(test, feature = "test-hooks"))]
+        SHEET_FILTER_PASSES.with(|count| count.set(count.get() + 1));
         let any_viewport = handles.iter().any(|handle| {
             matches!(
                 self.session.document.get_entity(*handle),
@@ -625,8 +635,7 @@ impl Scene {
         // scale them into the layout's paper-space units too (`f`) — otherwise
         // an inch paper space draws 4-"inch" dashes (25.4× too long).
         let ff = f as f32;
-        wire.pattern_length = 7.0 * ff;
-        wire.pattern = [4.0 * ff, -3.0 * ff, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        wire.set_dash_pattern(7.0 * ff, [4.0 * ff, -3.0 * ff, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         Some(wire)
     }
 

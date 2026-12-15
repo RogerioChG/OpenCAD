@@ -713,6 +713,12 @@ impl OpenCADStudio {
             "selection_revision":self.control.selection_revision,
             "save_callback_id":self.control_native_save_callback_id(),"command":command,"command_owner_client_id":self.control.owner.as_ref().filter(|(owner_tab,_)|*owner_tab==tab.id).map(|(_,owner)|owner.clone()),"modal":self.active_modal.as_ref().map(|m|format!("{m:?}")),"plugin_dialog":self.plugins.plugin_dialog_state.as_ref().map(|dialog|json!({"title":dialog.def.title,"plugin":dialog.plugin_id,"rows":dialog.def.rows,"values":dialog.collect_response_map()})),
             "tool_windows":self.tool_ui.tool_windows.iter().map(|t|format!("{:?}",t.kind)).collect::<Vec<_>>(),
+            // The IFC plan settings an XATTACH or IFC2PLAN waits on, with the
+            // file's storeys for the `ifc_plan` action.
+            "ifc_plan":self.dialogs.import_dialogs.ifc_plan.as_ref().map(|d|json!({
+                "file":d.filename,"loading":d.pending,"error":d.error,"warning":d.warning,
+                "storeys":d.model.as_ref().map_or(Vec::new(),|m|m.storeys.iter().enumerate().map(|(i,s)|json!({"index":i,"name":s.name,"global_id":s.global_id,"elevation":s.elevation})).collect()),
+                "storey":d.selected.as_ref().map(|c|c.index),"height":d.height,"depth":d.depth})),
             "layout":tab.scene.session.current_layout,
             "block_editor":tab.active_block_edit
                 .and_then(|index| tab.block_edits.get(index))
@@ -736,6 +742,8 @@ impl OpenCADStudio {
         let response = self.control_request_unguarded(req);
         #[cfg(all(test, not(target_arch = "wasm32")))]
         crate::app::update::undo_record_guard::end(self, undo_guard);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.publish_command_state();
         response
     }
 
@@ -780,6 +788,7 @@ impl OpenCADStudio {
                 | "layers"
                 | "layouts"
                 | "xrefs"
+                | "ifc_elements"
                 | "page_setup_get"
                 | "header"
                 | "history"
@@ -1599,6 +1608,13 @@ impl OpenCADStudio {
             "xref_set_path" => self.control_xref_set_path(req)?,
             "xref_set_type" => self.control_xref_set_type(req)?,
             "entities_delete" => self.control_entities_delete(req)?,
+            "clip" => {
+                let result = self
+                    .control_clip(req)
+                    .map_err(|error| failure("invalid_request", error))?;
+                self.set_control_result(result);
+                Task::none()
+            }
             "entities_transform" => self.control_entities_transform(req)?,
             "node_graph" => self.control_node_graph(req)?,
             "entities_copy_to" => self.control_entities_copy_to(req)?,
@@ -2054,6 +2070,9 @@ impl OpenCADStudio {
         let failed = p.failure.is_some() || self.command_line.error_revision != p.error_revision;
         let waiting = self.tabs[self.active_tab].active_cmd.is_some()
             || self.active_modal.is_some()
+            // XATTACH of an IFC file attaches nothing until its plan
+            // settings are confirmed (#4839).
+            || self.dialogs.import_dialogs.ifc_plan.is_some()
             || self.mtext_editor.is_some()
             || self.text_inline.is_some();
         if !is_offscreen_capture && !waiting {

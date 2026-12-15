@@ -32,8 +32,7 @@ fn dashed(name: u32, y: f32, xs: &[f32], pattern_length: f32, pattern: [f32; 8])
         })
         .collect();
     let mut wire = WireModel::solid(name.to_string(), points, [1.0; 4], false);
-    wire.pattern_length = pattern_length;
-    wire.pattern = pattern;
+    wire.set_dash_pattern(pattern_length, pattern);
     wire.plinegen = !xs.iter().any(|x| x.is_nan());
     wire
 }
@@ -45,8 +44,7 @@ fn to_px(ndc: f32) -> f32 {
 /// The pixel columns of `wire` the plot strokes, as [from, to].
 fn plotted_spans(wire: &WireModel, scale: f32) -> Vec<[f32; 2]> {
     let mut scaled = wire.clone();
-    scaled.pattern_length *= scale;
-    scaled.pattern = scaled.pattern.map(|value| value * scale);
+    scaled.scale_dash_pattern(scale);
     let dashes = crate::scene::pipeline::wire_gpu::wire_distances(&scaled);
     let mut spans: Vec<[f32; 2]> = Vec::new();
     for index in 0..scaled.points.len() - 1 {
@@ -58,8 +56,8 @@ fn plotted_spans(wire: &WireModel, scale: f32) -> Vec<[f32; 2]> {
             dashes.dists[index],
             dashes.dists[index + 1],
             dashes.run_totals[index],
-            scaled.pattern_length,
-            &scaled.pattern,
+            scaled.pattern_length(),
+            &scaled.pattern(),
         ) {
             let span = [to_px(a + (b - a) * from), to_px(a + (b - a) * to)];
             match spans.last_mut() {
@@ -227,7 +225,9 @@ fn layouts() -> Vec<WireModel> {
         0.2,
         DOTTED.map(|v| v),
     ));
-    wires.last_mut().unwrap().pattern_length = 0.22;
+    let last = wires.last_mut().unwrap();
+    let pat = last.pattern();
+    last.set_dash_pattern(0.22, pat);
     // Shorter than a period: solid.
     wires.push(dashed(3, row(2), &[-0.9, -0.75], 0.2, DASH));
     // PLINEGEN off: each run aligns on its own, long and short.
@@ -281,10 +281,10 @@ fn layouts() -> Vec<WireModel> {
             }
         }
         instanced.name = (index + 90).to_string().into();
-        instanced.render_instance = Some(RenderInstance {
+        instanced.render_instance = Some(Box::new(RenderInstance {
             source_id: index as u64 + 90,
             translation: [0.0, 0.0, 0.0],
-        });
+        }));
         wires.push(instanced);
     }
     wires
@@ -311,10 +311,10 @@ fn tapered(name: u32, y: f32, instanced: bool) -> WireModel {
     wire.world_width = 0.04;
     wire.taper_widths = vec![0.02, 0.04];
     if instanced {
-        wire.render_instance = Some(RenderInstance {
+        wire.render_instance = Some(Box::new(RenderInstance {
             source_id: name as u64,
             translation: [0.0, 0.0, 0.0],
-        });
+        }));
     }
     wire
 }
@@ -330,10 +330,10 @@ fn dotted(name: u32, y: f32, weight: f32, instanced: bool) -> WireModel {
     wire.dash_from_start = true;
     wire.line_weight_px = weight;
     if instanced {
-        wire.render_instance = Some(RenderInstance {
+        wire.render_instance = Some(Box::new(RenderInstance {
             source_id: name as u64,
             translation: [0.0, 0.0, 0.0],
-        });
+        }));
     }
     wire
 }

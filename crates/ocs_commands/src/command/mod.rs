@@ -1095,8 +1095,7 @@ impl CadCommand for FromPointCommand {
             false,
         );
         let [dash, gap] = TRACKING_DASH_PX;
-        guide.pattern_length = dash + gap;
-        guide.pattern = [dash, -gap, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        guide.set_dash_pattern(dash + gap, [dash, -gap, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         // The renderer converts the tracking cadence to world units per viewport.
         guide.dash_from_start = true;
         guide.set_fixed_screen_width(1.5);
@@ -1362,8 +1361,7 @@ impl CadCommand for TrackingCommand {
             false,
         );
         let [dash, gap] = TRACKING_DASH_PX;
-        guide.pattern_length = dash + gap;
-        guide.pattern = [dash, -gap, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        guide.set_dash_pattern(dash + gap, [dash, -gap, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
         guide.dash_from_start = true;
         guide.set_fixed_screen_width(1.5);
         vec![guide]
@@ -2962,6 +2960,13 @@ pub trait PointStepDetails {
     /// point. `None` keeps the picked point. Only consulted after
     /// `on_point_with_tangent` handled the pick. (#274)
     fn resolved_anchor(&self) -> Option<DVec3> {
+        None
+    }
+    /// The provisional click of a pick whose real point is not known yet
+    /// (LINE's deferred TAN/PER start). While it is set the host keeps no
+    /// rubber-band anchor, so labels, polar tracking and snaps do not measure
+    /// from the click; typed input still starts there. (#4808)
+    fn pending_anchor(&self) -> Option<DVec3> {
         None
     }
     /// Last point to restore when a point modifier is cancelled; outer None

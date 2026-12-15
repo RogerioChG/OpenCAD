@@ -381,46 +381,72 @@ impl OpenCADStudio {
         if self.tabs[i].is_start {
             return Task::none();
         }
-        // ponytail: the template is read on the UI thread; a worker read
-        // when large templates make the wait noticeable.
-        let template = match crate::io::load_file(std::path::Path::new(path)) {
+        let tab_id = self.tabs[i].id;
+        let path_str = path.to_string();
+        let work_path = path_str.clone();
+        let pattern_str = if pattern.trim().is_empty() {
+            "*".to_string()
+        } else {
+            pattern.trim().to_string()
+        };
+        crate::app::update::background_task(
+            crate::t!("Layout from template"),
+            move || crate::io::load_file(std::path::Path::new(&work_path)).map(Box::new),
+            move |result| {
+                Message::Layout(crate::ui::messages::LayoutMsg::TemplateLoaded {
+                    tab_id,
+                    path: path_str,
+                    pattern: pattern_str,
+                    result,
+                })
+            },
+        )
+    }
+
+    pub(in crate::app) fn finish_template_layouts(
+        &mut self,
+        tab_id: u64,
+        path: &str,
+        pattern: &str,
+        result: Result<Box<document::Document>, String>,
+    ) -> Task<Message> {
+        let i = self.active_tab;
+        if self.tabs[i].id != tab_id || self.tabs[i].is_start {
+            return Task::none();
+        }
+        let template = match result {
             Ok(document) => document,
             Err(e) => {
                 self.command_line.push_error(&format!("{path}: {e}"));
                 return Task::none();
             }
         };
-        let pattern = if pattern.trim().is_empty() {
-            "*"
-        } else {
-            pattern.trim()
-        };
-        let mut wanted: Vec<(i16, String)> = template
-            .objects
-            .values()
-            .filter_map(|object| match object {
-                document::objects::ObjectType::Layout(layout)
-                    if !layout.name.eq_ignore_ascii_case("Model")
-                        && pattern.split(',').any(|p| {
-                            crate::wildcard::wildcard_match(&layout.name, p.trim())
-                        }) =>
-                {
-                    Some((layout.tab_order, layout.name.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        wanted.sort();
+        let wanted = crate::scene::layout::sheet_layouts(&template, pattern);
         if wanted.is_empty() {
             self.command_line.push_error(
                 crate::tf!("No layout in {} matches \"{}\"", path, pattern).as_ref(),
             );
             return Task::none();
         }
+        self.insert_layouts_from(&template, wanted)
+    }
+
+    /// The layouts `wanted` of `template` are added with their page setup
+    /// and paper-space objects, and what those objects use (layers, blocks,
+    /// styles). A name already taken gets a ` (n)` suffix.
+    pub(in crate::app) fn insert_layouts_from(
+        &mut self,
+        template: &document::Document,
+        wanted: Vec<String>,
+    ) -> Task<Message> {
+        let i = self.active_tab;
+        if self.tabs[i].is_start || wanted.is_empty() {
+            return Task::none();
+        }
         let cancel_task = self.cancel_active_command_for_space_change();
         self.push_undo_snapshot(i, "LAYOUT");
         let mut added = Vec::new();
-        for (_, source) in wanted {
+        for source in wanted {
             let existing = self.tabs[i].scene.layout_names();
             let name = std::iter::once(source.clone())
                 .chain((2..).map(|n| format!("{source} ({n})")))
@@ -436,9 +462,15 @@ impl OpenCADStudio {
                     .push_error(crate::tf!("Failed to create layout: {e}").as_ref());
                 continue;
             }
-            scene.copy_layout_page_from(&template, &source, &name);
-            let handles = crate::scene::layout::paper_entities_of(&template, &source);
-            let (entities, deps) = crate::app::copy_to_clipboard_kernel(&template, &handles);
+            scene.copy_layout_page_from(template, &source, &name);
+            let handles = crate::scene::layout::paper_entities_of(template, &source);
+            let (entities, deps) = crate::app::copy_to_clipboard_kernel(template, &handles);
+            if deps.keeps_annotation_scales() {
+                // The paste matches those scales by name and adds the ones
+                // this drawing lacks: one that owns none gets its standard
+                // set first, as for the sheet's scale.
+                scene.ensure_real_scale_list();
+            }
             let (pasted, map) = crate::app::paste_entities_kernel(
                 &mut scene.session.document,
                 &entities,
@@ -453,7 +485,7 @@ impl OpenCADStudio {
                     let mut vp = *vp;
                     crate::scene::layout::rebase_viewport(
                         &mut vp,
-                        &template,
+                        template,
                         &scene.session.document,
                         &map,
                     );

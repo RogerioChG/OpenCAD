@@ -1329,6 +1329,9 @@ impl OpenCADStudio {
                 if raw_pick {
                     snap_hit = None;
                 }
+                // OSNAPZ also covers the hits merged in above (sheet
+                // viewports, solid faces, the command's original geometry).
+                snap_hit = snap_hit.map(|hit| self.snapper.on_osnap_z_plane(hit));
                 self.pending.pending_click_snap = snap_hit.map(|hit| (hit, click_frame));
                 snapped = snap_hit.is_some();
                 tangent_obj_at_click = snap_hit.and_then(|hit| hit.tangent_obj);
@@ -1985,12 +1988,13 @@ impl OpenCADStudio {
                     c.on_point_with_deferred(world_pt, tangent_obj_at_click, deferred_at_click)
                 });
                 if handled.is_some() {
-                    if let Some(a) = self.tabs[i]
-                        .active_cmd
-                        .as_ref()
-                        .and_then(|c| c.point_step_details().and_then(|cap| cap.resolved_anchor()))
-                    {
-                        self.point_input.last_point = Some(a);
+                    if let Some(cap) = self.tabs[i].active_cmd.as_ref().and_then(|c| c.point_step_details()) {
+                        if let Some(a) = cap.resolved_anchor() {
+                            self.point_input.last_point = Some(a);
+                        } else if cap.pending_anchor().is_some() {
+                            // The click is not the line's start yet (#4808).
+                            self.point_input.last_point = None;
+                        }
                     }
                     handled
                 } else {

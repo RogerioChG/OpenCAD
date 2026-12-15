@@ -224,6 +224,19 @@ impl HostApi for HostSession<'_> {
     fn xrefs(&mut self) -> Result<Vec<ocs_plugin_api::host::XrefInfo>, String> {
         Ok(self.xrefs())
     }
+    fn plot_media_names(&mut self, device: &str) -> Result<Vec<String>, String> {
+        use crate::output::plot_device::{cached_printer_capabilities, PlotDevice};
+        // The sheets a printer reported when the plot dialog asked it; the
+        // catalogue otherwise, as the plot dialog lists them.
+        let printer_sheets = match PlotDevice::from_stored_name(device).0 {
+            PlotDevice::Printer(name) => cached_printer_capabilities(&name)
+                .map(|caps| caps.media.iter().map(|m| m.paper.canonical.to_string()).collect()),
+            _ => None,
+        };
+        Ok(printer_sheets.unwrap_or_else(|| {
+            crate::io::paper_catalog::catalog().iter().map(|p| p.canonical.to_string()).collect()
+        }))
+    }
     /// The op requests ride the authenticated twin of `op_invoke`: the
     /// registry dispatch gets the calling plugin's id (the transport's,
     /// never wire-carried) together with the tab session, so the write op
@@ -898,6 +911,41 @@ impl HostApi for HostSession<'_> {
         record_json: &serde_json::Value,
     ) -> Result<(), String> {
         crate::plugin::record_schemas::check_plugin_record_write(self.app, caller_plugin_id, app_name, record_json)
+    }
+
+    /// API v65: load the first page of every host-paged table of the panel
+    /// again, from the drawing now, for the panel's owner. The panel itself
+    /// (its definition, its visibility, its cell drafts) stays as it is.
+    fn refresh_table(&mut self, panel_id: &str) -> bool {
+        let Some(owner) = self
+            .app
+            .plugin_panels
+            .get(panel_id)
+            .and_then(|panel| panel.owner_plugin_id.clone())
+        else {
+            return false;
+        };
+        let tables: Vec<String> = self.app.plugin_panels[panel_id]
+            .def
+            .controls
+            .iter()
+            .filter_map(|control| match control {
+                ocs_plugin_api::dialog::DialogControl::HostPagedTable { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for control_id in tables {
+            self.host_table_fetch_first(&owner, panel_id, &control_id);
+        }
+        true
+    }
+
+    /// API v65: a refresh asked by a plugin reaches only a panel it owns.
+    fn refresh_table_for_plugin(&mut self, plugin_id: &str, panel_id: &str) -> bool {
+        let Some(panel_id) = self.owned_panel_id(plugin_id, panel_id) else {
+            return false;
+        };
+        self.refresh_table(&panel_id)
     }
 }
 

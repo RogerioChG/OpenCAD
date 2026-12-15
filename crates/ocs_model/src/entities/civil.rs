@@ -35,33 +35,41 @@ type PointGroup = (std::sync::Arc<Vec<u32>>, Vec<u64>, Option<document::classes:
 /// `Arc<_>`: a hit then hands out the shared buffer instead of a full copy,
 /// and every consumer between the cache and the wire pipeline reads it in
 /// place.
-// ponytail: never evicts; bound it if drawings are edited heavily in one session.
+/// Entry cap for the decode cache below: the LRU evicts least-recently-used
+/// decoded records (a miss rebuilds deterministically from the raw bytes).
+const CIVIL_CACHE_MAX_ENTRIES: usize = 256;
+
 fn cached<T: Clone + Default + Send + Sync + 'static>(
     data: &ArchEntityData,
     tag: u64,
     build: impl FnOnce(&ArchEntityData) -> Option<T>,
 ) -> T {
     use std::any::Any;
-    use std::collections::HashMap;
+    use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex, OnceLock};
-    static CACHE: OnceLock<Mutex<HashMap<(Key, u64), Arc<dyn Any + Send + Sync>>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<lru::LruCache<(Key, u64), Arc<dyn Any + Send + Sync>>>> =
+        OnceLock::new();
     let Some(raw) = data.raw_dwg_data.as_ref() else {
         return build(data).unwrap_or_default();
     };
     let key = {
         use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut hasher = rustc_hash::FxHasher::default();
         raw.hash(&mut hasher);
         ((hasher.finish() as usize, raw.len()), tag)
     };
-    let cache = CACHE.get_or_init(Default::default);
-    let hit = cache.lock().ok().and_then(|c| c.get(&key).cloned());
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(lru::LruCache::new(
+            NonZeroUsize::new(CIVIL_CACHE_MAX_ENTRIES).expect("nonzero cache capacity"),
+        ))
+    });
+    let hit = cache.lock().ok().and_then(|mut c| c.get(&key).cloned());
     if let Some(value) = hit.and_then(|hit| hit.downcast_ref::<T>().cloned()) {
         return value;
     }
     let value = build(data).unwrap_or_default();
     if let Ok(mut c) = cache.lock() {
-        c.insert(key, Arc::new(value.clone()));
+        c.put(key, Arc::new(value.clone()));
     }
     value
 }
@@ -2321,12 +2329,22 @@ const FEATURE_LINE: usize = 0;
 /// topology, with the elevations in the nodes.
 fn feature_line(data: &ArchEntityData, handle: u64, document: &document::Document, out: &mut Decoded) -> Option<()> {
     let container = object_arch(document, data.feature_line_container()?)?;
-    let members = container.site_members();
+    // The site's gradings are listed with its members but own no edge.
+    let grading = |h: &u64| match document.get_entity(Handle::new(*h)) {
+        Some(EntityType::Extended(x)) => matches!(&x.data, ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_GRADING"),
+        _ => false,
+    };
+    let members: Vec<u64> = container.site_members().into_iter().filter(|h| !grading(h)).collect();
     let topology = container.topology()?;
-    if members.len() != topology.edges.len() {
-        return None;
-    }
-    let index = members.iter().position(|h| *h == handle)?;
+    // A siteless line has a container of its own that lists no members.
+    let index = if members.is_empty() && topology.edges.len() == 1 {
+        0
+    } else {
+        if members.len() != topology.edges.len() {
+            return None;
+        }
+        members.iter().position(|h| *h == handle)?
+    };
     let components = style_components(document, &data.decode().handles, "AECC_FEATURELINE_STYLE");
     let points = topology.edge_points(index).into_iter().map(|p| [p.x, p.y, p.z]).collect();
     styled(out, component(document, components.as_deref(), FEATURE_LINE), points);

@@ -87,37 +87,28 @@ impl CadCommand for ToleranceCommand {
             bg_adapt: None,
             point_marker: None,
             world_width: 0.0,
-            depth_override: None,
             display_visible: true,
             snap_only: false,
             plot_visible: true,
             fill_is_3d: false,
             fill_is_2d_solid: false,
-            solid_normal: None,
             render_instance: None,
             dash_from_start: false,
             name: "tolerance_preview".into(),
             color: WireModel::CYAN,
             selected: false,
-            pattern_length: 0.0,
-            pattern: [0.0; 8],
             line_weight_px: 1.0,
             aci: 0,
             aabb: WireModel::UNBOUNDED_AABB,
             plinegen: true,
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                taper_widths: Vec::new(),
-                pattern_stations: Vec::new(),
-                text_verts: Vec::new(),
                 points: points
                     .iter()
                     .map(|point| point.as_vec3().to_array())
                     .collect(),
                 points_low: Default::default(),
-                snap_pts: vec![],
-                tangent_geoms: vec![],
                 key_vertices: vec![],
-                ..crate::scene::WireGeom::default()
+                ..Default::default()
             }),
             ..Default::default()
         })

@@ -51,6 +51,11 @@ impl OpenCADStudio {
             Some(K::Options) => crate::tr!("action", "options"),
             Some(K::FindReplace) => crate::tr!("modal", "find-replace"),
             Some(K::Overkill) => crate::t!("Delete Duplicate Objects").into_owned(),
+            Some(K::ConformSurface) => crate::t!("Surface Conformance").into_owned(),
+            Some(K::ConformString) => crate::t!("String Conformance").into_owned(),
+            Some(K::ConformDrainage) => crate::t!("Drainage Conformance").into_owned(),
+            Some(K::McExport) => crate::t!("Machine Control Export").into_owned(),
+            Some(K::ConformPoint) => crate::t!("Point Conformance").into_owned(),
             Some(K::GeometryCleanupSettings) => crate::t!("Geometry Cleanup Settings").into_owned(),
             Some(K::PluginManager) => crate::tr!("modal", "plugin-manager"),
             Some(K::PluginConsent) => crate::t!("Approve Native Plugins").into_owned(),
@@ -115,6 +120,24 @@ impl OpenCADStudio {
             Some(K::ParcelCreate) if self.dialogs.parcel_dialogs.create.as_ref().is_some_and(|w| w.form == crate::ui::window::parcel_dialogs::ParcelForm::Layout) => crate::t!("Create Parcels - Layout").into_owned(),
             Some(K::ParcelCreate) => crate::t!("Create Parcels - From objects").into_owned(),
             Some(K::ParcelRow) => crate::t!("Create Right Of Way").into_owned(),
+            Some(K::FeatureLineCreate) => {
+                let w = self.dialogs.feature_line_dialogs.create.as_ref();
+                match w {
+                    Some(w) if w.site_props.is_some() => format!("{} - {}", crate::t!("Site Properties"), w.site_props.as_ref().map_or("", |p| p.name.as_str())),
+                    Some(w) if w.template_edit.is_some() => crate::t!("Name Template").into_owned(),
+                    Some(w) if w.layer_pick => crate::t!("Layer").into_owned(),
+                    Some(w) if w.assign_window.is_some() => crate::t!("Assign Elevations").into_owned(),
+                    Some(w) if w.weed_window.is_some() => crate::t!("Weed Vertices").into_owned(),
+                    Some(w) => crate::t!(crate::ui::window::feature_line_dialogs::title_of(w.form)).into_owned(),
+                    None => String::new(),
+                }
+            }
+            Some(K::FeatureLineList) => match self.dialogs.feature_line_dialogs.list.as_ref().map(|l| l.kind) {
+                Some(crate::ui::window::feature_line_dialogs::PickKind::Alignment) => crate::t!("Select Alignment").into_owned(),
+                Some(crate::ui::window::feature_line_dialogs::PickKind::Surface) => crate::t!("Select Surface").into_owned(),
+                _ => crate::t!("Select Feature Line").into_owned(),
+            },
+            Some(K::FeatureLineCorridor) => crate::t!("Extract Corridor Feature Lines").into_owned(),
             Some(K::ParcelMisc) if self.dialogs.parcel_dialogs.site_edit.is_some() => {
                 format!("{} - {}", crate::t!("Site Properties"), self.dialogs.parcel_dialogs.site_edit.as_ref().map_or("", |(_, p, _)| p.name.as_str()))
             }
@@ -162,6 +185,8 @@ impl OpenCADStudio {
             Some(K::PdfImportFile) => crate::t!("Import PDF").into_owned(),
             #[cfg(not(target_arch = "wasm32"))]
             Some(K::DocxDrop) => crate::tr!("docx-drop", "title"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Some(K::SpreadsheetDrop) => crate::tr!("spreadsheet-drop", "title"),
             Some(K::ImportFile) => crate::t!("Import File").into_owned(),
             Some(K::IfcPlan) => crate::tr!("ifc2plan", "title"),
             Some(K::DgnImport) => crate::t!("DGN Import").into_owned(),
@@ -222,7 +247,6 @@ impl OpenCADStudio {
             Some(K::BlockEditChanges) => crate::t!("Block - Save Parameter Changes?").into_owned(),
             Some(K::BlockEditPicker) => crate::t!("Edit Block Definition").into_owned(),
             Some(K::Rename) => crate::tr!("rename-dialog", "title"),
-            Some(K::DesignCenter) => crate::tr!("design-center", "title"),
             Some(K::Purge) => crate::tr!("purge-dialog", "title"),
             Some(K::DrawingProperties) => crate::tr!("dwgprops-dialog", "title"),
             Some(K::GeographicLocation) => {
@@ -370,6 +394,7 @@ impl OpenCADStudio {
                             savetime_min: self.prefs.savetime_min,
                             backup_on_save: self.prefs.backup_on_save,
                             check_missing_fonts: self.prefs.check_missing_fonts,
+                            check_updates_at_startup: self.prefs.check_updates_at_startup,
                             app_menu_recent: self.prefs.app_menu_recent,
                             start_recent: self.prefs.start_recent,
                             start_recent_centre: self.prefs.start_recent_centre,
@@ -379,6 +404,7 @@ impl OpenCADStudio {
                             cliprompt_lines: self.prefs.cliprompt_lines,
                             commandline_fade_ms: self.prefs.commandline_fade_ms,
                             autocomplete: self.prefs.autocomplete,
+                            command_descriptions: self.prefs.command_descriptions,
                             command_line_opacity: self.command_line.opacity_percent(),
                             command_line_font: self.command_line.font_family().to_owned(),
                             command_line_font_size: self.command_line.font_size(),
@@ -390,7 +416,10 @@ impl OpenCADStudio {
                             ribbon_centered: self.ribbon.layout().centered,
                             ribbon_wheel_tabs: self.ribbon.layout().wheel_switches_tabs,
                             hatch_associative: self.prefs.hatch_associative,
+                            insunits_def_source: self.prefs.insunits_def_source,
+                            insunits_def_target: self.prefs.insunits_def_target,
                             zoom_wheel_reversed: self.prefs.zoom_wheel_reversed,
+                            plan_lock: self.prefs.plan_lock,
                             navigation_style: self.prefs.navigation_style,
                             touchpad_pan: self.prefs.touchpad_pan,
                             keypad_decimal_point: self.prefs.keypad_decimal_point,
@@ -408,6 +437,7 @@ impl OpenCADStudio {
                             ucs_icon_at_origin: self.prefs.ucs_icon_at_origin,
                             right_click_mode: self.prefs.right_click_mode,
                             right_click_hold_ms: self.prefs.right_click_hold_ms,
+                            context_submenus_beside: self.prefs.context_submenus_beside,
                             // Quad display options (docs/quad-menu.md §3.7);
                             // wired in update/context_menu.rs.
                             quad_on: self.prefs.quad,
@@ -538,6 +568,36 @@ impl OpenCADStudio {
                 let state = self.dialogs.overkill_dialog.as_ref()?;
                 automatic_flow(ex, |flow| {
                     crate::ui::window::overkill::view_window(state, flow)
+                })
+            }
+            super::super::ModalKind::ConformSurface => {
+                let state = self.dialogs.conform_surface_dialog.as_ref()?;
+                automatic_flow(ex, |flow| {
+                    crate::ui::window::conform_surface::view_window(state, flow)
+                })
+            }
+            super::super::ModalKind::ConformString => {
+                let state = self.dialogs.conform_string_dialog.as_ref()?;
+                automatic_flow(ex, |flow| {
+                    crate::ui::window::conform_string::view_window(state, flow)
+                })
+            }
+            super::super::ModalKind::McExport => {
+                let state = self.dialogs.mc_export_dialog.as_ref()?;
+                automatic_flow(ex, |flow| {
+                    crate::ui::window::mc_export::view_window(state, flow)
+                })
+            }
+            super::super::ModalKind::ConformPoint => {
+                let state = self.dialogs.conform_point_dialog.as_ref()?;
+                automatic_flow(ex, |flow| {
+                    crate::ui::window::conform_point::view_window(state, flow)
+                })
+            }
+            super::super::ModalKind::ConformDrainage => {
+                let state = self.dialogs.conform_drainage_dialog.as_ref()?;
+                automatic_flow(ex, |flow| {
+                    crate::ui::window::conform_drainage::view_window(state, flow)
                 })
             }
             super::super::ModalKind::GeometryCleanupSettings => {
@@ -696,12 +756,6 @@ impl OpenCADStudio {
                     crate::ui::window::geographic_location::view(state, flow)
                 })
             }
-            super::super::ModalKind::DesignCenter => {
-                let state = self.dialogs.design_center.as_ref()?;
-                sized_flow(ex, 760, 480, |flow| {
-                    crate::ui::window::design_center::view(state, flow)
-                })
-            }
             super::super::ModalKind::Purge => {
                 let state = self.dialogs.purge_dialog.as_ref()?;
                 sized_flow(ex, 460, 520, |flow| {
@@ -857,6 +911,19 @@ impl OpenCADStudio {
                     (460, 560)
                 };
                 sized_flow(ex, w, h, |flow| crate::ui::window::parcel_dialogs::view_create(state, flow))
+            }
+            super::super::ModalKind::FeatureLineCreate => {
+                let state = self.dialogs.feature_line_dialogs.create.as_ref()?;
+                let h = if state.site_props.is_some() { 560 } else if state.form == crate::ui::window::feature_line_dialogs::FeatureLineForm::Alignment { 680 } else { 600 };
+                sized_flow(ex, 460, h, |flow| crate::ui::window::feature_line_dialogs::view_create(state, flow))
+            }
+            super::super::ModalKind::FeatureLineList => {
+                let state = self.dialogs.feature_line_dialogs.list.as_ref()?;
+                sized_flow(ex, 440, 420, |flow| crate::ui::window::feature_line_dialogs::view_pick_list(state, flow))
+            }
+            super::super::ModalKind::FeatureLineCorridor => {
+                let state = self.dialogs.feature_line_dialogs.corridor.as_ref()?;
+                sized_flow(ex, 760, 480, |flow| crate::ui::window::feature_line_dialogs::view_corridor(state, flow))
             }
             super::super::ModalKind::ParcelRow => {
                 let state = self.dialogs.parcel_dialogs.row.as_ref()?;
@@ -1027,6 +1094,39 @@ impl OpenCADStudio {
                         dialog_button(
                             crate::tr!("docx-drop", "embed"),
                             Message::FileImport(FileImportMsg::DocxDropEmbed),
+                            button::primary,
+                        ),
+                    ]
+                    .spacing(8);
+                    container(content.push(actions))
+                        .padding(20)
+                        .width(flow.width)
+                        .height(flow.height)
+                        .into()
+                })
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            super::super::ModalKind::SpreadsheetDrop => {
+                use crate::ui::messages::FileImportMsg;
+                let state = self.dialogs.import_dialogs.spreadsheet_drop.as_ref()?;
+                let name = state.path.file_name()?.to_string_lossy().into_owned();
+                sized_flow(ex, 540, 230, |flow| {
+                    let content = column![
+                        text(name.clone()).size(17),
+                        text(crate::tr!("spreadsheet-drop", "table-detail")).size(14),
+                        text(crate::tr!("spreadsheet-drop", "embed-detail")).size(14),
+                    ]
+                    .spacing(12);
+                    let actions = row![
+                        dialog_button(t!("Cancel"), Message::CloseModal, button::secondary),
+                        dialog_button(
+                            crate::tr!("spreadsheet-drop", "embed"),
+                            Message::FileImport(FileImportMsg::SpreadsheetDropEmbed),
+                            button::secondary,
+                        ),
+                        dialog_button(
+                            crate::tr!("spreadsheet-drop", "table"),
+                            Message::FileImport(FileImportMsg::SpreadsheetDropTable),
                             button::primary,
                         ),
                     ]
@@ -1500,6 +1600,7 @@ impl OpenCADStudio {
                             comparison_sections: comparison_sections.clone(),
                             read_only,
                             usage: usage.clone(),
+                            usage_open: self.text_style_manager.textstyle_usage_open,
                             font_buf: &draft.style.font_file,
                             width_buf: &draft.width.text,
                             oblique_buf: &draft.oblique.text,
@@ -1778,6 +1879,38 @@ impl OpenCADStudio {
                 let manage_in_use = self.table_style_dialog.ts_cards.manage.as_ref().is_some_and(|manage| {
                     self.table_cell_style_in_use(self.active_tab, &manage.selected)
                 });
+                let cell_in_use = self.table_cell_style_in_use(self.active_tab, &self.table_style_dialog.ts_cell);
+                // Each listed style's table count.
+                let table_rows: Vec<crate::ui::style::style_manager::StyleRow> = {
+                    let doc = &tab.scene.session.document;
+                    let handles: Vec<Option<document::Handle>> = styles
+                        .iter()
+                        .map(|name| {
+                            doc.objects.iter().find_map(|(handle, object)| match object {
+                                ObjectType::TableStyle(s) if s.name == *name => Some(*handle),
+                                _ => None,
+                            })
+                        })
+                        .collect();
+                    let mut counts = vec![0usize; styles.len()];
+                    for entity in doc.entities() {
+                        if let document::entities::EntityType::Table(table) = entity {
+                            if let Some(at) = handles
+                                .iter()
+                                .position(|handle| handle.is_some() && *handle == table.table_style_handle)
+                            {
+                                counts[at] += 1;
+                            }
+                        }
+                    }
+                    counts
+                        .into_iter()
+                        .map(|count| crate::ui::style::style_manager::StyleRow {
+                            count,
+                            ..Default::default()
+                        })
+                        .collect()
+                };
                 sized_flow(ex, 1240, 760, |flow| {
                     crate::ui::style::tablestyle::view_window(
                         crate::ui::style::tablestyle::TableStyleView {
@@ -1833,6 +1966,8 @@ impl OpenCADStudio {
                             color_open: self.table_style_dialog.ts_color_open,
                             format_sample: format_sample.clone(),
                             manage_in_use,
+                            cell_in_use,
+                            rows: table_rows.clone(),
                         },
                         flow,
                     )
@@ -2070,10 +2205,8 @@ impl OpenCADStudio {
                         .map(|t| t.tab_display_name())
                         .unwrap_or_default(),
                     Some(super::super::PendingClose::Quit(_)) => self
-                        .tabs
-                        .iter()
-                        .find(|t| t.dirty)
-                        .map(|t| t.tab_display_name())
+                        .next_unsaved_at_quit()
+                        .map(|i| self.tabs[i].tab_display_name())
                         .unwrap_or_default(),
                     None => String::new(),
                 };

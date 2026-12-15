@@ -41,6 +41,7 @@ pub struct ReloadSummary {
 pub struct PendingUpgrade {
     pub new_unresolved_dimensions: usize,
     pub new_unresolved_references: usize,
+    pub partial_projection: bool,
     pub name: String,
     pub block: Handle,
     pub path: String,
@@ -94,6 +95,9 @@ pub fn review(
     Ok(PendingUpgrade {
         new_unresolved_dimensions: additional_dimensions.len(),
         new_unresolved_references: additional.len(),
+        partial_projection: read.ifc_reload.as_ref().is_some_and(|pending| {
+            pending.packet.view.completion == bim_drawing::output::Completion::Partial
+        }),
         name: name.into(),
         block,
         path,
@@ -140,7 +144,11 @@ fn record_diagnostics(
     extra: Option<&str>,
 ) {
     packet.diagnostics = Some(accepted_diagnostics(model, cad, packet, extra));
-    packet.schema = 3;
+    packet.schema = if packet.view.snapshot_contract_version == 2 {
+        4
+    } else {
+        3
+    };
 }
 
 pub fn initial(
@@ -176,7 +184,7 @@ pub fn initial(
         PendingReload {
             packet: staged.packet,
             baseline: None,
-            view: view.clone(),
+            view: view.tracked(view.profile, token)?,
             bootstrap: false,
             guard: None,
         },
@@ -196,9 +204,10 @@ pub fn prepare(
     if let Some(token) = &view.token {
         let previous = saved.ok_or("Tracked IFC view has no saved comparison snapshot")?;
         let semantics = &previous.view.context.generation.semantics;
-        let expected = match view.profile {
-            ProjectionProfile::SharedV2 => "2",
-            ProjectionProfile::ObjectScopedV3 => "3",
+        let expected = match (view.profile, view.accepted_generation) {
+            (ProjectionProfile::SharedV2, Some(2)) => "2",
+            (ProjectionProfile::Current, Some(3)) => "3",
+            (ProjectionProfile::Current, Some(4)) => "4",
             _ => return Err("Unsupported tracked generation".into()),
         };
         if previous.token != *token
@@ -213,7 +222,7 @@ pub fn prepare(
             &file,
             view.elevation(model)?,
             view.depth,
-            ProjectionProfile::ObjectScopedV3,
+            ProjectionProfile::Current,
             token,
         )?;
         let mut next =
@@ -224,7 +233,7 @@ pub fn prepare(
             &mut next.packet,
             next.reuse_refusal.as_deref(),
         );
-        let target = view.tracked(ProjectionProfile::ObjectScopedV3, token)?;
+        let target = view.tracked(ProjectionProfile::Current, token)?;
         let mut warnings = model.preparation_warnings.clone();
         if let Some(refusal) = next.reuse_refusal {
             warnings.push(format!("IFC line bindings were not reused: {refusal}"));
@@ -264,7 +273,7 @@ pub fn prepare(
             &mut upgrade.next.packet,
             upgrade.next.reuse_refusal.as_deref(),
         );
-        let target = view.tracked(ProjectionProfile::ObjectScopedV3, &token)?;
+        let target = view.tracked(ProjectionProfile::Current, &token)?;
         let out = source_document(
             upgrade.next.cad,
             &upgrade.next.packet,
@@ -557,6 +566,24 @@ pub fn apply(
         .ifc_reload
         .as_ref()
         .ok_or("Missing staged IFC reload")?;
+    use bim_drawing::output::Completion;
+    // A saved partial view can be rematerialized only if staging proved the
+    // same source and every accepted stroke and source key are identical.
+    let restoring = pending.baseline.as_ref().is_some_and(|previous| {
+        previous.view.completion == Completion::Partial
+            && previous.source_digest == pending.packet.source_digest
+            && previous.source_handles == pending.packet.source_handles
+    });
+    if pending.packet.view.completion == Completion::Partial
+        && !accept
+        && !restoring
+        && (pending.guard.is_some()
+            || pending.baseline.is_some()
+            || storage::read_snapshot(doc, block)?.is_some()
+            || super::super::source_keys(doc, block).is_some_and(|keys| !keys.is_empty()))
+    {
+        return Err("Cannot replace an accepted IFC XREF with an incomplete projection".into());
+    }
     let out = read
         .outcome
         .as_ref()

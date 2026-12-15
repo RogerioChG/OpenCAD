@@ -21,12 +21,13 @@ pub fn style_wires(wires: &mut [super::WireModel]) {
     let (color, length, pattern, _, _) = display_style();
     for wire in wires {
         wire.color = color;
-        wire.pattern_length = length;
-        wire.pattern = pattern;
+        wire.set_dash_pattern(length, pattern);
         wire.bg_adapt = None;
         wire.render_instance = None;
-        for vertex in &mut wire.text_verts {
-            vertex.color = color;
+        if !wire.text_verts.is_empty() {
+            for vertex in &mut wire.text_verts {
+                vertex.color = color;
+            }
         }
     }
 }

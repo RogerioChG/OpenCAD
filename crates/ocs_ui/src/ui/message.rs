@@ -36,6 +36,16 @@ pub enum Message {
     Find(crate::ui::window::find_replace::FindMsg),
     /// The OVERKILL dialog.
     Overkill(crate::ui::window::overkill::OverkillMsg),
+    /// The CONFORMSURFACE dialog.
+    ConformSurface(crate::ui::window::conform_surface::ConformSurfaceMsg),
+    /// The CONFORMSTRING dialog.
+    ConformString(crate::ui::window::conform_string::ConformStringMsg),
+    /// The CONFORMDRAINAGE dialog.
+    ConformDrainage(crate::ui::window::conform_drainage::ConformDrainageMsg),
+    /// The MCEXPORT dialog.
+    McExport(crate::ui::window::mc_export::McExportMsg),
+    /// The CONFORMPOINT dialog.
+    ConformPoint(crate::ui::window::conform_point::ConformPointMsg),
     /// The in-place MText editor.
     MText(crate::ui::messages::MTextMsg),
     /// The single-line TEXT editor.
@@ -364,6 +374,8 @@ pub enum Message {
     SurfaceDialog(crate::ui::window::surface_dialogs::SurfaceDialogMsg),
     /// An edit in a window of the Parcel menu or the Parcel Layout Tools.
     ParcelDialog(crate::ui::window::parcel_dialogs::ParcelDialogMsg),
+    /// An edit in a window of the Feature Line menu.
+    FeatureLineDialog(crate::ui::window::feature_line_dialogs::FeatureLineDialogMsg),
     MTextDialog(crate::ui::window::mtext_dialogs::MTextDialogMsg),
     HyperlinkDialog(crate::ui::window::hyperlink_dialog::HyperlinkMsg),
     /// Check Spelling window.

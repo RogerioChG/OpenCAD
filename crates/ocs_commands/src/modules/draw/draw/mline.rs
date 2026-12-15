@@ -177,40 +177,30 @@ impl MlineCommand {
             bg_adapt: None,
             point_marker: None,
             world_width: 0.0,
-            depth_override: None,
             display_visible: true,
             snap_only: false,
             plot_visible: true,
             fill_is_3d: false,
             fill_is_2d_solid: true,
-            solid_normal: None,
             render_instance: None,
             dash_from_start: false,
             name: "mline_preview".into(),
             color: WireModel::CYAN,
             selected: false,
-            pattern_length: 0.0,
-            pattern: [0.0; 8],
             line_weight_px: 1.0,
             aci: 0,
             aabb: WireModel::UNBOUNDED_AABB,
             plinegen: true,
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                taper_widths: Vec::new(),
-                pattern_stations: Vec::new(),
-                text_verts: Vec::new(),
-                points,
+                points: points.into(),
                 points_low: points_low.into(),
-                snap_pts: Vec::new(),
-                tangent_geoms: Vec::new(),
                 key_vertices: Vec::new(),
-                surfaces: crate::scene::model::wire_model::WireSurfaces {
+                extras: crate::scene::model::wire_model::WireExtras {
                     fill_tris,
                     fill_tris_low,
                     ..Default::default()
                 }
                 .into_optional(),
-                ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         })
@@ -248,7 +238,10 @@ impl CadCommand for MlineCommand {
             )
             .into_owned(),
             Step::Scale => {
-                crate::tf!("MLINE  Enter scale factor <{}>:", self.scale).into_owned()
+                crate::tf!(
+                    "MLINE  Enter scale factor <{}>:",
+                    crate::entities::prompt_values::decimal(self.scale)
+                ).into_owned()
             }
             Step::Style => {
                 crate::tf!("MLINE  Enter style name or [?] <{}>:", self.style_name).into_owned()
@@ -471,3 +464,7 @@ mod typed_unit_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "mline_prompt_units_tests.rs"]
+mod mline_prompt_units_tests;

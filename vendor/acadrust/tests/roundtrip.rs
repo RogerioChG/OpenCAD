@@ -1421,6 +1421,7 @@ fn dwg_overall_viewport_is_not_the_last_active_one() {
     let model = doc
         .add_entity_to_layout(EntityType::Viewport(Box::new(Viewport::new())), "Layout1")
         .unwrap();
+    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
     for object in doc.objects.values_mut() {
         if let acadrust::objects::ObjectType::Layout(layout) = object {
             if layout.name == "Layout1" {
@@ -3101,7 +3102,7 @@ fn xdata_record_survives_dwg_roundtrip(version: DxfVersion) {
     let mut doc = CadDocument::with_version(version);
     let mut app = AppId::new("DEMO_SURVEY");
     app.handle = doc.allocate_handle();
-    let _ = doc.app_ids.add(app);
+    doc.app_ids.add(app).unwrap();
     let h = doc
         .add_entity(EntityType::Point(Point::from_coords(5.0, 6.0, 0.0)))
         .expect("add point");

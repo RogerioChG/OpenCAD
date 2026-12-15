@@ -202,7 +202,7 @@ impl<'a> DwgObjectWriter<'a> {
                 max_h = h;
             }
         }
-        for (handle, object) in &document.objects {
+        for (handle, object) in crate::document::in_key_order(&document.objects) {
             if let ObjectType::ClassObject(ClassObject {
                 data: ClassObjectData::DataTable(table),
                 ..
@@ -342,6 +342,7 @@ impl<'a> DwgObjectWriter<'a> {
                     .push(entity.common().handle);
             }
         }
+        #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
         for list in users.values_mut() {
             list.sort();
         }
@@ -377,8 +378,9 @@ impl<'a> DwgObjectWriter<'a> {
                 if let Some(h) = p.seqend_handle { s.insert(h.value()); }
             }
         }
+        #[expect(clippy::iter_over_hash_type, reason = "fills a set")]
         for (h, object) in &document.objects {
-            if !document.is_orphan_dimension_association(object) {
+            if !document.is_unwritten_object(object) {
                 s.insert(h.value());
             }
         }
@@ -595,6 +597,7 @@ impl<'a> DwgObjectWriter<'a> {
 
         // ── Block entities ──────────────────────────────────────
         self.write_block_entities();
+        self.write_retained_orphans();
 
         // ── Drain object queue ──────────────────────────────────
         self.write_objects();
@@ -627,6 +630,7 @@ impl<'a> DwgObjectWriter<'a> {
         let mut best_handle = Handle::NULL;
         let mut best_entry_count = 0usize;
 
+        #[expect(clippy::iter_over_hash_type, reason = "a tie goes to the highest handle")]
         for (handle, obj) in &self.document.objects {
             if let crate::objects::ObjectType::Dictionary(dict) = obj {
                 if dict.owner.is_null() {
@@ -2145,6 +2149,47 @@ impl<'a> DwgObjectWriter<'a> {
         self.write_entity(&entity);
     }
 
+    /// Write back the entities the reader kept with a dangling owner (#133):
+    /// records whose owner handle names no block record, entity or object,
+    /// such as the picture of an erased anonymous dimension block. No block
+    /// lists them, so `write_block_entities` never reaches them; they are
+    /// written here unchanged, still naming their original owner, so a
+    /// round-trip keeps them without making them members of a drawable block.
+    fn write_retained_orphans(&mut self) {
+        let records: foldhash::HashSet<Handle> = self
+            .document
+            .block_records
+            .iter()
+            .map(|record| record.handle)
+            .collect();
+        let written: foldhash::HashSet<u64> =
+            self.handle_map.iter().map(|(handle, _)| *handle).collect();
+        let orphans: Vec<usize> = self
+            .document
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, entity)| {
+                let common = entity.common();
+                let owner = common.owner_handle;
+                !matches!(
+                    entity.as_ref(),
+                    EntityType::AttributeEntity(_) | EntityType::Block(_) | EntityType::BlockEnd(_)
+                ) && !owner.is_null()
+                    && !records.contains(&owner)
+                    && !self.document.entity_index.contains_key(&owner)
+                    && !self.document.objects.contains_key(&owner)
+                    && !written.contains(&common.handle.value())
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.prev_handle = None;
+        self.next_handle = None;
+        for index in orphans {
+            self.write_entity(&self.document.entities[index]);
+        }
+    }
+
     fn parallel_entity_safe(entity: &EntityType) -> bool {
         !matches!(
             entity,
@@ -2233,6 +2278,7 @@ impl<'a> DwgObjectWriter<'a> {
         );
         self.object_queue.extend(batch.object_queue);
         self.registered_handles.extend(batch.registered_handles);
+        #[expect(clippy::iter_over_hash_type, reason = "each class has its own sum")]
         for (class_number, count) in batch.class_instance_counts {
             *self.class_instance_counts.entry(class_number).or_default() += count;
         }
@@ -2634,11 +2680,13 @@ impl<'a> DwgObjectWriter<'a> {
 
         // Child records are folded into their parent on read. Selecting any
         // member must run the parent writer and replace the whole child set.
+        #[expect(clippy::iter_over_hash_type, reason = "an owner is never a child, so this only fills a set")]
         for (&child, &owner) in &self.document.raw_record_owners {
             if excluded_handles.contains(&child) {
                 excluded_handles.insert(owner);
             }
         }
+        #[expect(clippy::iter_over_hash_type, reason = "an owner is never a child, so this only fills a set")]
         for (&child, &owner) in &self.document.raw_record_owners {
             if excluded_handles.contains(&owner) {
                 excluded_handles.insert(child);
@@ -2663,7 +2711,7 @@ impl<'a> DwgObjectWriter<'a> {
             }
             registered += 1;
         }
-        eprintln!(
+        diagnostic!(
             "[acadrust raw-all] registered={registered} excluded={excluded} version-skipped={skipped} exclude={exclude:?}"
         );
     }

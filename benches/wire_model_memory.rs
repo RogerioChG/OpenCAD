@@ -139,7 +139,9 @@ fn heap_breakdown(wires: &[WireModel]) -> Vec<(&'static str, usize)> {
     let mut taper = 0;
     for wire in wires {
         let elem = |n: usize, bytes: usize| n * bytes;
-        points += elem(wire.points.capacity(), v3);
+        // WirePoints has no public capacity (owned Vec cap or shared range
+        // is private); count the resident slice length instead.
+        points += elem(wire.points.len(), v3);
         points_low += wire.points_low.allocated_bytes();
         tris += elem(
             wire.fill_tris.capacity() + wire.fill_tris_low.capacity(),
@@ -153,14 +155,16 @@ fn heap_breakdown(wires: &[WireModel]) -> Vec<(&'static str, usize)> {
             wire.text_verts.capacity(),
             wire.text_verts.first().map_or(0, std::mem::size_of_val),
         );
-        snap += elem(
-            wire.snap_pts.capacity(),
-            wire.snap_pts.first().map_or(0, std::mem::size_of_val),
-        );
-        tangents += elem(
-            wire.tangent_geoms.capacity(),
-            wire.tangent_geoms.first().map_or(0, std::mem::size_of_val),
-        );
+        if let Some(extras) = wire.extras.as_deref() {
+            snap += elem(
+                extras.snap_pts.capacity(),
+                extras.snap_pts.first().map_or(0, std::mem::size_of_val),
+            );
+            tangents += elem(
+                extras.tangent_geoms.capacity(),
+                extras.tangent_geoms.first().map_or(0, std::mem::size_of_val),
+            );
+        }
         keys += elem(
             wire.key_vertices.capacity(),
             std::mem::size_of::<[f64; 3]>(),

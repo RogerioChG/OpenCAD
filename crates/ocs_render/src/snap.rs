@@ -587,6 +587,11 @@ pub struct Snapper {
     /// marks the reference on screen. Works with only the Parallel object snap
     /// on — independent of OTRACK (#277).
     pub parallel_ref: Option<(DVec3, DVec3)>,
+    /// The centre of the circle, arc or ellipse whose curve was last hovered
+    /// with the Center snap on, and how far (px) it lay from the cursor then:
+    /// marked on screen so the centre can be seen before the cursor is on it,
+    /// and dropped once the cursor moves well away from that curve (#311).
+    pub centre_cue: Option<(DVec3, f32)>,
     /// Dwell state for acquiring/removing `parallel_ref`: the candidate line
     /// direction + point under the cursor, when it was first hovered, and
     /// whether this dwell has already fired (so it acquires/toggles once).
@@ -667,6 +672,7 @@ impl Default for Snapper {
             dwell_observations: 0,
             from_point: None,
             parallel_ref: None,
+            centre_cue: None,
             parallel_dwell: None,
             override_saved: None,
             osnap_z_plane: None,
@@ -1791,6 +1797,7 @@ impl Snapper {
             dwell_observations: 0,
             from_point: None,
             parallel_ref: None,
+            centre_cue: None,
             parallel_dwell: None,
             override_saved: None,
             osnap_z_plane: None,
@@ -1957,6 +1964,63 @@ impl Snapper {
         best.map(|(hit, _)| hit)
     }
 
+    /// Keep [`Self::centre_cue`] current for the cursor: the hovered curve
+    /// with a centre marks it, with Center on its centre (circle, arc,
+    /// ellipse) and with Geometric Center on the centre of a closed shape
+    /// (closed polyline, polygon); with none hovered the last one stays
+    /// until the cursor goes half its radius (and a little more) past the
+    /// curve.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_centre_cue<W: WireSource + ?Sized>(
+        &mut self,
+        cursor_world: DVec3,
+        cursor_screen: Point,
+        wires: &W,
+        view_rot: Mat4,
+        eye: DVec3,
+        bounds: Rectangle,
+    ) {
+        let center = self.is_on(SnapType::Center);
+        let geometric = self.is_on(SnapType::GeometricCenter);
+        if !(self.snap_enabled && (center || geometric)) {
+            self.centre_cue = None;
+            return;
+        }
+        let radius2 = self.osnap_radius_px * self.osnap_radius_px;
+        let mut hovered: Option<(f32, DVec3)> = None;
+        for wire in wires.iter() {
+            let Some(centre) = wire
+                .snap_pts
+                .iter()
+                .find(|(_, hint)| match hint {
+                    SnapHint::Center => center,
+                    SnapHint::GeometricCenter => geometric,
+                    _ => false,
+                })
+                .map(|&(c, _)| c)
+            else {
+                continue;
+            };
+            let mut d2 = f32::INFINITY;
+            for k in 0..wire.points.len().saturating_sub(1) {
+                let foot = nearest_on_segment(cursor_world, wp_f64(wire, k), wp_f64(wire, k + 1));
+                d2 = d2.min(dist2(world_to_screen(foot, view_rot, eye, bounds), cursor_screen));
+            }
+            if d2 < radius2 && hovered.is_none_or(|(best, _)| d2 < best) {
+                hovered = Some((d2, centre));
+            }
+        }
+        if let Some((_, centre)) = hovered {
+            let screen = world_to_screen(centre, view_rot, eye, bounds);
+            self.centre_cue = Some((centre, dist2(screen, cursor_screen).sqrt()));
+        } else if let Some((centre, reach)) = self.centre_cue {
+            let screen = world_to_screen(centre, view_rot, eye, bounds);
+            if dist2(screen, cursor_screen).sqrt() > reach * 1.5 + 40.0 {
+                self.centre_cue = None;
+            }
+        }
+    }
+
     /// Keep an acquired discrete point only while it is independently found
     /// among this frame's *real* candidates. Hysteresis avoids oscillation
     /// between nearly equidistant block vertices without phantom old snaps.
@@ -2091,7 +2155,7 @@ impl Snapper {
                 let Some(wire) = wires.source_wire(point_ref.wire) else {
                     continue;
                 };
-                let Some(&(world, hint)) = wire.snap_pts.get(point_ref.index as usize) else {
+                let Some((world, hint)) = wire.snap_point_at(point_ref.index as usize) else {
                     continue;
                 };
                 if let Some(snap_type) = hint_on(hint) {
@@ -2101,7 +2165,7 @@ impl Snapper {
         } else {
             for wire in fallback() {
                 let src = wire_source(wire);
-                for &(world, hint) in &wire.snap_pts {
+                for (world, hint) in wire.iter_snap_points() {
                     if let Some(snap_type) = hint_on(hint) {
                         visit(world, snap_type, src);
                     }
@@ -2256,7 +2320,6 @@ impl Snapper {
             &[],
             previous,
         )
-        .map(|hit| self.on_osnap_z_plane(hit))
     }
 
     /// The snapped point moved onto the OSNAPZ plane along its normal; a grid
@@ -2337,6 +2400,7 @@ impl Snapper {
             previous,
             false,
         )
+        .map(|hit| self.on_osnap_z_plane(hit))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2808,8 +2872,39 @@ impl Snapper {
             if (through - origin).length_squared() <= 1e-18 {
                 return;
             }
+            // A curved wire meets the ray where its exact curve does, not
+            // where a chord of its tessellation does (#4847); `None` leaves a
+            // straight wire to its segments, which are exact already.
+            let exact_ray = |wire: &WireModel| {
+                let points = exact_ray_intersections(wire, origin, through)?;
+                Some(
+                    points
+                        .into_iter()
+                        .filter(|point| (*point - origin).length_squared() > 1e-18)
+                        .collect::<Vec<_>>(),
+                )
+            };
             if let Some(segments) = &local_segments {
+                let mut solved: HashMap<usize, bool> = HashMap::default();
                 for segment in segments {
+                    if let Some(wire) = wires.source_wire(segment.wire) {
+                        let key = wire as *const WireModel as usize;
+                        let exact = match solved.get(&key) {
+                            Some(&exact) => exact,
+                            None => {
+                                let points = exact_ray(wire);
+                                let exact = points.is_some();
+                                for point in points.into_iter().flatten() {
+                                    try_pt(point, SnapType::Intersection, wire_source(wire), None);
+                                }
+                                solved.insert(key, exact);
+                                exact
+                            }
+                        };
+                        if exact {
+                            continue;
+                        }
+                    }
                     if let Some(point) =
                         ray_segment_intersect_3d(origin, through, segment.a, segment.b)
                     {
@@ -2825,6 +2920,12 @@ impl Snapper {
                 }
             } else {
                 for wire in in_range_wires.iter() {
+                    if let Some(points) = exact_ray(wire) {
+                        for point in points {
+                            try_pt(point, SnapType::Intersection, wire_source(wire), None);
+                        }
+                        continue;
+                    }
                     let src = wire_source(wire);
                     for index in 0..wire.points.len().saturating_sub(1) {
                         if let Some(point) = ray_segment_intersect_3d(
@@ -3380,7 +3481,8 @@ impl Snapper {
             };
             let mut eval_tangent = |wire: &WireModel| {
                 let mut line_cursor = 0usize;
-                for tg in &wire.tangent_geoms {
+                let implicit = wire.implicit_line_tangent();
+                for tg in wire.tangent_geoms.iter().chain(implicit.iter()) {
                     // A tangent point computed from the rubber-band base.
                     let mut exact = false;
                     let (world_pt, mut d2) = match tg {
@@ -3925,6 +4027,104 @@ impl Snapper {
             }
         }
 
+        // Perpendicular to a line whose foot from the base lies past its ends:
+        // hovering the line offers the foot on its extension, the way a hovered
+        // circle offers its centre, so a line can be drawn square to one it
+        // never reaches (#4878). Feet on the line itself come from the pass
+        // above; with Nearest on, the point under the cursor stands.
+        if self.snap_enabled
+            && !intersection_only
+            && self.is_on(SnapType::Perpendicular)
+            && !self.is_on(SnapType::Nearest)
+        {
+            if let Some(base) = self.from_point {
+                let mut hovered: Vec<&WireModel> = match &local_segments {
+                    Some(segments) => {
+                        let mut seen: Vec<u32> = Vec::new();
+                        segments
+                            .iter()
+                            .filter(|segment| {
+                                !seen.contains(&segment.wire) && {
+                                    seen.push(segment.wire);
+                                    true
+                                }
+                            })
+                            .filter_map(|segment| wires.source_wire(segment.wire))
+                            .collect()
+                    }
+                    None => in_range_wires.iter().collect(),
+                };
+                hovered.retain(|wire| !wire.is_node_marker() && !wire.is_display_only());
+                for wire in hovered {
+                    // The straight pieces of the wire: a LINE, or the straight
+                    // spans of a polyline (never the chords of its arcs).
+                    let pieces: Vec<(DVec3, DVec3)> = if wire.tangent_geoms.is_empty() {
+                        if wire.points.len() == 2 {
+                            vec![(wp_f64(wire, 0), wp_f64(wire, 1))]
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        let mut cursor = 0usize;
+                        wire.tangent_geoms
+                            .iter()
+                            .filter_map(|geom| match geom {
+                                TangentGeom::Line { p1, p2 } => {
+                                    Some(tangent_line_endpoints(wire, *p1, *p2, &mut cursor))
+                                }
+                                _ => None,
+                            })
+                            .collect()
+                    };
+                    let Some((curve_d2, (a, b))) = pieces
+                        .into_iter()
+                        .map(|(a, b)| {
+                            let on = nearest_on_segment(cursor_world, a, b);
+                            (dist2(world_to_screen(on, view_rot, eye, bounds), cursor_screen), (a, b))
+                        })
+                        .min_by(|x, y| x.0.total_cmp(&y.0))
+                    else {
+                        continue;
+                    };
+                    let d = b - a;
+                    let len2 = d.x * d.x + d.y * d.y;
+                    if !(curve_d2 < radius2) || len2 < 1e-12 {
+                        continue;
+                    }
+                    let t = ((base.x - a.x) * d.x + (base.y - a.y) * d.y) / len2;
+                    if (0.0..=1.0).contains(&t) {
+                        continue;
+                    }
+                    let foot = a + d * t;
+                    let screen = world_to_screen(foot, view_rot, eye, bounds);
+                    let (tier, sub) = (1u8, snap_priority(SnapType::Perpendicular));
+                    if in_bounds(screen)
+                        && !self.skipped_in_cycle(foot, SnapType::Perpendicular)
+                        && snap_better(tier, curve_d2, sub, (best_rank, best_d2, best_sub))
+                    {
+                        best_rank = tier;
+                        best_sub = sub;
+                        best_d2 = curve_d2;
+                        best = Some(SnapResult {
+                            world: foot,
+                            screen,
+                            snap_type: SnapType::Perpendicular,
+                            tangent_obj: None,
+                            deferred: None,
+                            extension_base: None,
+                            extension_base2: None,
+                            extension_origin: None,
+                            extension_dir: None,
+                            viewport: None,
+                            source: wire_source(wire),
+                            secondary_source: None,
+                            model_point: None,
+                        });
+                    }
+                }
+            }
+        }
+
         // Nothing caught in the aperture: the object under the cursor offers
         // its nearest enabled discrete point, so an endpoint or a midpoint
         // need not be hunted for (#1914). With Nearest on, the point on the
@@ -4039,7 +4239,8 @@ impl Snapper {
                 Box::new(wires.iter().filter(|w| wire_in_range(w)))
             };
             for wire in deferred_wires {
-                for tg in &wire.tangent_geoms {
+                let implicit = wire.implicit_line_tangent();
+                for tg in wire.tangent_geoms.iter().chain(implicit.iter()) {
                     let Some((curve, at)) = deferred_curve_at(
                         tg,
                         wire,
@@ -4513,7 +4714,7 @@ fn live_intersection_fits<'a>(
         if indexed_segments.is_none() {
             segments += wire.points.len().saturating_sub(1);
         }
-        tangent_geometries += wire.tangent_geoms.len();
+        tangent_geometries += wire.tangent_geoms.len().max(usize::from(wire.tangent_from_points));
         key_vertices += wire.key_vertices.len();
         if segments > MAX_SEGMENTS
             || tangent_geometries > MAX_TANGENT_GEOMETRIES
@@ -4750,7 +4951,7 @@ fn tangent_line_endpoints(
     p2: [f32; 3],
     cursor: &mut usize,
 ) -> (DVec3, DVec3) {
-    if wire.points.len() == 2 && wire.tangent_geoms.len() == 1 {
+    if wire.points.len() == 2 && (wire.tangent_from_points || wire.tangent_geoms.len() == 1) {
         return (wp_f64(wire, 0), wp_f64(wire, 1));
     }
 
@@ -5050,6 +5251,46 @@ fn deferred_curve_at(
             .unwrap_or_else(|| cursor_world)
     };
     at.is_finite().then_some((curve, at))
+}
+
+/// Where a forward ray from `origin` through `through` crosses a wire's
+/// exact curves. `None` when the wire has no curve (its segments are exact),
+/// or the ray leaves the wire's plane.
+fn exact_ray_intersections(wire: &WireModel, origin: DVec3, through: DVec3) -> Option<Vec<DVec3>> {
+    const PLANE_TOL: f64 = 1e-7;
+    let frame = wire_plane(wire)?;
+    if !frame.contains(origin, PLANE_TOL) || !frame.contains(through, PLANE_TOL) {
+        return None;
+    }
+    let curves = curves_in_frame(wire, &frame, PLANE_TOL)?;
+    if curves.iter().all(|c| matches!(c, Curve::Line(_))) {
+        return None;
+    }
+    let dir = (through - origin).normalize_or_zero();
+    if dir == DVec3::ZERO {
+        return None;
+    }
+    // A segment that runs well past every point of the wire stands in for
+    // the ray (a preview wire's bounds are unbounded, so not those).
+    let reach = (0..wire.points.len())
+        .map(|i| wp_f64(wire, i))
+        .filter(|p| p.is_finite())
+        .map(|p| (p - origin).length())
+        .fold(0.0, f64::max)
+        * 2.0
+        + 1.0;
+    let ray = Curve::Line(ocs_geom::geom2d::Line {
+        start: frame.to_2d(origin),
+        end: frame.to_2d(origin + dir * reach),
+    });
+    let tolerance = ocs_geom::geom2d::Tolerance::new(1e-9_f64.max(PLANE_TOL));
+    Some(
+        curves
+            .iter()
+            .flat_map(|curve| ocs_geom::geom2d::intersect(&ray, curve, tolerance))
+            .map(|crossing| frame.to_3d(crossing.point))
+            .collect(),
+    )
 }
 
 fn exact_perpendicular_feet(wire: &WireModel, from: DVec3) -> Option<Vec<DVec3>> {
@@ -5843,7 +6084,7 @@ mod ext_tests {
         snapper.grid_spacing = 1000.0;
         let wire = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]].into(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -5992,8 +6233,7 @@ mod ext_tests {
         // midpoint and any extension foot are not.
         let wire = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                text_verts: Vec::new(),
-                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]].into(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6391,24 +6631,30 @@ mod ext_tests {
     fn exact_curve_intersections_matches_the_3_4_5_report() {
         let c1 = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 4.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let c2 = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [3.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 5.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6441,7 +6687,8 @@ mod ext_tests {
     fn exact_curve_intersections_respects_an_arcs_own_sweep() {
         let arc = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
@@ -6449,18 +6696,23 @@ mod ext_tests {
                     start_angle: 0.0,
                     end_angle: std::f64::consts::FRAC_PI_2,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [3.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 5.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6476,24 +6728,30 @@ mod ext_tests {
     fn exact_curve_intersections_is_none_for_non_coplanar_circles() {
         let flat = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 4.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let tilted = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 0.0, 1.0],
                     radius: 4.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6508,24 +6766,30 @@ mod ext_tests {
     fn exact_curve_intersections_resolves_disjoint_circles() {
         let near = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 1.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let far = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [100.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 1.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6538,7 +6802,8 @@ mod ext_tests {
         // Arc A: quarter circle 0..90°, axis_x along world +X.
         let arc_a = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
@@ -6546,13 +6811,16 @@ mod ext_tests {
                     start_angle: 0.0,
                     end_angle: std::f64::consts::FRAC_PI_2,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let arc_b = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [3.0, 0.0, 0.0],
                     axis_x: [0.0, 1.0, 0.0],
                     axis_y: [-1.0, 0.0, 0.0],
@@ -6560,6 +6828,8 @@ mod ext_tests {
                     start_angle: std::f64::consts::FRAC_PI_2,
                     end_angle: 3.0 * std::f64::consts::FRAC_PI_2,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6573,7 +6843,8 @@ mod ext_tests {
         // in each one's own (differently rotated) frame.
         let arc_a_lower = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
@@ -6581,6 +6852,8 @@ mod ext_tests {
                     start_angle: 3.0 * std::f64::consts::FRAC_PI_2,
                     end_angle: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6601,7 +6874,7 @@ mod ext_tests {
                 points: vec![
                     [a[0] as f32, a[1] as f32, a[2] as f32],
                     [b[0] as f32, b[1] as f32, b[2] as f32],
-                ],
+                ].into(),
                 points_low: Default::default(),
                 ..crate::scene::WireGeom::default()
             }),
@@ -6614,12 +6887,15 @@ mod ext_tests {
         let line = plain_line([-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 5.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6642,7 +6918,8 @@ mod ext_tests {
     fn exact_curve_intersections_handles_a_line_against_an_arcs_own_sweep() {
         let arc = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
@@ -6650,6 +6927,8 @@ mod ext_tests {
                     start_angle: 0.0,
                     end_angle: std::f64::consts::FRAC_PI_2,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6662,12 +6941,51 @@ mod ext_tests {
     }
 
     #[test]
+    fn a_tracking_ray_meets_an_arc_on_the_curve_not_on_a_chord() {
+        // #4847: the ray from (-10, 2) along +X crosses the quarter arc of
+        // radius 4 at x = sqrt(12); a chord of the tessellation would stop
+        // short of it.
+        let arc = WireModel {
+            geom: std::sync::Arc::new(crate::scene::WireGeom {
+                // A coarse tessellation: its one chord meets y = 2 at x = 2.
+                points: vec![[4.0, 0.0, 0.0], [0.0, 4.0, 0.0]].into(),
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
+                        center: [0.0, 0.0, 0.0],
+                        axis_x: [1.0, 0.0, 0.0],
+                        axis_y: [0.0, 1.0, 0.0],
+                        radius: 4.0,
+                        start_angle: 0.0,
+                        end_angle: std::f64::consts::FRAC_PI_2,
+                    }],
+                    ..Default::default()
+                }
+                .into_optional(),
+                ..crate::scene::WireGeom::default()
+            }),
+            ..Default::default()
+        };
+        let origin = DVec3::new(-10.0, 2.0, 0.0);
+        let pts = exact_ray_intersections(&arc, origin, origin + DVec3::X)
+            .expect("an arc is solved exactly");
+        assert_eq!(pts.len(), 1);
+        assert!((pts[0] - DVec3::new(12f64.sqrt(), 2.0, 0.0)).length() < 1e-9);
+        // Backwards along the ray there is nothing.
+        let behind = exact_ray_intersections(&arc, origin, origin - DVec3::X).unwrap();
+        assert!(behind.is_empty());
+        // A straight wire is left to its segments.
+        let line = plain_line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(exact_ray_intersections(&line, origin, origin + DVec3::Y).is_none());
+    }
+
+    #[test]
     fn exact_curve_intersections_handles_a_line_against_an_ellipse() {
         // x^2/16 + y^2/4 = 1 -- a vertical line at x=0 crosses it exactly at
         // y = +-2.
         let ellipse = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [0.0, 0.0, 0.0],
                     major_axis: [4.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -6675,6 +6993,8 @@ mod ext_tests {
                     start_param: 0.0,
                     end_param: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6698,7 +7018,8 @@ mod ext_tests {
         // exactly x = 3.75, y = +-sqrt(63)/4.
         let ellipse = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [0.0, 0.0, 0.0],
                     major_axis: [5.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -6706,18 +7027,23 @@ mod ext_tests {
                     start_param: 0.0,
                     end_param: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [6.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 3.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6742,7 +7068,8 @@ mod ext_tests {
         // test above, crossing at (3.75, +-1.9843...).
         let ellipse = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [0.0, 0.0, 0.0],
                     major_axis: [5.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -6750,6 +7077,8 @@ mod ext_tests {
                     start_param: 0.0,
                     end_param: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6757,7 +7086,8 @@ mod ext_tests {
         let deg = std::f64::consts::PI / 180.0;
         let make_arc = |normal_z: f64| WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [6.0, 0.0, 0.0],
                     major_axis: [3.0, 0.0, 0.0],
                     normal: [0.0, 0.0, normal_z],
@@ -6765,6 +7095,8 @@ mod ext_tests {
                     start_param: 100.0 * deg,
                     end_param: 170.0 * deg,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6796,7 +7128,8 @@ mod ext_tests {
     fn exact_curve_intersections_arc_respects_normal_direction_against_an_ellipse_frame() {
         let ellipse = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [0.0, 0.0, 0.0],
                     major_axis: [5.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -6804,6 +7137,8 @@ mod ext_tests {
                     start_param: 0.0,
                     end_param: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6813,7 +7148,8 @@ mod ext_tests {
         // mirroring the ellipse test's make_arc(-1.0) exactly.
         let arc_minus_z = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [6.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, -1.0, 0.0],
@@ -6821,6 +7157,8 @@ mod ext_tests {
                     start_angle: 100.0 * deg,
                     end_angle: 170.0 * deg,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6951,24 +7289,30 @@ mod ext_tests {
             .collect();
         let line = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: points.to_vec(),
+                points: points.to_vec().into(),
                 points_low: low.into(),
-                tangent_geoms: vec![TangentGeom::Line {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Line {
                     p1: points[0],
                     p2: points[1],
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [origin, origin, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 3.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -6988,19 +7332,24 @@ mod ext_tests {
             .into_iter()
             .collect();
 
-        let line = WireModel {
+        let mut line = WireModel {
             aabb: [0.0, 0.0, 100.0, 100.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]].into(),
                 key_vertices: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
-                tangent_geoms: vec![TangentGeom::Line {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Line {
                     p1: [0.0, 0.0, 0.0],
                     p2: [100.0, 100.0, 0.0],
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
+        line.compact_resident_geometry();
+        assert!(line.implicit_line_tangent().is_some());
         let wires = vec![line];
 
         let view_rot = Mat4::IDENTITY;
@@ -7061,7 +7410,7 @@ mod ext_tests {
         let line = WireModel {
             aabb: [0.0, 0.0, 100.0, 100.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]].into(),
                 key_vertices: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
                 ..crate::scene::WireGeom::default()
             }),
@@ -7069,7 +7418,10 @@ mod ext_tests {
         };
         let node = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                snap_pts: vec![(DVec3::new(50.0, 50.0, 0.0), SnapHint::Node)],
+                extras: ocs_model::display::wire_model::WireExtras {
+                    snap_pts: vec![(DVec3::new(50.0, 50.0, 0.0), SnapHint::Node)],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7117,7 +7469,7 @@ mod ext_tests {
         let line = WireModel {
             aabb: [0.0, 0.0, 10.0, 10.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]].into(),
                 key_vertices: vec![[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]],
                 ..crate::scene::WireGeom::default()
             }),
@@ -7160,7 +7512,7 @@ mod ext_tests {
         let line1 = WireModel {
             aabb: [0.0, 0.0, 100.0, 100.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
+                points: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]].into(),
                 key_vertices: vec![[0.0, 0.0, 0.0], [100.0, 100.0, 0.0]],
                 ..crate::scene::WireGeom::default()
             }),
@@ -7169,7 +7521,7 @@ mod ext_tests {
         let line2 = WireModel {
             aabb: [0.0, 0.0, 100.0, 100.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0, 100.0, 0.0], [100.0, 0.0, 0.0]],
+                points: vec![[0.0, 100.0, 0.0], [100.0, 0.0, 0.0]].into(),
                 key_vertices: vec![[0.0, 100.0, 0.0], [100.0, 0.0, 0.0]],
                 ..crate::scene::WireGeom::default()
             }),
@@ -7232,7 +7584,7 @@ mod ext_tests {
                     p1[1].max(p2[1]),
                 ],
                 geom: std::sync::Arc::new(crate::scene::WireGeom {
-                    points: vec![p1, p2],
+                    points: vec![p1, p2].into(),
                     key_vertices: vec![p1_f64, p2_f64],
                     ..crate::scene::WireGeom::default()
                 }),
@@ -7323,7 +7675,8 @@ mod ext_tests {
         let polyline = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 key_vertices: vec![[-10.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
-                tangent_geoms: vec![
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![
                     TangentGeom::Line {
                         p1: [-10.0, 0.0, 0.0],
                         p2: [0.0, 0.0, 0.0],
@@ -7333,18 +7686,23 @@ mod ext_tests {
                         p2: [0.0, 10.0, 0.0],
                     },
                 ],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 5.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 5.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7378,7 +7736,8 @@ mod ext_tests {
     fn exact_curve_intersections_handles_polyline_with_bulge_arc_against_circle() {
         let polyline = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![
                     TangentGeom::Line {
                         p1: [-10.0, 0.0, 0.0],
                         p2: [0.0, 0.0, 0.0],
@@ -7392,18 +7751,23 @@ mod ext_tests {
                         end_angle: std::f64::consts::FRAC_PI_2,
                     },
                 ],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
         };
         let circle = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius: 5.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7423,12 +7787,15 @@ mod ext_tests {
     fn xy_circle(cx: f64, cy: f64, radius: f64) -> WireModel {
         WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                tangent_geoms: vec![TangentGeom::PlanarCircle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarCircle {
                     center: [cx, cy, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
                     radius,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7440,6 +7807,41 @@ mod ext_tests {
             p1: [a[0] as f32, a[1] as f32, a[2] as f32],
             p2: [b[0] as f32, b[1] as f32, b[2] as f32],
         }
+    }
+
+    #[test]
+    fn compact_resident_line_keeps_precise_deferred_perpendicular_geometry() {
+        let start = [1_000_000.01, 2_000_000.02, 0.0];
+        let end = [1_000_010.03, 2_000_010.04, 0.0];
+        let mut wire = WireModel::solid_f64("line".into(), vec![start, end], WireModel::WHITE, false);
+        wire.key_vertices = vec![start, end];
+        wire.tangent_geoms = vec![line_geom(start, end)];
+
+        let eye = DVec3::new(start[0], start[1], 500.0);
+        let bounds = Rectangle { x: 0.0, y: 0.0, width: 1000.0, height: 1000.0 };
+        let cursor = DVec3::from(start).lerp(DVec3::from(end), 0.4);
+        let cursor_screen = world_to_screen(cursor, Mat4::IDENTITY, eye, bounds);
+        let solve = |wire: &WireModel, tangent: &TangentGeom| {
+            let (curve, at) = deferred_curve_at(
+                tangent, wire, cursor, cursor_screen, Mat4::IDENTITY, eye, bounds,
+            )
+            .unwrap();
+            let DeferredCurve::Line { p1, p2 } = curve else {
+                panic!("expected a straight deferred candidate");
+            };
+            (p1, p2, at)
+        };
+        let before = solve(&wire, &wire.tangent_geoms[0]);
+
+        wire.compact_resident_geometry();
+        assert_eq!(wire.tangent_geoms.capacity(), 0);
+        let implicit = wire.implicit_line_tangent().expect("compact straight tangent");
+        assert_eq!(solve(&wire, &implicit), before);
+        assert!((before.0 - DVec3::from(start)).length() < 1e-8);
+        assert!((before.1 - DVec3::from(end)).length() < 1e-8);
+
+        wire.clear_tangent_geometry();
+        assert!(wire.implicit_line_tangent().is_none());
     }
 
     /// A center mark (`entities/line.rs`) stores two `key_vertices` per
@@ -7489,7 +7891,8 @@ mod ext_tests {
         let block = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 key_vertices: vec![a0, a1, b0, b1],
-                tangent_geoms: vec![
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![
                     line_geom(a0, a1),
                     line_geom(b0, b1),
                     TangentGeom::PlanarCircle {
@@ -7499,6 +7902,8 @@ mod ext_tests {
                         radius: 1.0,
                     },
                 ],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7533,7 +7938,10 @@ mod ext_tests {
         let square = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 key_vertices: v.to_vec(),
-                tangent_geoms: (0..4).map(|i| line_geom(v[i], v[(i + 1) % 4])).collect(),
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: (0..4).map(|i| line_geom(v[i], v[(i + 1) % 4])).collect(),
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7560,7 +7968,10 @@ mod ext_tests {
         let wire = WireModel {
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 key_vertices: verts.clone(),
-                tangent_geoms: (0..n).map(|i| line_geom(verts[i], verts[i + 1])).collect(),
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: (0..n).map(|i| line_geom(verts[i], verts[i + 1])).collect(),
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7638,6 +8049,58 @@ mod ext_tests {
         assert!(empty_pts.is_empty());
     }
 
+    /// Hovering a shape's edge marks its centre (#311): a circle's with
+    /// Center on, a closed polyline's with Geometric Center on, and neither
+    /// when its snap mode is off.
+    #[test]
+    fn hovering_a_shape_marks_its_centre_for_the_snap_modes_on() {
+        let square = |hint| WireModel {
+            aabb: [-50.0, -50.0, 50.0, 50.0],
+            geom: std::sync::Arc::new(crate::scene::WireGeom {
+                points: vec![
+                    [-50.0, -50.0, 0.0],
+                    [50.0, -50.0, 0.0],
+                    [50.0, 50.0, 0.0],
+                    [-50.0, 50.0, 0.0],
+                    [-50.0, -50.0, 0.0],
+                ]
+                .into_iter()
+                .collect(),
+                extras: ocs_model::display::wire_model::WireExtras {
+                    snap_pts: vec![(DVec3::new(0.0, 0.0, 0.0), hint)],
+                    ..Default::default()
+                }.into_optional(),
+                ..crate::scene::WireGeom::default()
+            }),
+            ..Default::default()
+        };
+        let view_rot = Mat4::from_scale(Vec3::new(0.005, 0.005, 1.0));
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1000.0,
+        };
+        let on_edge = DVec3::new(50.0, 10.0, 0.0);
+        let cursor = world_to_screen(on_edge, view_rot, DVec3::ZERO, bounds);
+        let cue = |modes: &[SnapType], hint| {
+            let mut snapper = Snapper::default();
+            snapper.snap_enabled = true;
+            snapper.enabled = modes.iter().copied().collect();
+            let wires = vec![square(hint)];
+            snapper.update_centre_cue(on_edge, cursor, wires.as_slice(), view_rot, DVec3::ZERO, bounds);
+            snapper.centre_cue.map(|(c, _)| c)
+        };
+        assert_eq!(cue(&[SnapType::Center], SnapHint::Center), Some(DVec3::ZERO));
+        assert_eq!(
+            cue(&[SnapType::GeometricCenter], SnapHint::GeometricCenter),
+            Some(DVec3::ZERO),
+            "a closed shape's geometric centre"
+        );
+        assert_eq!(cue(&[SnapType::Center], SnapHint::GeometricCenter), None, "GCEN off");
+        assert_eq!(cue(&[SnapType::GeometricCenter], SnapHint::Center), None, "CEN off");
+    }
+
     #[test]
     fn tangent_point_beats_rim_center() {
         // TAN and CEN on, the cursor on the circle at the tangent point seen
@@ -7656,11 +8119,14 @@ mod ext_tests {
             aabb: [-50.0, -50.0, 50.0, 50.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 points,
-                snap_pts: vec![(DVec3::ZERO, SnapHint::Center)],
-                tangent_geoms: vec![TangentGeom::Circle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    snap_pts: vec![(DVec3::ZERO, SnapHint::Center)],
+                    tangent_geoms: vec![TangentGeom::Circle {
                     center: [0.0, 0.0, 0.0],
                     radius: 50.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7713,7 +8179,8 @@ mod ext_tests {
             aabb: [-50.0, -25.0, 50.0, 25.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 points,
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center: [0.0, 0.0, 0.0],
                     major_axis: [50.0, 0.0, 0.0],
                     normal: [0.0, 0.0, 1.0],
@@ -7721,6 +8188,8 @@ mod ext_tests {
                     start_param: 0.0,
                     end_param: std::f64::consts::TAU,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7804,7 +8273,8 @@ mod ext_tests {
             aabb: [-50.0, 0.0, 50.0, 50.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 points,
-                tangent_geoms: vec![TangentGeom::Arc {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::Arc {
                     center: [0.0, 0.0, 0.0],
                     axis_x: [1.0, 0.0, 0.0],
                     axis_y: [0.0, 1.0, 0.0],
@@ -7812,6 +8282,8 @@ mod ext_tests {
                     start_angle: 0.0,
                     end_angle: std::f64::consts::PI,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7862,11 +8334,14 @@ mod ext_tests {
             aabb: [-50.0, -50.0, 50.0, 50.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 points,
-                snap_pts: vec![(DVec3::ZERO, SnapHint::Center)],
-                tangent_geoms: vec![TangentGeom::Circle {
+                extras: ocs_model::display::wire_model::WireExtras {
+                    snap_pts: vec![(DVec3::ZERO, SnapHint::Center)],
+                    tangent_geoms: vec![TangentGeom::Circle {
                     center: [0.0, 0.0, 0.0],
                     radius: 50.0,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -7930,10 +8405,13 @@ mod ext_tests {
                 ],
                 geom: std::sync::Arc::new(crate::scene::WireGeom {
                     points,
-                    tangent_geoms: vec![TangentGeom::Circle {
+                    extras: ocs_model::display::wire_model::WireExtras {
+                        tangent_geoms: vec![TangentGeom::Circle {
                         center: [center.x as f32, center.y as f32, 0.0],
                         radius: radius as f32,
                     }],
+                        ..Default::default()
+                    }.into_optional(),
                     ..crate::scene::WireGeom::default()
                 }),
                 ..Default::default()
@@ -8029,15 +8507,18 @@ mod ext_tests {
             aabb: [-50.0, -50.0, 50.0, 50.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
                 points,
-                // The quadrant hint marks it closed: its seam is no endpoint.
-                snap_pts: vec![
-                    (DVec3::ZERO, SnapHint::Center),
-                    (DVec3::new(0.0, 50.0, 0.0), SnapHint::Quadrant),
-                ],
-                tangent_geoms: vec![TangentGeom::Circle {
-                    center: [0.0, 0.0, 0.0],
-                    radius: 50.0,
-                }],
+                extras: ocs_model::display::wire_model::WireExtras {
+                    // The quadrant hint marks it closed: its seam is no endpoint.
+                    snap_pts: vec![
+                        (DVec3::ZERO, SnapHint::Center),
+                        (DVec3::new(0.0, 50.0, 0.0), SnapHint::Quadrant),
+                    ],
+                    tangent_geoms: vec![TangentGeom::Circle {
+                        center: [0.0, 0.0, 0.0],
+                        radius: 50.0,
+                    }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -8046,7 +8527,7 @@ mod ext_tests {
         let line = WireModel {
             aabb: [47.0, -30.0, 47.0, 0.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[47.0, -30.0, 0.0], [47.0, 0.0, 0.0]],
+                points: vec![[47.0, -30.0, 0.0], [47.0, 0.0, 0.0]].into(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -8159,8 +8640,9 @@ mod ext_tests {
         let ellipse_arc = WireModel {
             aabb: [-100.0, -50.0, 100.0, 50.0],
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points,
-                tangent_geoms: vec![TangentGeom::PlanarEllipse {
+                points: points.into(),
+                extras: ocs_model::display::wire_model::WireExtras {
+                    tangent_geoms: vec![TangentGeom::PlanarEllipse {
                     center,
                     major_axis,
                     normal,
@@ -8168,6 +8650,8 @@ mod ext_tests {
                     start_param,
                     end_param,
                 }],
+                    ..Default::default()
+                }.into_optional(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -8401,5 +8885,102 @@ mod ext_tests {
         assert_eq!(parse_snap_override("@5<45"), None);
         assert_eq!(parse_snap_override("undo"), None);
         assert_eq!(parse_snap_override("close"), None);
+    }
+
+    #[test]
+    fn node_snap_from_dot_works_unindexed_indexed_and_with_xclip() {
+        use std::sync::Arc;
+        use crate::scene::pick::interaction_index::InteractionIndex;
+        use crate::scene::pick::xclip::clip_wires;
+
+        let target = DVec3::new(1_000_000.125_001, -2_000_000.375_002, 42.625_003);
+        let mut scene = crate::scene::Scene::new();
+        scene.session.document.header.point_display_mode = 0;
+        let mut pt = document::entities::Point::new();
+        pt.location = document::types::Vector3::new(target.x, target.y, target.z);
+        let handle = scene.add_entity(document::entities::EntityType::Point(pt));
+        let wires = scene.wire_models_for(&[handle]);
+        assert_eq!(wires.len(), 1);
+        let dot = &wires[0];
+        assert!(dot.node_snap_from_dot);
+        assert!(dot.geom.extras.is_none());
+        assert_eq!(dot.snap_point_count(), 1);
+        let implicit = dot
+            .implicit_node_snap()
+            .expect("dot wire exposes implicit node snap");
+        assert!((implicit - target).length() < 1e-6);
+
+        let mut snapper = Snapper::default();
+        snapper.snap_enabled = true;
+        snapper.enabled = [SnapType::Node].into_iter().collect();
+
+        let view = Mat4::IDENTITY;
+        let eye = DVec3::new(target.x, target.y, target.z + 500.0);
+        let bounds = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 1000.0,
+        };
+        let cursor = target + DVec3::new(0.01, 0.01, 0.0);
+        let screen = world_to_screen(cursor, view, eye, bounds);
+
+        // Unindexed discrete preview snap
+        let unindexed = snapper
+            .snap_discrete_preview(screen, wires.as_slice(), view, eye, bounds)
+            .expect("unindexed node snap should hit dot wire");
+        assert_eq!(unindexed.snap_type, SnapType::Node);
+        assert!((unindexed.world - target).length() < 1e-6);
+
+        // Indexed snap via InteractionIndex
+        let arc_wires = Arc::new(wires.clone());
+        let index = InteractionIndex::build(&arc_wires);
+        let candidates = index.query_xy(
+            Arc::clone(&arc_wires),
+            [target.x - 1.0, target.y - 1.0, target.x + 1.0, target.y + 1.0],
+        );
+        assert_eq!(candidates.len(), 1);
+        let indexed = snapper
+            .snap(
+                cursor,
+                screen,
+                &candidates,
+                view,
+                eye,
+                bounds,
+                Vec3::ZERO,
+                (Vec3::X, Vec3::Y, Vec3::Z),
+                None,
+            )
+            .expect("indexed node snap should hit dot wire");
+        assert_eq!(indexed.snap_type, SnapType::Node);
+        assert!((indexed.world - target).length() < 1e-6);
+
+        // XCLIP inside preserves implicit node snap; outside removes the wire
+        let mut inside = wires.clone();
+        clip_wires(
+            &mut inside,
+            &[
+                [target.x - 5.0, target.y - 5.0],
+                [target.x + 5.0, target.y - 5.0],
+                [target.x + 5.0, target.y + 5.0],
+                [target.x - 5.0, target.y + 5.0],
+            ],
+        );
+        assert_eq!(inside.len(), 1);
+        assert_eq!(inside[0].snap_point_count(), 1);
+        assert!(inside[0].implicit_node_snap().is_some());
+
+        let mut outside = wires;
+        clip_wires(
+            &mut outside,
+            &[
+                [target.x + 10.0, target.y + 10.0],
+                [target.x + 20.0, target.y + 10.0],
+                [target.x + 20.0, target.y + 20.0],
+                [target.x + 10.0, target.y + 20.0],
+            ],
+        );
+        assert!(outside.is_empty());
     }
 }

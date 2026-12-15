@@ -475,6 +475,37 @@ impl OpenCADStudio {
 // ── app_update ──
 // How the application handles `UpdateMsg`, the messages of `crate::ui::messages`.
 
+/// The release notes, led by the add-ons installed here that the new version
+/// will not load: their wire schema is not the one it writes (#3898).
+fn update_notice_body(info: &crate::io::update_check::UpdateInfo) -> String {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(schema) = info.plugin_wire_schema.as_deref() {
+        let names: Vec<String> = crate::plugin::external::discover()
+            .into_iter()
+            .filter(|plugin| {
+                !plugin.bundled
+                    && plugin.lib_present
+                    && !crate::plugin_catalog::wire_schema_compatible_with(
+                        plugin.api_version,
+                        plugin.wire_schema.as_deref(),
+                        schema,
+                    )
+            })
+            .map(|plugin| if plugin.name.is_empty() { plugin.id } else { plugin.name })
+            .collect();
+        if !names.is_empty() {
+            let warning = crate::tr!(
+                "view",
+                "update-plugins-need-update",
+                version = info.version.as_str(),
+                names = names.join(", ")
+            );
+            return format!("**{warning}**\n\n{}", info.body);
+        }
+    }
+    info.body.clone()
+}
+
 impl OpenCADStudio {
     pub(super) fn update_app_update(&mut self, msg: UpdateMsg) -> Task<Message> {
         match msg {
@@ -483,8 +514,9 @@ impl OpenCADStudio {
                 let Some(info) = latest else {
                     return Task::none();
                 };
+                let body = update_notice_body(&info);
                 self.lifecycle.update_notice_version = Some(info.version);
-                self.lifecycle.update_notice_body = Some(info.body);
+                self.lifecycle.update_notice_body = Some(body);
                 self.lifecycle.update_notice_asset = info.asset_url;
                 self.pending.pending_startup_modals
                     .push_back(super::super::ModalKind::UpdateNotice);
@@ -499,8 +531,9 @@ impl OpenCADStudio {
                     ));
                     return Task::none();
                 };
+                let body = update_notice_body(&info);
                 self.lifecycle.update_notice_version = Some(info.version);
-                self.lifecycle.update_notice_body = Some(info.body);
+                self.lifecycle.update_notice_body = Some(body);
                 self.lifecycle.update_notice_asset = info.asset_url;
                 self.active_modal = Some(super::super::ModalKind::UpdateNotice);
                 self.reset_modal_geometry();
@@ -1285,22 +1318,16 @@ impl OpenCADStudio {
                     .push_error(crate::tf!("{context} failed: {detail}").as_ref());
                 if context == crate::app::commands::GEOMETRY_CLEANUP_SCAN_TASK {
                     self.geometry_cleanup_stop_scan();
+                } else if context == crate::app::update::documents::IMAGE_ATTACH_TASK
+                    || context == crate::app::update::documents::IMAGE_EMBED_TASK
+                {
+                    self.file_jobs.pending_image_reads =
+                        self.file_jobs.pending_image_reads.saturating_sub(1);
                 }
                 Task::none()
             }
             BackgroundMsg::UnderlayRastersDrawn(tab_id, generation, done) => {
                 self.finish_underlay_reseed(tab_id, generation, *done);
-                Task::none()
-            }
-            BackgroundMsg::SheetPrewarmed(done) => {
-                let (tab_id, generation, prepared, epoch, block_epoch) = *done;
-                if let Some(tab) = self
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.id == tab_id && tab.document_generation == generation)
-                {
-                    tab.scene.install_prepared_sheet(prepared, epoch, block_epoch);
-                }
                 Task::none()
             }
             BackgroundMsg::PointCloudRead(done) => {
@@ -1310,6 +1337,11 @@ impl OpenCADStudio {
             #[cfg(not(target_arch = "wasm32"))]
             BackgroundMsg::EmbedImageRead(tab_id, generation, read) => {
                 self.finish_control_embed_image(tab_id, generation, *read);
+                Task::none()
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            BackgroundMsg::PluginEmbedPictureRead(read) => {
+                self.finish_plugin_embed_picture(*read);
                 Task::none()
             }
 

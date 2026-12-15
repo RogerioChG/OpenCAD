@@ -31,6 +31,13 @@ pub enum UiColor {
     Crosshair,
     SnapMarker,
     CommandText,
+    /// The selection and hover highlights and the three grip states: these
+    /// keep an ACI index when one is picked, else the true colour.
+    SelectionHighlight,
+    HoverHighlight,
+    Grip,
+    GripHot,
+    GripHover,
 }
 
 /// Where a colour chosen in the standalone palette window should be applied.
@@ -138,6 +145,8 @@ pub enum LayerImportMsg {
     Pick,
     #[cfg(not(target_arch = "wasm32"))]
     Picked(std::path::PathBuf),
+    #[cfg(not(target_arch = "wasm32"))]
+    Loaded(u64, u64, String, Result<Box<document::Document>, String>),
     /// Web: the picked drawing, already parsed.
     #[cfg(target_arch = "wasm32")]
     PickedWeb(Result<Option<(String, Box<document::Document>)>, String>),
@@ -248,6 +257,14 @@ pub enum ModalKind {
     ParcelRow,
     /// Site Properties of a site, Renumber/Rename Parcels and its Site window.
     ParcelMisc,
+    /// Create Feature Lines / Create Feature Line from Alignment and the
+    /// windows after it (Assign Elevations, Weed Vertices).
+    FeatureLineCreate,
+    /// Select Alignment, Select Surface or Select Feature Line of the
+    /// Feature Line menu.
+    FeatureLineList,
+    /// Extract Corridor Feature Lines.
+    FeatureLineCorridor,
     PointBlocks,
     BlockDuplicate,
     DuplicatePoint,
@@ -266,6 +283,8 @@ pub enum ModalKind {
     PdfImportFile,
     #[cfg(not(target_arch = "wasm32"))]
     DocxDrop,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDrop,
     XrefAttach,
     WriteBlock,
     GeometricTolerance,
@@ -297,7 +316,6 @@ pub enum ModalKind {
     BlockEditChanges,
     BlockEditPicker,
     Rename,
-    DesignCenter,
     Purge,
     DrawingProperties,
     GeographicLocation,
@@ -315,6 +333,16 @@ pub enum ModalKind {
     FindReplace,
     /// OVERKILL settings for the selected objects.
     Overkill,
+    /// CONFORMSURFACE: the surface conformance report's settings.
+    ConformSurface,
+    /// CONFORMSTRING: the string conformance report's settings.
+    ConformString,
+    /// CONFORMDRAINAGE: the drainage conformance report's settings.
+    ConformDrainage,
+    /// MCEXPORT: the machine-control export's settings.
+    McExport,
+    /// CONFORMPOINT: the point conformance report's settings.
+    ConformPoint,
     GeometryCleanupSettings,
     AecDropWarning,
     /// A converter would drop part of the drawing on save.
@@ -747,6 +775,23 @@ pub type EmbedImageRead = (
     Result<crate::io::ole_embed::EmbeddedImage, String>,
 );
 
+/// What a plugin `SolidOperation::EmbedPicture` worker read gives back: the
+/// target drawing, its generation, the placeholder handle, placement inputs,
+/// and the decoded picture (or why it cannot be read).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Clone)]
+pub struct PluginEmbedPictureRead {
+    pub tab_id: u64,
+    pub generation: u64,
+    pub handle: document::Handle,
+    pub path: String,
+    pub origin: [f64; 3],
+    pub width: f64,
+    pub placeholder_upper_left: document::types::Vector3,
+    pub placeholder_lower_right: document::types::Vector3,
+    pub result: Result<crate::io::ole_embed::EmbeddedImage, String>,
+}
+
 /// Which version of a file a read is for: its modification time and size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -1171,6 +1216,13 @@ pub enum LayoutMsg {
     RenameCommit,
     /// Cancel an in-progress rename (Escape).
     RenameCancel,
+    /// Template drawing read off the UI thread for `-LAYOUT TEMPLATE`.
+    TemplateLoaded {
+        tab_id: u64,
+        path: String,
+        pattern: String,
+        result: Result<Box<document::Document>, String>,
+    },
 }
 
 /// The drawing tabs and their context menu: the messages it sends the application.
@@ -1818,10 +1870,20 @@ pub enum ImageMsg {
     // ── Raster Image ──────────────────────────────────────────────────────
     /// Open file-picker dialog for IMAGE command (async).
     Pick,
+    /// Native file-picker path for IMAGE/IMAGEATTACH before worker decode.
+    #[cfg(not(target_arch = "wasm32"))]
+    PathPicked(Result<std::path::PathBuf, String>),
+    /// Worker read/decode result for IMAGE/IMAGEATTACH/ATTACH/drop.
+    AttachRead(u64, u64, Result<(std::path::PathBuf, u32, u32), String>),
     /// Result of the image file picker + pixel dimension decode.
     PickResult(Result<(std::path::PathBuf, u32, u32), String>),
     /// Open file-picker dialog for IMAGEEMBED command (async).
     EmbedPick,
+    /// Native file-picker path for IMAGEEMBED before worker read/decode.
+    #[cfg(not(target_arch = "wasm32"))]
+    EmbedPathPicked(Result<std::path::PathBuf, String>),
+    /// Worker read/decode result for IMAGEEMBED.
+    EmbedRead(u64, u64, Result<crate::io::ole_embed::EmbeddedImage, String>),
     /// Result of the embedded-image picker: bytes prepared for an OLE2FRAME.
     EmbedPickResult(Result<crate::io::ole_embed::EmbeddedImage, String>),
 }
@@ -2286,6 +2348,24 @@ pub enum FileImportMsg {
         crate::ui::window::import_dialogs::ReadTicket,
         Result<(std::path::PathBuf, std::sync::Arc<Vec<u8>>), String>,
     ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDropTable,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetDropEmbed,
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetTableReady(
+        u64,
+        u64,
+        crate::ui::window::import_dialogs::ReadTicket,
+        Result<crate::ui::window::import_dialogs::SpreadsheetDropTable, String>,
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    SpreadsheetEmbedReady(
+        u64,
+        u64,
+        crate::ui::window::import_dialogs::ReadTicket,
+        Result<crate::io::ole_embed::EmbeddedImage, String>,
+    ),
     /// ATTOUT text and the picked output file.
     AttOutSave(String, Option<std::path::PathBuf>),
     /// OLEEXPORT bytes (native file bytes, optional CSV export bytes) and the picked output file.
@@ -2364,16 +2444,16 @@ pub enum BackgroundMsg {
     /// rasters: the drawing it was started for, that document's generation,
     /// and the rasters.
     UnderlayRastersDrawn(u64, u64, Box<crate::scene::ReseedDone>),
-    /// The end of the worker that drew a just-opened drawing's first sheet:
-    /// the drawing, that document's generation, what it built, and the
-    /// geometry and block epochs the copy it drew from was taken at.
-    SheetPrewarmed(Box<(u64, u64, crate::scene::PreparedSheet, u64, u64)>),
     PointCloudRead(crate::scene::model::point_cloud::ReadDone),
     /// The end of the worker that read an automation `embed_image` picture:
     /// the drawing it was started for, that document's generation, and the
     /// read.
     #[cfg(not(target_arch = "wasm32"))]
     EmbedImageRead(u64, u64, Box<EmbedImageRead>),
+    /// The end of the worker that read a plugin `SolidOperation::EmbedPicture`
+    /// picture: the target drawing, placeholder handle, and decoded image.
+    #[cfg(not(target_arch = "wasm32"))]
+    PluginEmbedPictureRead(Box<PluginEmbedPictureRead>),
     BackgroundTaskFailed {
         /// Which operation the worker was running (e.g. "STL export").
         context: String,

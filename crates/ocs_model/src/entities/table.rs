@@ -3221,51 +3221,27 @@ pub fn tessellate_table(
         }
     }
 
-    let name = tab.common.handle.value().to_string();
+    let name = crate::display::wire_model::WireName::from_handle(tab.common.handle);
     let mk =
         |color: [f32; 4], points: Vec<[f32; 3]>, fill_tris: Vec<[f32; 3]>, lw: f32| -> WireModel {
             WireModel {
-                bg_adapt: None,
-                point_marker: None,
-                world_width: 0.0,
-                depth_override: None,
-                display_visible: true,
-                snap_only: false,
-                plot_visible: true,
-                fill_is_3d: false,
-                fill_is_2d_solid: false,
-                solid_normal: None,
-                render_instance: None,
-                dash_from_start: false,
-                name: name.clone().into(),
+                name: name.clone(),
                 color,
                 selected,
-                pattern_length: 0.0,
-                pattern: [0.0; 8],
                 line_weight_px: lw,
-                aci: 0,
-                aabb: WireModel::UNBOUNDED_AABB,
-                plinegen: true,
                 geom: std::sync::Arc::new(crate::display::wire_model::WireGeom {
-                    taper_widths: Vec::new(),
-                    pattern_stations: Vec::new(),
-                    text_verts: Vec::new(),
-                    points,
-                    points_low: Default::default(),
-                    snap_pts: vec![],
-                    tangent_geoms: vec![],
-                    key_vertices: vec![],
+                    points: points.into(),
                     // fill_tris_low intentionally empty: this fill renders on the
                     // top-level path, where consumers (face3d_gpu, xclip) treat a
                     // short low half as all-zero, so it draws at f32 precision
                     // (sub-metre error at UTM scale) — not a crash. Follow-up:
                     // double-single-split via points_to_ds to match emit_wire.
-                    surfaces: crate::display::wire_model::WireSurfaces {
+                    extras: crate::display::wire_model::WireExtras {
                         fill_tris,
                         ..Default::default()
                     }
                     .into_optional(),
-                    ..crate::display::wire_model::WireGeom::default()
+                    ..Default::default()
                 }),
                 ..Default::default()
             }
@@ -3292,8 +3268,7 @@ pub fn tessellate_table(
                     &line_type.name,
                     document.header.linetype_scale as f32,
                 );
-                wire.pattern_length = length;
-                wire.pattern = pattern;
+                wire.set_dash_pattern(length, pattern);
             }
             out.push(wire);
         }
@@ -3313,9 +3288,13 @@ pub fn tessellate_table(
         }
         let mut w = mk(entity_color, vec![], vec![], line_weight_px);
         w.aabb = [nx as f32, ny as f32, xx as f32, xy as f32];
-        w.text_verts = text_verts;
-        w.text_by_layer = text_by_layer;
-        w.searchable_text = searchable;
+        w.geom_mut().extras = crate::display::wire_model::WireExtras {
+            text_verts,
+            text_by_layer,
+            searchable_text: searchable,
+            ..Default::default()
+        }
+        .into_optional();
         out.push(w);
     }
     out

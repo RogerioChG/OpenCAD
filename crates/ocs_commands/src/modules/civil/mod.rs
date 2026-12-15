@@ -24,6 +24,12 @@ pub mod parcel_layout;
 pub mod parcel_solve;
 pub mod linework;
 pub mod quick_profile;
+pub mod conform;
+pub mod conform_drainage;
+pub mod conform_string;
+pub mod mc_export;
+pub mod conform_point;
+pub mod feature_line;
 mod typed;
 
 pub struct CivilModule;
@@ -79,6 +85,7 @@ pub const COMMANDS: &[&str] = &[
     "CREATESURFACEPROFILE",
     "CREATEOFFSETPROFILE",
     "CREATEPROFILEVIEW",
+    "CREATEFEATURELINES",
     "CREATEFEATURELINE",
     "EDITFEATURELINE",
     "CREATEPARCEL",
@@ -410,7 +417,7 @@ pub fn steps(name: &str) -> Option<Vec<Step>> {
             Step::Points { prompt: "Specify pipe vertex or press Enter to end:" },
             Step::Accept { prompt: "Press Enter to create the pressure network or [Pipe size]:", options: PRESSURE_NETWORK_OPTIONS },
         ],
-        "CREATEFEATURELINE" => vec![Step::Objects { prompt: "Select lines or polylines to make feature lines of:", filter: Paths, slot: 0 }],
+        "CREATEFEATURELINES" | "CREATEFEATURELINE" => vec![Step::Objects { prompt: "Select lines, arcs, polylines or 3d polylines to convert to feature lines or [Xref]:", filter: LotLineSources, slot: 0 }],
         "CREATESITE" => vec![Step::Accept { prompt: "Press Enter to create the site or [Description]:", options: SITE_OPTIONS }],
         "CREATESURVEYFIGURE" => vec![
             Step::Objects { prompt: "Select closed polylines to make survey figures of:", filter: Paths, slot: 0 },
@@ -519,6 +526,19 @@ impl CadModule for CivilModule {
                             // The face opens the list and keeps its own icon.
                             default: "",
                         },
+                        RibbonItem::LabeledDropdown {
+                            id: "FEATURE_LINE_DROPDOWN",
+                            label: "Feature Line",
+                            icon: icon!("featureline"),
+                            items: vec![
+                                ("DRAWFEATURELINE", "Create Feature Line", icon!("featureline")),
+                                ("CREATEFEATURELINES", "Create Feature Lines from Objects", icon!("featureline")),
+                                ("CREATEFEATURELINEFROMALIGN", "Create Feature Lines from Alignment", icon!("alignment")),
+                                ("FEATURELINESFROMCORRIDOR", "Create Feature Line from Corridor", icon!("corridor")),
+                                ("OFFSETFEATURE", "Create Feature Line from Stepped Offset", icon!("offsetalignment")),
+                            ],
+                            default: "",
+                        },
                         tool("CREATEALIGNMENT", "Create Alignment", icon!("alignment")),
                         tool("CREATEOFFSETALIGNMENT", "Create Offset Alignment", icon!("offsetalignment")),
                         tool("ADDDESIGNSPEEDS", "Add Design Speeds", icon!("designspeeds")),
@@ -528,7 +548,6 @@ impl CadModule for CivilModule {
                         tool("CREATESURFACEPROFILE", "Create Surface Profile", icon!("surfaceprofile")),
                         tool("CREATEOFFSETPROFILE", "Create Offset Profile", icon!("offsetprofile")),
                         tool("CREATEPROFILEVIEW", "Create Profile View", icon!("profileview")),
-                        tool("CREATEFEATURELINE", "Create Feature Line", icon!("featureline")),
                         tool("EDITFEATURELINE", "Edit Feature Line", icon!("editfeatureline")),
                         tool("CREATEASSEMBLY", "Create Assembly", icon!("assembly")),
                         tool("CREATECORRIDOR", "Create Corridor", icon!("corridor")),
@@ -551,6 +570,19 @@ impl CadModule for CivilModule {
                         tool("CREATEPIPENETWORK", "Create Pipe Network", icon!("pipenetwork")),
                         tool("CREATEPRESSURENETWORK", "Create Pressure Network", icon!("pressurenetwork")),
                     ],
+                },
+                RibbonGroup {
+                    title: "Conformance",
+                    tools: vec![
+                        tool("CONFORMSURFACE", "Surface Conformance", icon!("conformance/surface")),
+                        tool("CONFORMSTRING", "String Conformance", icon!("conformance/string")),
+                        tool("CONFORMDRAINAGE", "Drainage Conformance", icon!("conformance/drainage")),
+                        tool("CONFORMPOINT", "Point Conformance", icon!("conformance/point")),
+                    ],
+                },
+                RibbonGroup {
+                    title: "Machine Control",
+                    tools: vec![tool("MCEXPORT", "Machine Control Export", icon!("mcexport"))],
                 },
             ]
         })

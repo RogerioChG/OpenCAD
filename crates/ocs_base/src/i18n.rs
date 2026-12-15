@@ -114,9 +114,12 @@ impl Language {
         }
     }
 
+    /// The picker label: the name in the interface language, then the locale
+    /// code, so a closed list's type-ahead finds any language with plain
+    /// letters even where the names need an input method to type.
     pub fn label(self) -> String {
-        match self {
-            Language::System => crate::tr!("language", "system"),
+        let name = match self {
+            Language::System => return crate::tr!("language", "system"),
             Language::EnUs => crate::tr!("language", "english"),
             Language::BgBg => crate::tr!("language", "bulgarian"),
             Language::TrTr => crate::tr!("language", "turkish"),
@@ -141,7 +144,8 @@ impl Language {
             Language::ElGr => crate::tr!("language", "greek"),
             Language::ViVn => crate::tr!("language", "vietnamese"),
             Language::UzUz => crate::tr!("language", "uzbek"),
-        }
+        };
+        format!("{name} ({})", self.requested()[0])
     }
 }
 
@@ -362,6 +366,15 @@ fn format_attribute_with(
         .flatten()
 }
 
+/// `String::replace` of `marker` when present; `str::replace` copies the
+/// whole string even when the marker is absent, which is the common case
+/// (Fluent patterns carry only the `__ocs_arg_` form).
+fn replace_if_present(text: &mut String, marker: &str, value: &str) {
+    if text.contains(marker) {
+        *text = text.replace(marker, value);
+    }
+}
+
 /// Translate a catalog message and replace the named values used by legacy
 /// command prompts. Markers preserve values through Fluent parsing.
 pub fn translate_args(source: impl AsRef<str>, args: &[(&str, String)]) -> Cow<'static, str> {
@@ -372,8 +385,8 @@ pub fn translate_args(source: impl AsRef<str>, args: &[(&str, String)]) -> Cow<'
         })
         .unwrap_or_else(|| source.to_string());
     for (name, value) in args {
-        translated = translated.replace(&format!("__ocs_arg_{name}__"), value);
-        translated = translated.replace(&format!("%{{{name}}}"), value);
+        replace_if_present(&mut translated, &format!("__ocs_arg_{name}__"), value);
+        replace_if_present(&mut translated, &format!("%{{{name}}}"), value);
     }
     Cow::Owned(translated)
 }
@@ -392,7 +405,7 @@ pub fn translate_format(template: &str, rendered: String) -> Cow<'static, str> {
     };
     let mut translated = cached_translation(template, message_id, attribute_id).to_string();
     for (index, value) in values.iter().enumerate() {
-        translated = translated.replace(&format!("__ocs_fmt_{index}__"), value);
+        replace_if_present(&mut translated, &format!("__ocs_fmt_{index}__"), value);
     }
     Cow::Owned(translated)
 }
@@ -537,7 +550,9 @@ fn source_option_at_gen(generation: u64, prompt: &str, typed: &str) -> Option<St
                 if local == typed {
                     return Some(option.trim().to_string());
                 }
-                if local.starts_with(&typed) {
+                // A typed number is a value, never an abbreviation: `1`
+                // must not pick a `1-255` range option (#4713).
+                if local.starts_with(&typed) && typed.parse::<f64>().is_err() {
                     prefixed.push(option.trim());
                 }
             }

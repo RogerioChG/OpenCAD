@@ -324,31 +324,36 @@ impl Scene {
         } else {
             0
         };
+        let annotation_scale = self.session.paper_annotation_scale_handle();
+        let annotation_all_visible = self.annotation_all_visible();
         let reuse = {
             let cache = self.caches.paper_sheet_render_cache.borrow();
             if let Some(cache) = cache.get(&self.session.current_layout) {
+                // A block reference places the fills, masks and images of its
+                // block, and the sheet's annotation scale can hide it.
+                let hatch_memo = std::cell::RefCell::new(std::collections::HashMap::new());
                 if cache.layout == self.session.current_layout
                     && cache.selected == selected
                     && cache.paper_bg == self.view_state.paper_bg_color
+                    && cache.annotation_scale == annotation_scale
+                    && cache.annotation_all_visible == annotation_all_visible
                     && self.category_cache_valid(
                         cache.epoch,
-                        super::CACHE_CATEGORY_HATCH,
-                        |handle| self.models.hatches.contains_key(&handle),
-                    )
-                    && self.category_cache_valid(
-                        cache.epoch,
-                        super::CACHE_CATEGORY_WIPEOUT,
+                        super::CACHE_CATEGORY_HATCH | super::CACHE_CATEGORY_INSERT_HATCH,
                         |handle| {
-                            matches!(
-                                self.session.document.get_entity(handle),
-                                Some(EntityType::Wipeout(_))
-                            )
+                            self.models.hatches.contains_key(&handle)
+                                || self.insert_may_place_hatches(handle, &hatch_memo)
+                                // A reference that placed fills before the
+                                // edit (repointed to a block without them)
+                                // still changes the list.
+                                || cache.fill_hosts.contains(&handle)
                         },
                     )
+                    && self.wipeout_cache_current(cache.epoch, cache.wipeouts.is_empty())
                     && self.category_cache_valid(
                         cache.epoch,
                         super::CACHE_CATEGORY_IMAGE,
-                        |handle| self.is_image_entity(handle),
+                        |handle| self.affects_image_cache(handle),
                     )
                 {
                     Some((
@@ -378,7 +383,8 @@ impl Scene {
         if let Some(sheet) = self.paper_sheet_fill() {
             hatches.push(sheet);
         }
-        hatches.extend(self.paper_canvas_hatches(tint_selected).iter().cloned());
+        let (canvas, fill_hosts) = self.paper_canvas_hatches(tint_selected);
+        hatches.extend(canvas);
         let hatches = Arc::new(hatches);
         let wipeouts = self.paper_canvas_wipeouts();
         let images = self.paper_sheet_images();
@@ -389,7 +395,10 @@ impl Scene {
                 layout: self.session.current_layout.clone(),
                 selected,
                 paper_bg: self.view_state.paper_bg_color,
+                annotation_scale,
+                annotation_all_visible,
                 hatches: Arc::clone(&hatches),
+                fill_hosts,
                 wipeouts: Arc::clone(&wipeouts),
                 images: Arc::clone(&images),
             },
@@ -497,7 +506,12 @@ impl Scene {
     /// entity handle) rather than the already-flattened arc — the
     /// flattened arc carries pattern names, not handles, so filtering
     /// there is unreliable.
-    fn paper_canvas_hatches(&self, tint_selected: bool) -> Arc<Vec<HatchModel>> {
+    ///
+    /// Also returns the block references whose fills it placed.
+    fn paper_canvas_hatches(
+        &self,
+        tint_selected: bool,
+    ) -> (Vec<HatchModel>, rustc_hash::FxHashSet<Handle>) {
         let layout_block = self.current_layout_block_handle();
         // LAYWALK: when the sheet's own space is walked, layers outside the
         // visible set hide here as if frozen — captured once, like the walk
@@ -589,7 +603,8 @@ impl Scene {
         // instances and materialize their fills at world position, so export
         // carries the block's colours instead of bare outlines.
         let hatch_bg = self.current_bg();
-        let instanced = self.instanced_hatch_models(
+        let mut hosts = rustc_hash::FxHashSet::default();
+        for (host, model) in self.instanced_hatch_models(
             layout_block,
             hatch_bg,
             false,
@@ -597,9 +612,11 @@ impl Scene {
             annotation_scale_handle,
             all_visible,
             None,
-        );
-        models.extend(instanced);
-        Arc::new(models)
+        ) {
+            hosts.insert(host);
+            models.push(model);
+        }
+        (models, hosts)
     }
     pub fn paper_plot_hatches(&self) -> Arc<Vec<HatchModel>> {
         let layout_block = self.current_layout_block_handle();
@@ -1364,16 +1381,17 @@ impl Scene {
         // `false` once there are more changes than `LIMIT`.
         let mut note = |handle: Handle, kind: ChangeKind, old: &[WireModel], new: &[WireModel]| {
             face_pass_changed |= old.iter().chain(new).any(|wire| !wire.fill_tris.is_empty());
-            text_pass_changed |= old.iter().chain(new).any(|wire| !wire.text_verts.is_empty());
+            text_pass_changed |= old.iter().chain(new).any(WireModel::has_text_geometry);
             changes.push((handle, kind));
             runs.insert(handle, Arc::new(new.to_vec()));
             changes.len() <= LIMIT
         };
         for (&handle, &(start, len)) in before_ranges {
+            let (start, len) = (start as usize, len as usize);
             let old = &before[start..start + len];
             match layout.ranges.get(&handle) {
                 Some(&(new_start, new_len)) => {
-                    let new = &kept[new_start..new_start + new_len];
+                    let new = &kept[new_start as usize..new_start as usize + new_len as usize];
                     if !same_run(old, new) && !note(handle, ChangeKind::Modified, old, new) {
                         return;
                     }
@@ -1386,6 +1404,7 @@ impl Scene {
             }
         }
         for (&handle, &(start, len)) in &layout.ranges {
+            let (start, len) = (start as usize, len as usize);
             if !before_ranges.contains_key(&handle)
                 && !note(handle, ChangeKind::Added, &[], &kept[start..start + len])
             {
@@ -1393,8 +1412,8 @@ impl Scene {
             }
         }
         // The synthesized markers at the tail have no object to patch.
-        if before.len() - before_ranges.values().map(|&(_, len)| len).sum::<usize>()
-            != kept.len() - layout.ranges.values().map(|&(_, len)| len).sum::<usize>()
+        if before.len() - before_ranges.values().map(|&(_, len)| len as usize).sum::<usize>()
+            != kept.len() - layout.ranges.values().map(|&(_, len)| len as usize).sum::<usize>()
         {
             return;
         }
@@ -1456,6 +1475,7 @@ impl Scene {
         let mut layout = entry.layout.take()?;
         for (handle, _) in patch.changes.iter() {
             if let Some((start, len)) = layout.ranges.remove(handle) {
+                let (start, len) = (start as usize, len as usize);
                 for slot in &mut wires[start..start + len] {
                     *slot = crate::scene::resident_wires::blank_resident_wire();
                 }
@@ -1463,9 +1483,14 @@ impl Scene {
             }
             if let Some(run) = patch.runs.get(handle).filter(|run| !run.is_empty()) {
                 let at = layout.marker_start;
+                let (Ok(at_u32), Ok(len_u32)) =
+                    (u32::try_from(at), u32::try_from(run.len()))
+                else {
+                    return None;
+                };
                 wires.splice(at..at, run.iter().cloned());
                 layout.marker_start += run.len();
-                layout.ranges.insert(*handle, (at, run.len()));
+                layout.ranges.insert(*handle, (at_u32, len_u32));
             }
         }
         if layout.blanks > wires.len() / 2 {
@@ -1675,7 +1700,14 @@ fn frozen_wires_layout(wires: &[WireModel]) -> Option<FrozenWiresLayout> {
         }
         // An object whose wires are not side by side cannot be patched by
         // its run: leave the set to the full filter.
-        if layout.ranges.insert(Handle::new(value), (start, index - start)).is_some() {
+        if layout
+            .ranges
+            .insert(
+                Handle::new(value),
+                (u32::try_from(start).ok()?, u32::try_from(index - start).ok()?),
+            )
+            .is_some()
+        {
             return None;
         }
     }

@@ -68,28 +68,21 @@ impl CadCommand for PlotWindowCommand {
             bg_adapt: None,
             point_marker: None,
             world_width: 0.0,
-            depth_override: None,
             display_visible: true,
             snap_only: false,
             plot_visible: true,
             fill_is_3d: false,
             fill_is_2d_solid: false,
-            solid_normal: None,
             render_instance: None,
             dash_from_start: false,
             name: "plotwindow_preview".into(),
             color: WireModel::CYAN,
             selected: false,
-            pattern_length: 0.0,
-            pattern: [0.0; 8],
             line_weight_px: 1.0,
             aci: 0,
             aabb: WireModel::UNBOUNDED_AABB,
             plinegen: true,
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                taper_widths: Vec::new(),
-                pattern_stations: Vec::new(),
-                text_verts: Vec::new(),
                 points: vec![
                     [p1.x, p1.y, p1.z],
                     [c1.x, c1.y, p1.z],
@@ -99,12 +92,10 @@ impl CadCommand for PlotWindowCommand {
                     [c2.x, c2.y, pt.z],
                     [c2.x, c2.y, pt.z],
                     [p1.x, p1.y, p1.z],
-                ],
+                ].into(),
                 points_low: Default::default(),
-                snap_pts: vec![],
-                tangent_geoms: vec![],
                 key_vertices: vec![],
-                ..crate::scene::WireGeom::default()
+                ..Default::default()
             }),
             ..Default::default()
         })

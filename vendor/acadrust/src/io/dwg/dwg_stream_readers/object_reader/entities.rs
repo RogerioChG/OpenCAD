@@ -222,6 +222,7 @@ pub struct MTextData {
     pub background_scale: f64,
     pub background_color: Color,
     pub background_transparency: i32,
+    pub frame_fill_properties: bool,
     pub is_annotative: bool,
     pub column_type: i16,
     pub column_count: i32,
@@ -1796,6 +1797,7 @@ fn read_mtext_layout(
         background_scale,
         background_color,
         background_transparency,
+        frame_fill_properties: frame_fill_properties && (background_flags & 0x11) == 0x10,
         is_annotative,
         column_type,
         column_count,
@@ -4520,6 +4522,7 @@ pub(crate) fn read_embedded_mtext(
         background_scale,
         background_color,
         background_transparency,
+        frame_fill_properties: false,
         is_annotative: !is_not_annotative,
         column_type,
         column_count,
@@ -4559,7 +4562,7 @@ pub fn read_attribute_definition(
         let mtext = read_embedded_mtext(reader, version, dxf_version);
         let annotative_data_size = reader.read_bit_short();
         if annotative_data_size > 0 {
-            let _ = reader.read_bytes(annotative_data_size as usize);
+            reader.read_bytes(annotative_data_size as usize);
             let _application = reader.read_handle();
             let _unknown = reader.read_bit_short();
         }
@@ -4624,7 +4627,7 @@ pub fn read_attribute_entity(
         let mtext = read_embedded_mtext(reader, version, dxf_version);
         let annotative_data_size = reader.read_bit_short();
         if annotative_data_size > 0 {
-            let _ = reader.read_bytes(annotative_data_size as usize);
+            reader.read_bytes(annotative_data_size as usize);
             let _application = reader.read_handle();
             let _unknown = reader.read_bit_short();
         }

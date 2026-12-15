@@ -100,6 +100,9 @@ pub struct Topology {
     /// The ids of the container's faces in the order it lists them (1 the
     /// outside face).
     pub face_ids: Vec<i32>,
+    /// Each face's flags word, in the order of `face_ids` (the outside
+    /// face's is also `outside_face_flags`).
+    pub face_flags: Vec<i32>,
     /// The outside face's entries (node id, index of the half-edge among
     /// the node's).
     pub outside_entries: Vec<(i32, i32)>,
@@ -407,16 +410,20 @@ fn edge_body(bits: &mut Bits, nodes: &[(i32, Vector2, f64)]) -> Option<(Vec<Topo
 /// the ids in list order, the outside face's (id 1) flags and entries, and
 /// the position after the list.
 #[expect(clippy::type_complexity, reason = "a tuple of results that its callers destructure at once")]
-fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<(i32, i32)>, usize)> {
+fn face_list(
+    data: &[u8],
+    pos: usize,
+    end: usize,
+) -> Option<(Vec<i32>, Vec<i32>, i32, Vec<(i32, i32)>, usize)> {
     let mut bits = Bits::new(data, pos, end);
     bits.bit_long()?;
     let count = bits.bit_long()?;
     (0..=100_000).contains(&count).then_some(())?;
-    let (mut ids, mut outside, mut entries) = (Vec::new(), 0, Vec::new());
+    let (mut ids, mut flags, mut outside, mut entries) = (Vec::new(), Vec::new(), 0, Vec::new());
     for _ in 0..count {
         let id = bits.bit_long()?;
         bits.bit_long()?;
-        let flags = bits.bit_long()?;
+        let face_flags = bits.bit_long()?;
         let loops = bits.bit_long()?;
         (0..=100_000).contains(&loops).then_some(())?;
         for _ in 0..loops {
@@ -426,11 +433,12 @@ fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<
             }
         }
         if id == 1 {
-            outside = flags;
+            outside = face_flags;
         }
         ids.push(id);
+        flags.push(face_flags);
     }
-    Some((ids, outside, entries, bits.pos))
+    Some((ids, flags, outside, entries, bits.pos))
 }
 
 /// A graph's nodes, edges and faces at `pos`; the position after the
@@ -438,7 +446,7 @@ fn face_list(data: &[u8], pos: usize, end: usize) -> Option<(Vec<i32>, i32, Vec<
 fn graph_end(data: &[u8], pos: usize, end: usize) -> Option<usize> {
     let (nodes, after, _) = node_list(data, pos, end)?;
     let (_, _, _, faces, _) = edges(data, after, end, &nodes)?;
-    face_list(data, faces, end).map(|f| f.3)
+    face_list(data, faces, end).map(|f| f.4)
 }
 
 /// The elements a container keeps between its elevation-point table and
@@ -830,7 +838,7 @@ pub(super) fn style_root(data: &[u8], start: usize, end: usize) -> Option<Vec<i3
     nodes.is_empty().then_some(())?;
     let (edges, _, _, faces_at, _) = edges(data, after, end, &nodes)?;
     edges.is_empty().then_some(())?;
-    let (faces, _, _, after) = face_list(data, faces_at, end)?;
+    let (faces, _, _, _, after) = face_list(data, faces_at, end)?;
     faces.is_empty().then_some(())?;
     // The closing section in the empty-collection form, then the main
     // stream's end.
@@ -864,8 +872,9 @@ pub(super) fn topology(data: &[u8], start: usize, end: usize) -> Option<Topology
         (!edges.is_empty()).then_some(())?;
         let next_edge = Bits::new(data, after, end).bit_long()?;
         let next_face = Bits::new(data, faces, end).bit_long().unwrap_or(0);
-        let (face_ids, outside_face_flags, outside_entries) = face_list(data, faces, end).map(|f| (f.0, f.1, f.2)).unwrap_or_default();
-        Some(Topology { edges, edge_flags, edge_ids, face_ids, next_node, next_key, outside_face_flags, outside_entries, next_edge, next_face, vacant_slots, attachments: Vec::new(), attachment_next: 0 })
+        let (face_ids, face_flags, outside_face_flags, outside_entries) =
+            face_list(data, faces, end).map(|f| (f.0, f.1, f.2, f.3)).unwrap_or_default();
+        Some(Topology { edges, edge_flags, edge_ids, face_ids, face_flags, next_node, next_key, outside_face_flags, outside_entries, next_edge, next_face, vacant_slots, attachments: Vec::new(), attachment_next: 0 })
     };
     let t = elevation_keys(data, start, end)?;
     let mut bits = Bits::new(data, elements(data, t.after, end)?, end);
@@ -892,6 +901,43 @@ pub(super) fn parcel_counters(data: &[u8], start: usize, end: usize) -> Option<(
     let mut b = Bits::new(data, graph_end(data, bits.pos, end)?, end);
     b.bit_long()?;
     Some((b.bit_long()?, b.bit_long()?))
+}
+
+/// The words of a site container the writer carries rather than derives:
+/// the head's first word (0 on the sites this crate writes, 30 on the
+/// site a drawing template brings: Corridor-5c's `Site`), the next free
+/// node, edge, face and elevation-point key ids (read from a container
+/// without members too: that `Site` lists none but keeps 19, 8, 2 and 1
+/// from the members that left it), and the ten words after the parcel
+/// counters (`1` ten times on the sites this crate writes, `1, 100` five
+/// times on that `Site`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerFrame {
+    pub head: i32,
+    pub next_node: i32,
+    pub next_edge: i32,
+    pub next_face: i32,
+    pub next_key: i32,
+    pub counter_words: Vec<i32>,
+}
+
+pub(super) fn container_frame(data: &[u8], start: usize, end: usize) -> Option<ContainerFrame> {
+    let mut head = Bits::new(data, start, end);
+    (head.bit_short()? == 0x04BE).then_some(())?;
+    let head = head.bit_long()?;
+    let t = elevation_keys(data, start, end)?;
+    let mut bits = Bits::new(data, elements(data, t.after, end)?, end);
+    (bits.bit_long()? as u32 == 0x8000_0001).then_some(())?;
+    let (nodes, after, next_node) = node_list(data, bits.pos, end)?;
+    let next_edge = Bits::new(data, after, end).bit_long()?;
+    let (_, _, _, faces, _) = edges(data, after, end, &nodes)?;
+    let next_face = Bits::new(data, faces, end).bit_long()?;
+    let mut b = Bits::new(data, face_list(data, faces, end)?.4, end);
+    for _ in 0..3 {
+        b.bit_long()?;
+    }
+    let counter_words = (0..10).map(|_| b.bit_long()).collect::<Option<Vec<_>>>()?;
+    Some(ContainerFrame { head, next_node, next_edge, next_face, next_key: t.next_key, counter_words })
 }
 
 /// The element list's next free id and its attached lot line records

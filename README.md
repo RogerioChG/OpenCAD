@@ -48,6 +48,8 @@ The project is under active development. Keep backups of important production dr
 | --- | --- |
 | DWG | Read and write; versioned save targets from R14 through 2018 |
 | DXF | Read and write; versioned save targets from R14 through 2018 |
+| IFC | Generate 2D floor plans (`IFC2PLAN`) or attach them as reloadable external references |
+| IFCCAD | Open and save CAD drawings (`.ifccad`) |
 | BAK / SV$ | Open drawing backups and autosave files |
 | OBJ | Import polygon meshes |
 | SVG / SVGZ | Import vector shapes as a block (`SVGIN`, or `IMPORT`) |
@@ -100,6 +102,18 @@ cargo run --release --features electrical-project --bin OpenCADStudio
 ```
 
 The resulting binary is written to `target/release/OpenCADStudio`. The binary and the crates keep the name `OpenCADStudio` that they inherit from the original project.
+
+### OpenCAD LISP & IDE plugin
+
+The LISP engine and its IDE are a plugin in `plugins/opencad-lisp-and-ide`, built on its own. Stage it next to the application, where the release packages put it:
+
+```bash
+bash plugins/opencad-lisp-and-ide/tools/stage-bundled.sh target/release/plugins/opencad.lisp_and_ide
+```
+
+The script needs a Bash shell. It builds the plugin library and the IDE in release mode and copies them with `plugin.toml` into the given folder; the application loads it at the next start.
+
+### Test executable
 
 To produce a local executable for manual testing (without packaging an AppImage), use the helper script:
 

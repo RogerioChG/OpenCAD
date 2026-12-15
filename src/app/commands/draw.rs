@@ -32,9 +32,7 @@ impl OpenCADStudio {
                     return Some(Task::done(Message::Image(ImageMsg::Pick)));
                 }
                 let path = std::path::PathBuf::from(rest.trim_matches('"'));
-                Some(self.update(Message::Image(ImageMsg::PickResult(
-                    crate::io::image_file_size(path),
-                ))))
+                Some(self.read_image_for_attach(path))
             }
 
             _ => None,
@@ -1243,6 +1241,36 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(
     start_rotate
 ));
 
+/// MOCORO: move, copy, rotate and scale from one repeating prompt. Objects on
+/// locked layers are left out, as in MOVE.
+fn start_mocoro(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
+    let handles: Vec<_> = app.tabs[i]
+        .scene
+        .selected_entities()
+        .into_iter()
+        .map(|(h, _)| h)
+        .filter(|handle| !app.tabs[i].scene.is_layer_locked(*handle))
+        .collect();
+    if handles.is_empty() {
+        use crate::modules::draw::select::SelectObjectsCommand;
+        let cmd = SelectObjectsCommand::new("MOCORO");
+        app.command_line.push_info(&cmd.prompt());
+        app.tabs[i].active_cmd = Some(Box::new(cmd));
+    } else {
+        use crate::modules::draw::modify::mocoro::MocoroCommand;
+        let wires = app.tabs[i].scene.wire_models_for(&handles);
+        let new_cmd = MocoroCommand::new(handles, wires);
+        app.command_line.push_info(&new_cmd.prompt());
+        app.tabs[i].active_cmd = Some(Box::new(new_cmd));
+    }
+    Some(app.finish_dispatch(command_text))
+}
+
+inventory::submit!(crate::app::commands::AppCommandStart::new(
+    &["MOCORO"],
+    start_mocoro
+));
+
 fn start_torient(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
     let handles: Vec<_> = app.tabs[i]
         .scene
@@ -1331,12 +1359,16 @@ fn start_hatch(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<
         let common = app.tabs[i].scene.session.document.get_entity(*handle)?.common();
         Some((model, common.color, common.transparency))
     });
+    // -HATCH (scripts, LISP) always starts at the internal point prompt,
+    // where its first answers (Properties, Select objects) are read.
+    let pick_start = app.hatch_ui.hatch_dash_start && selected.is_empty();
     let new_cmd = HatchCommand::new(boundary_sources, selected, inherited, plane)
         .with_deferred_screen_sources()
         .with_origin(app.tabs[i].scene.session.document.hatch_origin())
         .with_associative(app.prefs.hatch_associative)
         .with_gap_tolerance(app.prefs.hatch_gap_tolerance)
         .with_prefs(app.hatch_ui.hatch_prefs);
+    let new_cmd = if pick_start { new_cmd.with_pick_start() } else { new_cmd };
     if let Some(message) = new_cmd.start_message() {
         app.command_line.push_output(&message);
     }
@@ -1361,6 +1393,9 @@ inventory::submit!(crate::app::commands::AppCommandStart::new(
 
 fn start_hatchedit(app: &mut OpenCADStudio, command_text: &str, i: usize) -> Option<Task<Message>> {
     use crate::modules::draw::draw::hatchedit::HatcheditCommand;
+    // Each edit shows the picked hatch's own values: what was typed into the
+    // panel for the last hatch must not stay in its boxes (#333).
+    app.hatch_ui.hatch_drafts = Default::default();
     // If a single hatch is already selected, skip the pick step.
     let sel = app.tabs[i].scene.selected_entities();
     if sel.len() == 1 {

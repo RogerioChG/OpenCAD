@@ -453,6 +453,10 @@ impl HistoryState {
         snapshots
     }
 
+    pub(in crate::app) fn last_undo(&self) -> Option<&HistorySnapshot> {
+        self.undo_stack.0.last()
+    }
+
     pub(in crate::app) fn last_undo_mut(&mut self) -> Option<HistoryEdit<'_>> {
         let index = self.undo_stack.len().checked_sub(1)?;
         self.undo_entry_mut(index)

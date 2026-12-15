@@ -263,12 +263,12 @@ impl Scene {
                         let p = proj_abs(x, y, z);
                         (p[0] as f64, p[1] as f64, p[2] as f64)
                     })
-                    .chunks_exact(6)
+                    .chunks_exact(4)
                     .filter(|quad| {
                         let (sx, sy) = quad.iter().fold((0.0f32, 0.0f32), |(ax, ay), v| {
                             (ax + v.pos[0] + v.pos_low[0], ay + v.pos[1] + v.pos_low[1])
                         });
-                        let (cx, cy) = (sx / 6.0, sy / 6.0);
+                        let (cx, cy) = (sx / 4.0, sy / 4.0);
                         cx.is_finite() && cy.is_finite() && in_vp(cx, cy)
                     })
                     .flatten()
@@ -401,12 +401,11 @@ impl Scene {
                 // midpoint / centre snaps land on the visible sheet geometry
                 // instead of the model's UTM coordinates.
                 let snap_pts: Vec<(glam::DVec3, model::wire_model::SnapHint)> = wire
-                    .snap_pts
-                    .iter()
+                    .iter_snap_points()
                     .filter_map(|(w, h)| {
                         let p = proj_abs(w.x, w.y, w.z);
                         (p[0].is_finite() && in_vp(p[0], p[1]))
-                            .then(|| (glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64), *h))
+                            .then(|| (glam::DVec3::new(p[0] as f64, p[1] as f64, p[2] as f64), h))
                     })
                     .collect();
                 let key_vertices: Vec<[f64; 3]> = wire
@@ -427,81 +426,100 @@ impl Scene {
                     v.color = super::viewport_color::projected_color([tr, tg, tb, ta], plot);
                 }
                 let mut out = wire.clone();
-                out.points = clipped;
-                out.plot_clip = plot_clip.clone();
+                out.points = clipped.into();
                 // A wide polyline's band width is a geometric width in model
                 // units; the points were just projected into paper units, so
                 // the band (and any per-point taper) must follow the same
                 // scale or the PDF / print exporter strokes a 15-unit bus bar
                 // as 15 mm of paper. Negative values are fixed pixel widths
                 // and zero means "use the lineweight" — both stay as they are.
-                if out.world_width > 0.0 {
+                let taper_widths = if out.world_width > 0.0 {
                     out.world_width = wire.world_width * scale;
                     if wire.taper_widths.len() == out.points.len() {
-                        out.taper_widths = wire.taper_widths.iter().map(|w| w * scale).collect();
+                        wire.taper_widths.iter().map(|w| w * scale).collect()
                     } else {
                         // Clipping changed the vertex count, so the per-point
                         // widths no longer line up; fall back to a constant band.
-                        out.taper_widths.clear();
+                        Vec::new()
                     }
-                }
+                } else {
+                    wire.taper_widths.clone()
+                };
                 if out.points.len() != wire.points.len() {
                     out.dash_closure = crate::scene::model::wire_model::DashClosure::Open;
                 }
-                if let Some(source_length) = source_length {
+                let pattern_stations = if let Some(source_length) = source_length {
                     for station in &mut clipped_stations {
                         *station *= scale;
                     }
                     clipped_stations.push(source_length * scale);
-                    out.pattern_stations = clipped_stations;
+                    clipped_stations
                 } else {
-                    out.pattern_stations.clear();
-                }
-                out.text_verts = projected_text;
-                out.fill_tris = projected_fill;
-                out.fill_tris_low = Vec::new();
+                    Vec::new()
+                };
                 // Searchable runs ride the same projection through the shared
                 // helper (origin map + height/advance scale), then cull by
                 // run-rect overlap — a run straddling the viewport edge is
                 // kept, where origin-only culling would drop visible text.
-                out.searchable_text = wire.searchable_text.clone();
-                out.map_searchable_runs(
-                    &|p| {
-                        let q = proj_abs(p[0], p[1], p[2]);
-                        [q[0] as f64, q[1] as f64, q[2] as f64]
-                    },
-                    scale as f64,
-                    0.0,
-                );
-                out.searchable_text.retain(|run| {
-                    run.origin.iter().all(|v| v.is_finite())
-                        && crate::scene::model::wire_model::run_rect_overlap(
-                            [run.origin[0], run.origin[1]],
-                            run.rotation,
-                            run.adv_width as f64,
-                            run.height as f64,
-                            [vp_x0 as f64, vp_y0 as f64, vp_x1 as f64, vp_y1 as f64],
-                        )
-                });
+                let mut searchable_text = wire.searchable_text.clone();
+                if !searchable_text.is_empty() {
+                    crate::scene::model::wire_model::map_searchable_runs(
+                        &mut searchable_text,
+                        &|p| {
+                            let q = proj_abs(p[0], p[1], p[2]);
+                            [q[0] as f64, q[1] as f64, q[2] as f64]
+                        },
+                        scale as f64,
+                        0.0,
+                    );
+                    searchable_text.retain(|run| {
+                        run.origin.iter().all(|v| v.is_finite())
+                            && crate::scene::model::wire_model::run_rect_overlap(
+                                [run.origin[0], run.origin[1]],
+                                run.rotation,
+                                run.adv_width as f64,
+                                run.height as f64,
+                                [vp_x0 as f64, vp_y0 as f64, vp_x1 as f64, vp_y1 as f64],
+                            )
+                    });
+                }
                 // Paper coordinates are small sheet units — no relative-to-eye
                 // residual is needed, and keeping the model wire's points_low
                 // here would add a model-scale offset to the paper points.
                 out.points_low = Default::default();
                 out.point_marker = None;
-                out.snap_pts = snap_pts;
+                out.node_snap_from_dot = false;
                 out.key_vertices = key_vertices;
                 // Tangent geometry is in model space and can't be trivially
                 // re-expressed in paper coords — drop it (no tangent snap on
                 // projected viewport content) rather than snap to UTM.
-                out.tangent_geoms = Vec::new();
+                out.tangent_from_points = false;
                 // Same for thickness walls: `points` above were projected and
                 // clipped into paper coords, and the clone's wall triangles are
                 // still model-space. Left in place they would hit-test at a
                 // model-scale offset — a stray catch somewhere out on the sheet.
                 // Drop them: an extruded entity inside a floating viewport stays
                 // selectable by its edges, which do get projected.
-                out.pick_tris = Vec::new();
-                out.pick_tris_low = Vec::new();
+                let prev_extras = wire.geom.extras.as_deref();
+                out.geom_mut().extras = crate::scene::model::wire_model::WireExtras {
+                    snap_pts,
+                    tangent_geoms: Vec::new(),
+                    plot_clip: plot_clip.clone(),
+                    fill_tris: projected_fill,
+                    fill_tris_low: Vec::new(),
+                    pick_tris: Vec::new(),
+                    pick_tris_low: Vec::new(),
+                    taper_widths,
+                    pattern_stations,
+                    text_verts: projected_text,
+                    text_by_layer: prev_extras.map_or_else(Vec::new, |e| e.text_by_layer.clone()),
+                    searchable_text,
+                    strokes_by_layer: prev_extras.is_some_and(|e| e.strokes_by_layer),
+                    element_linetype: prev_extras.and_then(|e| e.element_linetype.clone()),
+                    element_color: prev_extras.and_then(|e| e.element_color),
+                    solid_normal: prev_extras.and_then(|e| e.solid_normal),
+                }
+                .into_optional();
                 out.aabb = if pmnx.is_finite() {
                     [pmnx, pmny, pmxx, pmxy]
                 } else {
@@ -518,8 +536,10 @@ impl Scene {
                 } else {
                     scale
                 };
-                out.pattern_length = wire.pattern_length * dash_scale;
-                out.pattern = wire.pattern.map(|v| v * dash_scale);
+                out.set_dash_pattern(
+                    wire.pattern_length() * dash_scale,
+                    wire.pattern().map(|v| v * dash_scale),
+                );
                 projected.push(out);
             }
 
@@ -739,7 +759,7 @@ impl Scene {
                             hatch.color,
                             false,
                         );
-                        wire.effective_layer = hatch.effective_layer.clone();
+                        wire.set_effective_layer(hatch.effective_layer.clone());
                         wire.aci = hatch.aci;
                         wire.line_weight_px = hatch.line_weight_px;
                         wire.aabb = aabb;
@@ -950,7 +970,7 @@ impl Scene {
             }
             let color = set.display_color().unwrap_or([0.0, 0.0, 0.0, 1.0]);
             let mut wire = WireModel::solid_f64(handle.value().to_string(), points, color, false);
-            wire.effective_layer = set.effective_layer.clone();
+            wire.set_effective_layer(set.effective_layer.clone());
             if let Some(entity) = self.session.document.get_entity(handle) {
                 wire.line_weight_px =
                     view::render::render_style_for_viewport(&self.session.document, entity, viewport).3;
@@ -1045,10 +1065,12 @@ impl Scene {
                     high.push(split.map(|(h, _)| h));
                     low.push(split.map(|(_, l)| l));
                 }
-                wire.fill_tris = high;
-                wire.fill_tris_low = low;
+                if !high.is_empty() {
+                    wire.fill_tris = high;
+                    wire.fill_tris_low = low;
+                }
                 wire.fill_is_3d = true;
-                wire.effective_layer = layer.clone();
+                wire.set_effective_layer(layer.clone());
                 Some(wire)
             })
             .collect()

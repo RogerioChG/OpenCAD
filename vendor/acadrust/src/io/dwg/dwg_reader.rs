@@ -1397,15 +1397,35 @@ impl<R: Read + Seek> DwgReader<R> {
                     .entities()
                     .map(|entity| entity.common().handle)
                     .collect();
+                // Dropped entities are taken off the block records in one
+                // pass afterwards: a visitor may drop most of the drawing.
+                let mut dropped = std::collections::HashSet::new();
                 for handle in handles {
                     let Some(entity) = document.get_entity(handle).cloned() else {
                         continue;
                     };
-                    let replacement = visit(&document, entity);
-                    document.remove_entity(handle);
-                    if let Some(entity) = replacement {
-                        document.add_entity(entity)?;
+                    let owner = entity.common().owner_handle;
+                    match visit(&document, entity) {
+                        Some(entity)
+                            if entity.common().handle == handle
+                                && entity.common().owner_handle == owner =>
+                        {
+                            document.replace_entity_arc(handle, std::sync::Arc::new(entity));
+                        }
+                        Some(entity) => {
+                            document.remove_entity(handle);
+                            document.add_entity(entity)?;
+                        }
+                        None => {
+                            document.remove_entity_arc(handle);
+                            dropped.insert(handle);
+                        }
                     }
+                }
+                for record in document.block_records.iter_mut() {
+                    record
+                        .entity_handles
+                        .retain(|handle| !dropped.contains(handle));
                 }
             }
             self.report_progress(1000);
@@ -1461,7 +1481,7 @@ impl<R: Read + Seek> DwgReader<R> {
             Err(e) => return Err(e),
         };
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read header={:.1}ms sections={} pages={}",
                 stage_started.elapsed().as_secs_f64() * 1000.0,
                 info.section_descriptors.len(),
@@ -1649,6 +1669,7 @@ impl<R: Read + Seek> DwgReader<R> {
                                 // section base offset.
                                 if info.objects_base_offset != 0 {
                                     let base = info.objects_base_offset;
+                                    #[expect(clippy::iter_over_hash_type, reason = "each value is changed on its own")]
                                     for offset in hm.values_mut() {
                                         *offset -= base;
                                     }
@@ -1766,7 +1787,7 @@ impl<R: Read + Seek> DwgReader<R> {
         }
         self.report_progress(930);
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read objects={:.1}ms handles={} entities={} objects={}",
                 objects_started.elapsed().as_secs_f64() * 1000.0,
                 handle_count,
@@ -1902,52 +1923,6 @@ impl<R: Read + Seek> DwgReader<R> {
             recover_mtext_bg_roundtrip(&mut document);
         }
 
-        // 7. Preview / thumbnail image. Stored uncompressed at the raw file
-        //    offset in the header's preview seeker (all versions), wrapped in a
-        //    sentinel-bracketed container. Best-effort: a malformed or absent
-        //    preview simply leaves `document.preview` as `None`.
-        if info.preview_address > 0 {
-            let base = info.preview_address as u64;
-            if self.stream.seek(SeekFrom::Start(base)).is_ok() {
-                let mut head = [0u8; 20];
-                if self.stream.read_exact(&mut head).is_ok() {
-                    if let Some(overall) = crate::io::dwg::preview::overall_size(&head) {
-                        // Guard against a garbage size before allocating.
-                        if overall > 0 && overall < 64 * 1024 * 1024 {
-                            let total = crate::io::dwg::preview::container_len(overall);
-                            // Best-effort: an allocation failure leaves the preview empty.
-                            if let Ok(mut buf) = try_zeroed_vec(total, "DWG preview") {
-                                if self.stream.seek(SeekFrom::Start(base)).is_ok()
-                                    && self.stream.read_exact(&mut buf).is_ok()
-                                {
-                                    document.preview =
-                                        crate::io::dwg::preview::parse_preview(&buf, base);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Record the source path (Filename / FilePath fields) when opened from a
-        // file rather than a bare stream.
-        document.source_path = self.source_path.clone();
-        decode_field_xdata(&mut document);
-        decode_block_units_xdata(&mut document);
-        crate::objects::restore_visual_style_roundtrip(&mut document);
-        crate::objects::restore_table_style_roundtrip(&mut document);
-
-        // Document summary information (Author/Title/Subject/… → the
-        // Document-category dynamic-text fields).
-        if let Ok(buf) = self.get_section_buffer("AcDb:SummaryInfo", &info) {
-            let utf16 = crate::io::dwg::dwg_version::DwgVersion::from_dxf_version(dxf_version)
-                .map(|v| v.r2007_plus())
-                .unwrap_or(true);
-            let encoding = crate::io::dxf::code_page::encoding_from_dwg_code_page(info.code_page);
-            document.summary_info = parse_summary_info(&buf, utf16, encoding);
-        }
-
         // Transfer reader notifications to the document so callers can
         // inspect them via `document.notifications`.
         document
@@ -1960,7 +1935,7 @@ impl<R: Read + Seek> DwgReader<R> {
         document.restore_constraint_vertex_ids();
 
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-read total={:.1}ms entities={} objects={} classes={}",
                 total_started.elapsed().as_secs_f64() * 1000.0,
                 document.entities().count(),
@@ -3002,7 +2977,7 @@ impl<R: Read + Seek> DwgReader<R> {
                         section_name
                     )));
                 }
-                let requested_size = usize::try_from(size).map_err(|_| {
+                let requested_size = usize::try_from(size).map_err(|_out_of_range| {
                     DxfError::Parse(format!(
                         "Section '{}' size {} does not fit in memory",
                         section_name, size
@@ -3073,7 +3048,7 @@ impl<R: Read + Seek> DwgReader<R> {
                     self.stream.read_exact(&mut buf)?;
                 }
                 if perf {
-                    eprintln!(
+                    diagnostic!(
                         "[perf] dwg-section name={} format=ac15 time={:.1}ms bytes={}",
                         section_name,
                         started.elapsed().as_secs_f64() * 1000.0,
@@ -3092,7 +3067,7 @@ impl<R: Read + Seek> DwgReader<R> {
         if info.is_ac18_format {
             let result = self.get_section_buffer_ac18(section_name, info);
             if perf {
-                eprintln!(
+                diagnostic!(
                     "[perf] dwg-section name={} format=ac18 time={:.1}ms bytes={}",
                     section_name,
                     started.elapsed().as_secs_f64() * 1000.0,
@@ -3342,7 +3317,7 @@ impl<R: Read + Seek> DwgReader<R> {
         result.truncate(total_size);
 
         if perf {
-            eprintln!(
+            diagnostic!(
                 "[perf] dwg-section name={} format=ac21 time={:.1}ms bytes={} pages={}",
                 section_name,
                 started.elapsed().as_secs_f64() * 1000.0,
@@ -3797,6 +3772,49 @@ fn system_page_checksum(header: [i32; 4], data: &[u8]) -> u32 {
         slot.copy_from_slice(&value.to_le_bytes());
     }
     adler32_checksum(adler32_checksum(0, &bytes), data)
+}
+
+#[cfg(test)]
+mod field_xdata_tests {
+    use crate::objects::{Field, ObjectType};
+    use crate::tables::{AppId, TableEntry};
+    use crate::{CadDocument, DwgReader, DwgWriter};
+
+    /// A field with one application's data that decodes and another's that does not (a value
+    /// type this reader does not know): the first must still be there after reading.
+    #[test]
+    fn extended_data_survives_beside_a_block_that_does_not_decode() {
+        let mut doc = CadDocument::new();
+        let mut apps = Vec::new();
+        for name in ["KNOWN", "OTHER"] {
+            let mut app = AppId::new(name);
+            let handle = doc.allocate_handle();
+            app.set_handle(handle);
+            doc.app_ids.add(app).unwrap();
+            apps.push(handle.value());
+        }
+        let handle = doc.allocate_handle();
+        let mut field = Field::default();
+        field.handle = handle;
+        let mut class = crate::classes::DxfClass::new("FIELD", "AcDbField");
+        class.proxy_flags = crate::classes::ProxyFlags(1152);
+        doc.classes.add_or_update(class);
+        // Listed in the root dictionary, so that it is written.
+        let root = doc.header.named_objects_dict_handle;
+        field.owner = root;
+        doc.objects.insert(handle, ObjectType::Field(Box::new(field)));
+        let Some(ObjectType::Dictionary(dictionary)) = doc.objects.get_mut(&root) else { panic!("no root dictionary") };
+        dictionary.add_entry("ACAD_TEST_FIELD", handle);
+        // 1070 (16 bit integer) = 7; then a code no value has.
+        doc.eed_by_handle.insert(handle, vec![(apps[0], vec![70, 7, 0]), (apps[1], vec![200, 1])]);
+
+        let bytes = DwgWriter::write_to_vec(&doc).unwrap();
+        let read = DwgReader::from_stream(std::io::Cursor::new(bytes)).read().unwrap();
+
+        let Some(ObjectType::Field(field)) = read.objects.get(&handle) else { panic!("the field was not read back") };
+        let names: Vec<&str> = field.xdata.records().iter().map(|r| r.application_name.as_str()).collect();
+        assert_eq!(names, ["KNOWN"]);
+    }
 }
 
 #[cfg(test)]

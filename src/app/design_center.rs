@@ -2,7 +2,7 @@
 //! adds the picked items to the active one through the paste's record and
 //! block merge (`merge_named_content`), so they come with what they need.
 
-use super::{Message, ModalKind, OpenCADStudio};
+use super::{Message, OpenCADStudio};
 use crate::ui::window::design_center::{DesignCenterMsg, Source, State, KINDS};
 use document::TableEntry;
 use iced::Task;
@@ -19,6 +19,7 @@ fn items(doc: &document::Document, kind: &str) -> Vec<String> {
             .collect(),
         "DIMSTYLE" => doc.dim_styles.iter().map(|s| s.name.clone()).collect(),
         "LAYER" => doc.layers.iter().map(|l| l.name.clone()).collect(),
+        "LAYOUT" => crate::scene::layout::sheet_layouts(doc, "*"),
         "LINETYPE" => doc
             .line_types
             .iter()
@@ -127,11 +128,14 @@ impl OpenCADStudio {
             kind: KINDS.iter().position(|k| *k == "LAYER").unwrap_or(0),
             items: Vec::new(),
             picked: Default::default(),
+            pending_load: 0,
         };
         state.items = self.design_center_items(&state);
         self.dialogs.design_center = Some(state);
-        self.active_modal = Some(ModalKind::DesignCenter);
-        self.reset_modal_geometry();
+        // A pallet, like the other palettes (#4887): floats on its first
+        // open, docks where the user put it after that.
+        self.float_on_first_open(crate::ui::dock::PanelId::DesignCenter);
+        self.dock_open_at_default(crate::ui::dock::PanelId::DesignCenter);
     }
 
     fn design_center_doc<'a>(&'a self, state: &'a State) -> Option<&'a document::Document> {
@@ -197,20 +201,34 @@ impl OpenCADStudio {
                 );
             }
             DesignCenterMsg::Picked(Err(_)) => {}
-            DesignCenterMsg::Picked(Ok(path)) => match crate::io::load_file(&path) {
-                Ok(doc) => {
-                    let label = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.display().to_string());
-                    state.sources.push((label, Source::File(Box::new(doc))));
-                    state.source = state.sources.len() - 1;
-                    state.picked.clear();
-                    state.items = self.design_center_items(&state);
+            DesignCenterMsg::Picked(Ok(path)) => {
+                state.pending_load = state.pending_load.wrapping_add(1);
+                let ticket = state.pending_load;
+                let work_path = path.clone();
+                task = crate::app::update::background_task(
+                    crate::t!("Design Center"),
+                    move || crate::io::load_file(&work_path).map(Box::new),
+                    move |result| Message::DesignCenter(DesignCenterMsg::Loaded(ticket, path, result)),
+                );
+            }
+            DesignCenterMsg::Loaded(ticket, path, result) => {
+                if ticket == state.pending_load {
+                    match result {
+                        Ok(doc) => {
+                            let label = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string());
+                            state.sources.push((label, Source::File(doc)));
+                            state.source = state.sources.len() - 1;
+                            state.picked.clear();
+                            state.items = self.design_center_items(&state);
+                        }
+                        Err(e) => self.command_line.push_error(&e.to_string()),
+                    }
                 }
-                Err(e) => self.command_line.push_error(&e.to_string()),
-            },
-            DesignCenterMsg::Add => self.design_center_add(&state),
+            }
+            DesignCenterMsg::Add => task = self.design_center_add(&state),
         }
         self.dialogs.design_center = Some(state);
         task
@@ -218,16 +236,26 @@ impl OpenCADStudio {
 
     /// Add the picked items to the active drawing; names it already has
     /// keep their definitions.
-    fn design_center_add(&mut self, state: &State) {
+    fn design_center_add(&mut self, state: &State) -> Task<Message> {
         let i = self.active_tab;
         let kind = KINDS[state.kind];
         let Some(source) = self.design_center_doc(state) else {
-            return;
+            return Task::none();
         };
         if matches!(&state.sources[state.source].1, Source::Tab(id) if *id == self.tabs[i].id) {
             self.command_line
                 .push_error(&crate::tr!("design-center", "same-drawing"));
-            return;
+            return Task::none();
+        }
+        if kind == "LAYOUT" {
+            // Layouts come as LAYOUT Template adds them: page setup,
+            // paper-space objects and what they use.
+            // ponytail: an open drawing's document is cloned to lend it
+            // alongside the active tab; borrow it in place if large
+            // drawings make the copy noticeable.
+            let source = source.clone();
+            let names: Vec<String> = state.picked.iter().cloned().collect();
+            return self.insert_layouts_from(&source, names);
         }
         let picked: Vec<&String> = state.picked.iter().collect();
         let probes: Vec<document::EntityType> = picked
@@ -260,5 +288,6 @@ impl OpenCADStudio {
             added = added,
             skipped = skipped
         ));
+        Task::none()
     }
 }

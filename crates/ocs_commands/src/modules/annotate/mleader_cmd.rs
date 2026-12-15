@@ -488,10 +488,10 @@ impl CadCommand for MLeaderCommand {
     }
 
     fn prompt(&self) -> String {
+        use crate::entities::prompt_values;
         use crate::tr;
-        let num = |v: f64| format!("{v:.4}");
-        let angle =
-            |a: Option<f64>| a.map_or("0".to_string(), |r| format!("{}", r.to_degrees().round()));
+        // No angle constraint is the 0 choice.
+        let angle = |a: Option<f64>| prompt_values::angle(a.unwrap_or(0.0));
         match self.step {
             Step::Options => {
                 let default = match self.last_option {
@@ -526,7 +526,7 @@ impl CadCommand for MLeaderCommand {
                 tr!(
                     "mleader-prompt",
                     "landing-distance",
-                    current = num(self.landing_length)
+                    current = prompt_values::length(self.landing_length)
                 )
             }
             Step::ContentType => {
@@ -1442,34 +1442,25 @@ fn preview_wire(pts: &[Vec3], arrow_size: f32) -> WireModel {
         bg_adapt: None,
         point_marker: None,
         world_width: 0.0,
-        depth_override: None,
         display_visible: true,
         snap_only: false,
         plot_visible: true,
         fill_is_3d: false,
         fill_is_2d_solid: false,
-        solid_normal: None,
         render_instance: None,
         dash_from_start: false,
         name: "mleader_preview".into(),
         color: WireModel::CYAN,
         selected: false,
-        pattern_length: 0.0,
-        pattern: [0.0; 8],
         line_weight_px: 1.0,
         aci: 0,
         aabb: WireModel::UNBOUNDED_AABB,
         plinegen: true,
         geom: std::sync::Arc::new(crate::scene::WireGeom {
-            taper_widths: Vec::new(),
-            pattern_stations: Vec::new(),
-            text_verts: Vec::new(),
-            points,
+            points: points.into(),
             points_low: Default::default(),
-            snap_pts: vec![],
-            tangent_geoms: vec![],
             key_vertices: vec![],
-            ..crate::scene::WireGeom::default()
+            ..Default::default()
         }),
         ..Default::default()
     }
@@ -1518,3 +1509,7 @@ mod typed_unit_tests {
         assert!((first - 45f64.to_radians()).abs() < 1e-12);
     }
 }
+
+#[cfg(test)]
+#[path = "mleader_cmd_prompt_units_tests.rs"]
+mod mleader_cmd_prompt_units_tests;

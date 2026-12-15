@@ -113,6 +113,15 @@ impl DataLinkPlaceCommand {
         }
     }
 
+    /// Place a prepared, unlinked table as a `TABLE` command.
+    pub fn unlinked_table(table: Table) -> Self {
+        Self {
+            table,
+            plane: WorkingPlane::default(),
+            command_name: "TABLE",
+        }
+    }
+
     fn preview(&self, point: DVec3) -> WireModel {
         table_grid_preview(&self.table, &self.plane, point)
     }
@@ -153,34 +162,25 @@ pub fn table_grid_preview(table: &Table, plane: &WorkingPlane, point: DVec3) -> 
         bg_adapt: None,
         point_marker: None,
         world_width: 0.0,
-        depth_override: None,
         display_visible: true,
         snap_only: false,
         plot_visible: true,
         fill_is_3d: false,
         fill_is_2d_solid: false,
-        solid_normal: None,
         render_instance: None,
         dash_from_start: false,
         name: "data_link_preview".into(),
         color: WireModel::CYAN,
         selected: false,
-        pattern_length: 0.0,
-        pattern: [0.0; 8],
         line_weight_px: 1.0,
         aci: 0,
         aabb: WireModel::UNBOUNDED_AABB,
         plinegen: true,
         geom: std::sync::Arc::new(crate::scene::WireGeom {
-            taper_widths: Vec::new(),
-            pattern_stations: Vec::new(),
-            text_verts: Vec::new(),
-            points,
+            points: points.into(),
             points_low: Default::default(),
-            snap_pts: Vec::new(),
-            tangent_geoms: Vec::new(),
             key_vertices: Vec::new(),
-            ..crate::scene::WireGeom::default()
+            ..Default::default()
         }),
         ..Default::default()
     }

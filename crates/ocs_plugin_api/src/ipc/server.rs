@@ -522,6 +522,11 @@ pub fn handle_plugin_request(
         SetPluginGripsRef { grips } => {
             PluginResponse::SetPluginGripsResult(host.set_plugin_grips_ref(plugin_id, grips))
         }
+        RefreshPanelTable { panel_id } => PluginResponse::Bool(if plugin_id.is_empty() {
+            host.refresh_table(&panel_id)
+        } else {
+            host.refresh_table_for_plugin(plugin_id, &panel_id)
+        }),
         TogglePanel { panel_id, show } => PluginResponse::PanelToggled(if plugin_id.is_empty() {
             host.toggle_panel(&panel_id, show)
         } else {
@@ -604,6 +609,7 @@ pub fn handle_plugin_request(
         }
         RemoveGeoLocation => PluginResponse::GeoLocationRemoved(host.remove_geo_location()),
         Xrefs => PluginResponse::Xrefs(host.xrefs()),
+        PlotMediaNames { device } => PluginResponse::PlotMediaNames(host.plot_media_names(&device)),
         SetRibbonEnabled { tool_id, enabled } => {
             PluginResponse::RibbonEnabledSet(host.set_ribbon_enabled(&tool_id, enabled))
         }

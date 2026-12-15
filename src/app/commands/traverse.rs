@@ -199,6 +199,12 @@ impl OpenCADStudio {
         if owner == cur {
             return Task::none();
         }
+        // Reopened at start (the settings kept it open) while the Start page
+        // showed: it belongs to the first drawing shown, not to the Start
+        // page (#4892).
+        if p.traverse.open && self.tabs.iter().any(|t| t.id == owner && t.is_start) {
+            return Task::none();
+        }
         let was_open = p.traverse.open;
         let mine = p.traverse_docs.remove(&cur).unwrap_or_default();
         let theirs = std::mem::replace(&mut p.traverse, mine);
@@ -1817,7 +1823,7 @@ impl OpenCADStudio {
         match trv::adjust(&t, &req, &w.settings.methods()) {
             Ok(a) => {
                 w.result = Some(a);
-                w.points = t.points;
+                w.points = t.points.into();
                 w.descriptions = t.descriptions;
                 w.error = None;
             }

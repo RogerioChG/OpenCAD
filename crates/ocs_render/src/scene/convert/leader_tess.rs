@@ -45,14 +45,7 @@ impl LeaderTess for Leader {
             WireModel::SELECTED
         } else {
             let dim_clr = dov::int(xd, dov::DIMCLRD).or_else(|| {
-                document
-                    .dim_styles
-                    .iter()
-                    .find(|s| {
-                        s.name.eq_ignore_ascii_case(&self.dimension_style)
-                            || (self.dimension_style.trim().is_empty()
-                                && s.name.eq_ignore_ascii_case("Standard"))
-                    })
+                crate::entities::dimension::leader_source_style(document, &self.dimension_style)
                     .map(|s| s.dimclrd)
             });
             match dim_clr {
@@ -81,38 +74,10 @@ impl LeaderTess for Leader {
 
         if verts.len() < 2 {
             return WireModel {
-                bg_adapt: None,
-                point_marker: None,
-                world_width: 0.0,
-                depth_override: None,
-                display_visible: true,
-                snap_only: false,
-                plot_visible: true,
-                fill_is_3d: false,
-                fill_is_2d_solid: false,
-                solid_normal: None,
-                render_instance: None,
-                dash_from_start: false,
                 name: name.into(),
                 color,
                 selected,
-                aci: 0,
-                pattern_length: 0.0,
-                pattern: [0.0; 8],
                 line_weight_px,
-                aabb: WireModel::UNBOUNDED_AABB,
-                plinegen: true,
-                geom: std::sync::Arc::new(crate::display::wire_model::WireGeom {
-                    taper_widths: Vec::new(),
-                    pattern_stations: Vec::new(),
-                    text_verts: Vec::new(),
-                    points: vec![],
-                    points_low: Default::default(),
-                    snap_pts: vec![],
-                    tangent_geoms: vec![],
-                    key_vertices: vec![],
-                    ..crate::display::wire_model::WireGeom::default()
-                }),
                 ..Default::default()
             };
         }
@@ -137,11 +102,8 @@ impl LeaderTess for Leader {
             // Resolve the active dim style → DIMLDRBLK to pick the arrow shape.
             // DIMASZ × DIMSCALE drives the size when available; otherwise fall
             // back to the legacy text-height heuristic.
-            let style = document.dim_styles.iter().find(|s| {
-                s.name.eq_ignore_ascii_case(&self.dimension_style)
-                    || (self.dimension_style.trim().is_empty()
-                        && s.name.eq_ignore_ascii_case("Standard"))
-            });
+            let style =
+                crate::entities::dimension::leader_source_style(document, &self.dimension_style);
             // Each of DIMSCALE / DIMASZ / DIMLDRBLK prefers a per-object override
             // over the style, so an edited leader arrow renders at its new size,
             // scale and shape.
@@ -212,11 +174,8 @@ impl LeaderTess for Leader {
             } else {
                 -1.0_f64
             };
-            let style = document.dim_styles.iter().find(|s| {
-                s.name.eq_ignore_ascii_case(&self.dimension_style)
-                    || (self.dimension_style.trim().is_empty()
-                        && s.name.eq_ignore_ascii_case("Standard"))
-            });
+            let style =
+                crate::entities::dimension::leader_source_style(document, &self.dimension_style);
             let dim_scale = dov::real(xd, dov::DIMSCALE)
                 .filter(|v| *v > 1e-6)
                 .or_else(|| style.map(|s| s.dimscale).filter(|v| *v > 1e-6))
@@ -266,43 +225,22 @@ impl LeaderTess for Leader {
         let (fill_tris, fill_tris_low) = crate::scene::convert::tessellate::points_to_ds(fill_tris);
 
         WireModel {
-            bg_adapt: None,
-            point_marker: None,
-            world_width: 0.0,
-            depth_override: None,
-            display_visible: true,
-            snap_only: false,
-            plot_visible: true,
-            fill_is_3d: false,
-            fill_is_2d_solid: false,
-            solid_normal: None,
-            render_instance: None,
-            dash_from_start: false,
             name: name.into(),
             color,
             selected,
-            aci: 0,
-            pattern_length: 0.0,
-            pattern: [0.0; 8],
             line_weight_px,
-            aabb: WireModel::UNBOUNDED_AABB,
-            plinegen: true,
             geom: std::sync::Arc::new(crate::display::wire_model::WireGeom {
-                taper_widths: Vec::new(),
-                pattern_stations: Vec::new(),
-                text_verts: Vec::new(),
-                points,
+                points: points.into(),
                 points_low: points_low.into(),
-                snap_pts: vec![],
-                tangent_geoms: tangents,
                 key_vertices,
-                surfaces: crate::display::wire_model::WireSurfaces {
+                extras: crate::display::wire_model::WireExtras {
+                    tangent_geoms: tangents,
                     fill_tris,
                     fill_tris_low,
                     ..Default::default()
                 }
                 .into_optional(),
-                ..crate::display::wire_model::WireGeom::default()
+                ..Default::default()
             }),
             ..Default::default()
         }

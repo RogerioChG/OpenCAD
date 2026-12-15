@@ -198,6 +198,20 @@ impl V4Client {
             interactive,
         )
     }
+
+    /// Create a `HostApi` proxy whose requests name the drawing of tab
+    /// `tab_id` (API v65): the host serves them there, though another drawing
+    /// is in front. `None` names none: the requests are served in the
+    /// drawing in front.
+    pub fn plugin_host_api_for_tab(
+        &self,
+        tab_id: Option<u64>,
+        interactive: Rc<RefCell<HashMap<u64, Box<dyn InteractiveCommand>>>>,
+    ) -> V4PluginHostApi {
+        let proxy = self.plugin_host_api(0, interactive);
+        proxy.tab_id_cache.set(tab_id);
+        proxy
+    }
 }
 
 fn notify_queue_size() -> usize {
@@ -1640,6 +1654,22 @@ impl HostApi for V4PluginHostApi {
         }
     }
 
+    fn refresh_table(&mut self, panel_id: &str) -> bool {
+        match self.request(PluginRequest::RefreshPanelTable {
+            panel_id: panel_id.to_string(),
+        }) {
+            Ok(PluginResponse::Bool(done)) => done,
+            Ok(other) => {
+                eprintln!("[plugin] unexpected RefreshPanelTable response: {other:?}");
+                false
+            }
+            Err(e) => {
+                eprintln!("[plugin] RefreshPanelTable request failed: {e}");
+                false
+            }
+        }
+    }
+
     fn toggle_panel(&mut self, panel_id: &str, show: Option<bool>) -> bool {
         match self.request(PluginRequest::TogglePanel {
             panel_id: panel_id.to_string(),
@@ -1689,6 +1719,15 @@ impl HostApi for V4PluginHostApi {
             }),
             Ok(PluginResponse::StatusTextSet(true))
         )
+    }
+
+    fn plot_media_names(&mut self, device: &str) -> Result<Vec<String>, String> {
+        match self.request(PluginRequest::PlotMediaNames { device: device.to_owned() }) {
+            Ok(PluginResponse::PlotMediaNames(result)) => result,
+            Ok(PluginResponse::Error(error)) => Err(error),
+            Ok(other) => Err(format!("unexpected PlotMediaNames response: {other:?}")),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn xrefs(&mut self) -> Result<Vec<crate::host::XrefInfo>, String> {

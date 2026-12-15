@@ -314,7 +314,7 @@ fn generated_tool_name(plugin_id: &str, command_id: &str) -> String {
 /// The fork adds the `electrical_project` action and documents Tabs page-index changes
 /// in `panel_action`. These are the only differences from the upstream tool digest.
 #[cfg(test)]
-pub(crate) const TOOL_SCHEMA_DIGEST: &str = "4c100ecab66ab6a1d4e0871d40b74eac73e971b6f296ef6da6ae23147e5c27c9";
+pub(crate) const TOOL_SCHEMA_DIGEST: &str = "25664e933d00b5d540802e627dbc32f65f1d4e0443177ce3087dcf3c49ca1833";
 
 
 pub const INSTRUCTIONS: &str = "Prefer intent tools: ocs_inspect, ocs_query, ocs_run, ocs_new/open/save, ocs_render. Inspect and drive plugin panel surfaces with ocs_panels and ocs_panel_action. Use ocs_read/ocs_execute for advanced work and explicit envelopes. ocs_session_id is optional with one session. Intent calls need no request_id, but reuse one to retry a mutation; after an uncertain outcome query the operation, and never replay a mutation with a new id. Read capabilities and record_schema before unfamiliar ops; use entity_schema for creation, validate for preflight. Preserve document_id and revision from state. running/waiting_input are not completion: follow state.command.accepts, options, input_example. Let the geometry kernel do the math. Before delivery audit the target format/version, then save_verified or ocs_save_verified to an absolute path. Announce the bridge build on connection and change. For batches use response_detail: summary; bindings reuse earlier results. Read guides via cad://guides/{name} or ocs_read op: guide, parameters.name: workflow, architecture, capture, plugin-panels, batch-bindings. Read architecture before floorplan vectorization; capture before visual verification.";

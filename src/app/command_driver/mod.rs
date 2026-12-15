@@ -715,6 +715,16 @@ impl OpenCADStudio {
             .filter(|c| matches!(c.name(), "FROM" | "TRACKING"))
             .and_then(|c| c.point_step_details().and_then(|cap| cap.resolved_anchor()))
             .or(self.point_input.last_point)
+            .or_else(|| self.pending_anchor(i))
+    }
+
+    /// The provisional click of a deferred pick the active command holds,
+    /// which typed input measures from while there is no last point (#4808).
+    pub(in crate::app) fn pending_anchor(&self, i: usize) -> Option<glam::DVec3> {
+        self.tabs[i]
+            .active_cmd
+            .as_ref()
+            .and_then(|c| c.point_step_details().and_then(|cap| cap.pending_anchor()))
     }
 
     /// Apply a command replacement without deleting a one-to-one entity edit.
@@ -907,7 +917,12 @@ impl OpenCADStudio {
                 return self.handle_mview_cancel_to_layout(layout)
             }
             CmdResult::Edit(DocumentEdit::TransformSelected(handles, transform)) => {
-                if let Some(task) = self.handle_transform_selected(handles, transform) {
+                if let Some(task) = self.handle_transform_selected(handles, transform, false) {
+                    return task;
+                }
+            }
+            CmdResult::Edit(DocumentEdit::TransformSelectedContinue(handles, transform)) => {
+                if let Some(task) = self.handle_transform_selected(handles, transform, true) {
                     return task;
                 }
             }
@@ -2287,6 +2302,10 @@ impl OpenCADStudio {
 
     fn handle_dispatch(&mut self, cmd: String) -> Task<Message> {
         let i = self.active_tab;
+        // The feature line commands' lists and offsets: the command goes on.
+        if let Some(task) = self.feature_line_dispatch(&cmd) {
+            return task;
+        }
         // End this interactive front-end, then run the assembled command
         // through the normal dispatcher. Selection is left untouched.
         // The option picked in DIMCONSTRAINT becomes its next default;

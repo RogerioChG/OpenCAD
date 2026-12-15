@@ -60,6 +60,8 @@ pub enum DockMsg {
     EdgeMenuAtPointer(DockSide),
     /// The pointer moved over the icon strip, at this point in it.
     StripPointer(iced::Point),
+    /// The icon strip of an edge scrolled to this offset (#4737).
+    StripScroll(DockSide, f32),
     /// Pallet menu pick: hide `panel` when it shows, else open it docked on
     /// the edge (as a new group unless it already has a group there).
     EdgeMenuToggle(DockSide, PanelId),
@@ -210,6 +212,8 @@ pub enum PanelId {
     ParcelLayoutTools,
     /// The layout tools' Sub-entity Editor (Parcel Layout Parameters).
     ParcelLayoutParameters,
+    /// Another drawing's named content, to add to this one (ADCENTER).
+    DesignCenter,
     /// Dynamic plugin dockable side panel / palette (identified by unique numeric ID).
     Plugin(u32),
     /// A native pallet of the Electrical tab. Appended after `Plugin` so the
@@ -251,10 +255,11 @@ impl ElectricalPanelKind {
 
 impl PanelId {
     /// Every panel, in the order the pallet menu lists them.
-    pub const ALL: [PanelId; 28] = [
+    pub const ALL: [PanelId; 29] = [
         PanelId::Properties,
         PanelId::GraphicAttributes,
         PanelId::BlockPalette,
+        PanelId::DesignCenter,
         PanelId::ToolPalettes,
         PanelId::AuthoringPalettes,
         PanelId::ParametersManager,
@@ -311,6 +316,7 @@ impl PanelId {
             PanelId::TraverseEditor => "Traverse Editor",
             PanelId::ParcelLayoutTools => "Parcel Layout Tools",
             PanelId::ParcelLayoutParameters => "Parcel Layout Parameters",
+            PanelId::DesignCenter => "Design Center",
             PanelId::Plugin(_) => "Plugin",
             PanelId::Electrical(ElectricalPanelKind::Components) => "Electrical Components",
             PanelId::Electrical(ElectricalPanelKind::Project) => "Electrical Project Manager",
@@ -350,6 +356,7 @@ impl PanelId {
             PanelId::TraverseEditor => include_bytes!("../../../../assets/icons/civil/traverse/editor.svg"),
             PanelId::ParcelLayoutTools => include_bytes!("../../../../assets/icons/civil/parcel.svg"),
             PanelId::ParcelLayoutParameters => include_bytes!("../../../../assets/icons/civil/parcel/subeditor.svg"),
+            PanelId::DesignCenter => include_bytes!("../../../../assets/icons/design_center.svg"),
             PanelId::Plugin(_) => crate::ui::icons::PLUGIN_PANEL,
             PanelId::Electrical(ElectricalPanelKind::Components) => {
                 include_bytes!("../../../../assets/icons/electrical/component_view.svg")
@@ -387,6 +394,7 @@ impl PanelId {
             PanelId::TraverseEditor => 1240.0,
             PanelId::ParcelLayoutTools => 640.0,
             PanelId::ParcelLayoutParameters => 300.0,
+            PanelId::DesignCenter => 300.0,
             PanelId::Plugin(_) => 280.0,
             PanelId::Electrical(_) => 300.0,
         }
@@ -720,6 +728,10 @@ pub struct DockState {
     /// as icons and names).
     #[serde(alias = "strip_labels", deserialize_with = "strip_names_compat")]
     pub strip_names: StripNames,
+    /// Pallets with no setting of their own that were open when the
+    /// settings were saved; they open again on the next start (#4738).
+    #[serde(with = "panel_keyed")]
+    pub reopen: BTreeMap<PanelId, bool>,
 }
 
 /// A map keyed by pallet, written with string keys: a plugin pallet's
@@ -821,6 +833,7 @@ impl Default for DockState {
             detached: BTreeMap::new(),
             tool_windows: BTreeMap::new(),
             strip_names: StripNames::Icons,
+            reopen: BTreeMap::new(),
         }
     }
 }

@@ -152,7 +152,7 @@ pub fn classify_wire(wire: &WireModel) -> WireKind {
     if !wire.display_visible {
         return WireKind::Invisible;
     }
-    if wire.render_instance.is_some() || wire.stub.is_some() {
+    if wire.render_instance.is_some() || wire.stub().is_some() {
         return WireKind::Block;
     }
     if !wire.tangent_geoms.is_empty()
@@ -284,11 +284,17 @@ pub fn partition_run<'a>(
         if !wire.display_visible {
             continue;
         }
-        if wire.render_instance.is_some() || wire.stub.is_some() {
+        if wire.render_instance.is_some() || wire.stub().is_some() {
             if let Some(handle) = handle_of(wire) {
                 contributors.insert(handle);
             }
             super::wire_gpu::push_block_refs(wire, &mut instanced);
+            super::wire_gpu::push_stub_analytical_instances(
+                wire, depth_map, &mut circle_instances, &mut ellipse_instances,
+            );
+            let owner = handle_of(wire).unwrap_or(Handle::NULL);
+            circle_owners.resize(circle_instances.len(), owner);
+            ellipse_owners.resize(ellipse_instances.len(), owner);
             continue;
         }
         // Resolve draw depth only for wires eligible for analytical extraction.
@@ -378,7 +384,7 @@ fn order_sensitive(wires: &[&WireModel], depth_map: &FxHashMap<u64, [f32; 2]>) -
 /// from the resident Vec (independent of the arena's slab layout).
 pub fn build_handle_index(wires: &[WireModel]) -> std::sync::Arc<FxHashMap<u64, Vec<u32>>> {
     let mut index: FxHashMap<u64, Vec<u32>> = FxHashMap::default();
-    index.reserve(wires.len());
+    index.reserve(wires.len().min(4096));
     for (idx, w) in wires.iter().enumerate() {
         if let Some(h) = crate::scene::pipeline::wire_gpu::fast_parse_u64(&w.name) {
             index.entry(h).or_default().push(idx as u32);
@@ -2472,7 +2478,7 @@ mod tests {
         let line = WireModel {
             name: "line".into(),
             geom: std::sync::Arc::new(crate::scene::WireGeom {
-                points: vec![[0.0; 3], [1.0, 0.0, 0.0]],
+                points: vec![[0.0; 3], [1.0, 0.0, 0.0]].into(),
                 ..crate::scene::WireGeom::default()
             }),
             ..Default::default()
@@ -2483,10 +2489,10 @@ mod tests {
             ..line.clone()
         };
         let block = WireModel {
-            render_instance: Some(crate::scene::model::instance_model::RenderInstance {
+            render_instance: Some(Box::new(crate::scene::model::instance_model::RenderInstance {
                 source_id: 1,
                 translation: [0.0; 3],
-            }),
+            })),
             ..line.clone()
         };
         let block_mesh = WireModel {
@@ -2625,22 +2631,56 @@ mod tests {
     }
 
     #[test]
+    fn stubbed_analytical_curve_keeps_its_draw_pipeline_and_owner() {
+        use crate::display::instance_model::stub_wire;
+        use crate::scene::model::wire_model::TangentGeom;
+
+        let mut wire = WireModel::default();
+        wire.set_depth_override(Some(0.25));
+        wire.tangent_geoms.push(TangentGeom::PlanarCircle {
+            center: [1_000_000.125, 2.0, 3.0],
+            axis_x: [1.0, 0.0, 0.0],
+            axis_y: [0.0, 1.0, 0.0],
+            radius: 10.0,
+        });
+        let mut stub = stub_wire(
+            std::sync::Arc::new(vec![wire]),
+            [0.0, 0.0, 1.0, 1.0],
+            [10.01, -20.0, -3.0],
+            0.125,
+        );
+        stub.name = "42".to_owned().into();
+        let depth_map = [(42, [0.5, 0.25])].into_iter().collect();
+        let wires = [stub];
+        let partitioned = partition_wires(&wires, &depth_map);
+        assert!(partitioned.regular.is_empty());
+        assert!(partitioned.instanced.is_empty());
+        assert_eq!(partitioned.circle_owners, [Handle::new(42)]);
+        let [circle] = partitioned.circle_instances.as_slice() else {
+            panic!("expected one analytical circle");
+        };
+        let x = f64::from(circle.center_high[0]) + f64::from(circle.center_low[0]);
+        assert!((x - 1_000_010.135).abs() < 1e-8);
+        assert_eq!(circle.center_high[1..], [-18.0, 0.0]);
+        assert_eq!(circle.params[2], 0.59375);
+    }
+
+    #[test]
     fn patterned_circle_and_arc_stay_in_regular_wire_pipeline() {
         use crate::scene::model::wire_model::TangentGeom;
 
         let mut circle = WireModel::default();
-        circle.points = vec![[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 0.0, 0.0]];
+        circle.points = vec![[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [-10.0, 0.0, 0.0]].into();
         circle.tangent_geoms.push(TangentGeom::PlanarCircle {
             center: [0.0, 0.0, 0.0],
             axis_x: [1.0, 0.0, 0.0],
             axis_y: [0.0, 1.0, 0.0],
             radius: 10.0,
         });
-        circle.pattern_length = 1.0;
-        circle.pattern = [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        circle.set_dash_pattern(1.0, [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         let mut arc = WireModel::default();
-        arc.points = vec![[10.0, 0.0, 0.0], [7.0, 7.0, 0.0], [0.0, 10.0, 0.0]];
+        arc.points = vec![[10.0, 0.0, 0.0], [7.0, 7.0, 0.0], [0.0, 10.0, 0.0]].into();
         arc.tangent_geoms.push(TangentGeom::Arc {
             center: [0.0, 0.0, 0.0],
             axis_x: [1.0, 0.0, 0.0],
@@ -2649,8 +2689,7 @@ mod tests {
             start_angle: 0.0,
             end_angle: std::f64::consts::FRAC_PI_2,
         });
-        arc.pattern_length = 1.0;
-        arc.pattern = [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        arc.set_dash_pattern(1.0, [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
 
         let wires = vec![circle, arc];
         let depth_map = rustc_hash::FxHashMap::default();

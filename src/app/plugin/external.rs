@@ -731,6 +731,7 @@ pub fn collect_pending_approvals(plugins: &[ExternalPlugin]) -> Vec<PendingPlugi
                 && plugin.api_compatible()
                 && plugin.acadrust_compatible()
                 && plugin.rustc_compatible()
+                && plugin.wire_schema_compatible()
         })
         .filter_map(|plugin| match evaluate_plugin_trust(plugin, &lockfile) {
             PluginTrustState::Unapproved { sha256, library } => Some(PendingPluginApproval {
@@ -787,6 +788,7 @@ pub(crate) fn parse_plugin_toml(text: &str) -> Option<ExternalPlugin> {
     let mut acadrust_declared = false;
     let mut rustc_version: Option<String> = None;
     let mut rustc_declared = false;
+    let mut wire_schema: Option<String> = None;
     let mut ribbon_order: i32 = 0;
     let mut command_prefixes: Vec<String> = Vec::new();
     let mut section = None;
@@ -826,6 +828,10 @@ pub(crate) fn parse_plugin_toml(text: &str) -> Option<ExternalPlugin> {
                 let v = unquote(value);
                 rustc_version = if v.is_empty() { None } else { Some(v) };
             }
+            "wire_schema" if section == Some("opencad") => {
+                let v = unquote(value);
+                wire_schema = (!v.is_empty()).then_some(v);
+            }
             "ribbon_order" => ribbon_order = value.parse().unwrap_or(0),
             "command_prefixes" => command_prefixes = parse_string_array(value),
             _ => {}
@@ -844,6 +850,7 @@ pub(crate) fn parse_plugin_toml(text: &str) -> Option<ExternalPlugin> {
         acadrust_declared,
         rustc_version,
         rustc_declared,
+        wire_schema,
         ribbon_order,
         command_prefixes,
         dir: PathBuf::new(),
@@ -1023,6 +1030,16 @@ mod loader {
                 ));
                 continue;
             }
+            // A package that names its wire schema is refused before its
+            // runner starts, in the words its runner would use (#3898).
+            if !d.wire_schema_compatible() {
+                let schema = d.wire_schema.as_deref().unwrap_or_default();
+                out.push((
+                    d.id.clone(),
+                    Err(crate::plugin_catalog::wire_schema_mismatch_error(schema)),
+                ));
+                continue;
+            }
             if !d.rustc_compatible() {
                 let host_rustc = ocs_plugin_api::version_info::host_rustc_version();
                 let plugin_rustc = d.rustc_version.as_deref().unwrap_or("unknown");
@@ -1104,6 +1121,7 @@ mod loader {
         // selection-change notifications keep the state true.
         #[cfg(not(target_arch = "wasm32"))]
         crate::plugin::bindings::refresh_declared_command_tools(app);
+        crate::plugin::region_decoders::sync(&manager);
         MANAGER.with(|m| *m.borrow_mut() = Some(manager));
         out
     }
@@ -1162,6 +1180,7 @@ mod loader {
                 &plugin_field_catalog,
             )
             .map_err(|e| e.to_string());
+        crate::plugin::region_decoders::sync(&manager);
         MANAGER.with(|m| *m.borrow_mut() = Some(manager));
         res
     }
@@ -1300,6 +1319,7 @@ mod loader {
                 &plugin_field_catalog,
             )
         };
+        crate::plugin::region_decoders::sync(&manager);
         MANAGER.with(|m| *m.borrow_mut() = Some(manager));
         results
             .into_iter()
@@ -1316,6 +1336,7 @@ mod loader {
 
     /// Eagerly shut down all plugin runner processes.
     pub fn shutdown_plugins() {
+        crate::plugin::region_decoders::clear();
         if let Some(mut manager) = MANAGER.with(|m| m.borrow_mut().take()) {
             manager.shutdown_all();
         }
@@ -1329,7 +1350,9 @@ mod loader {
             let mut guard = m.borrow_mut();
             if let Some(manager) = guard.as_mut() {
                 if manager.ids().iter().any(|loaded| loaded == id) {
-                    manager.remove(id)
+                    let removed = manager.remove(id);
+                    crate::plugin::region_decoders::sync(manager);
+                    removed
                 } else {
                     true
                 }
@@ -1907,6 +1930,7 @@ acadrust_source = "git+https://github.com/HakanSeven12/opencadcodec.git?rev=0908
             acadrust_declared: false,
             rustc_version: None,
             rustc_declared: false,
+            wire_schema: None,
             ribbon_order: 0,
             command_prefixes: Vec::new(),
             dir: dir.0.clone(),
@@ -2009,6 +2033,7 @@ acadrust_source = "git+https://github.com/HakanSeven12/opencadcodec.git?rev=0908
             acadrust_declared: true,
             rustc_version: Some(ocs_plugin_api::version_info::host_rustc_version().to_string()),
             rustc_declared: true,
+            wire_schema: None,
             ribbon_order: 0,
             command_prefixes: Vec::new(),
             dir: pkg_dir.clone(),
@@ -2049,6 +2074,7 @@ acadrust_source = "git+https://github.com/HakanSeven12/opencadcodec.git?rev=0908
             acadrust_declared: true,
             rustc_version: Some(ocs_plugin_api::version_info::host_rustc_version().to_string()),
             rustc_declared: true,
+            wire_schema: None,
             ribbon_order: 0,
             command_prefixes: Vec::new(),
             dir: pkg_dir.clone(),
@@ -2150,6 +2176,7 @@ acadrust_source = "git+https://github.com/HakanSeven12/opencadcodec.git?rev=0908
             acadrust_declared: true,
             rustc_version: Some(ocs_plugin_api::version_info::host_rustc_version().to_string()),
             rustc_declared: true,
+            wire_schema: None,
             ribbon_order: 0,
             command_prefixes: Vec::new(),
             dir: pkg_dir,

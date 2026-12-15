@@ -6,6 +6,10 @@ use iced::Task;
 use std::path::PathBuf;
 
 mod anno_scaling;
+mod clip_boundary;
+mod survey_label;
+mod topo_grid;
+mod legend;
 mod attdef;
 mod attout;
 mod attman;
@@ -22,11 +26,17 @@ mod hatch_panel_typed_tests;
 #[cfg(test)]
 mod linetype_cmd_tests;
 #[cfg(test)]
+mod linetype_imperial_tests;
+#[cfg(test)]
+mod setvar_readout_units_tests;
+#[cfg(test)]
 mod typed_args_tests;
 #[cfg(test)]
 mod typed_prompt_args_tests;
 #[cfg(test)]
 mod typed_setvar_tests;
+#[cfg(test)]
+mod unitmode_setvar_tests;
 
 /// The library folder and the catalog are one per process.
 #[cfg(test)]
@@ -57,6 +67,10 @@ mod ifc_plan;
 mod ifc_xref_actions;
 #[cfg(test)]
 mod layer_variable_tests;
+#[cfg(test)]
+mod list_units_tests;
+#[cfg(test)]
+mod massprop_units_tests;
 #[cfg(test)]
 mod named_selection_reveal_tests;
 #[cfg(test)]
@@ -96,6 +110,14 @@ pub(crate) use log_file::{
 };
 mod anno_scale_prompt;
 mod surface_list;
+mod adjust_network;
+mod point_status;
+mod import_fxl;
+mod conform_surface;
+mod conform_drainage;
+mod conform_string;
+mod mc_export;
+mod conform_point;
 mod import_jobxml;
 mod import_points;
 mod process_linework;
@@ -104,6 +126,7 @@ mod point_table;
 mod parcel_table;
 pub(crate) mod surfaces;
 pub(crate) mod parcels;
+pub(crate) mod feature_lines;
 mod dem_files;
 mod hyperlink;
 mod inquiry;
@@ -678,6 +701,10 @@ impl OpenCADStudio {
         if !quoted {
             self.tabs[i].history.begin_command_run();
         }
+        self.hatch_ui.hatch_dash_start = cmd
+            .split_whitespace()
+            .next()
+            .is_some_and(|verb| verb.trim_start_matches(['_', '.']).starts_with('-'));
         let resolved = self.resolve_alias(cmd);
         let cmd = resolved.as_deref().unwrap_or(cmd);
         // A transparent family answers before anything below can end the
@@ -685,6 +712,16 @@ impl OpenCADStudio {
         for family in inventory::iter::<AppTransparentFamily> {
             if let Some(task) = (family.dispatch)(self, cmd, i) {
                 return Some(task);
+            }
+        }
+        // What plugins are told ran, should it start and end before they
+        // look (#4659); an internal step is part of the command that sent it.
+        #[cfg(not(target_arch = "wasm32"))]
+        if !quoted {
+            let word = cmd.split([' ', ':']).next().unwrap_or(cmd).trim();
+            let name = word.trim_start_matches(['_', '.']).to_ascii_uppercase();
+            if command_names().binary_search(&name.as_str()).is_ok() {
+                self.plugins.dispatched_command = Some((self.tabs[i].id, name));
             }
         }
         let verb = cmd
@@ -1494,6 +1531,7 @@ inventory::submit!(crate::command::CommandRegistration {
         "QPMODE",
         "QPLOCATION",
         "ZOOMWHEEL",
+        "PLANLOCK",
         "MBUTTONPAN",
         "ZOOMFACTOR",
         "SHORTCUTMENU",
@@ -1546,9 +1584,13 @@ inventory::submit!(crate::command::CommandRegistration {
         "LUPREC",
         "AUNITS",
         "AUPREC",
+        "UNITMODE",
+        "MEASUREMENT",
         "THICKNESS",
         "ELEVATION",
         "INSUNITS",
+        "INSUNITSDEFSOURCE",
+        "INSUNITSDEFTARGET",
         "SPLINETYPE",
         "ISOLINES",
         "DIMASO",
@@ -1751,6 +1793,7 @@ inventory::submit!(crate::command::CommandRegistration {
         "JPGOUT",
         "BMPOUT",
         "TIFOUT",
+        "SVGOUT",
         "EXTERNALREFERENCES",
         "EXTERNALREFERENCESCLOSE",
         "ERSTATE",

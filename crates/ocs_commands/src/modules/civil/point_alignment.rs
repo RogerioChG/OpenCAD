@@ -354,6 +354,57 @@ fn circumcentre(a: DVec2, b: DVec2, c: DVec2) -> Option<DVec2> {
     (d.abs() > 1e-12).then(|| a + (u.perp() * v.length_squared() - v.perp() * u.length_squared()) / d)
 }
 
+/// An alignment's profiles: name and PVIs (station, elevation, vertical
+/// curve length); a surface profile gives its sampled points. By name
+/// (measured: "EG - Surface (1)" comes before the older "Layout (1)").
+pub fn alignment_profiles(document: &document::Document, alignment: u64) -> Vec<(String, Vec<(f64, f64, f64)>)> {
+    let mut profiles: Vec<(String, Vec<(f64, f64, f64)>)> = document
+        .entities()
+        .filter_map(|e| match e {
+            EntityType::Extended(x) => match &x.data {
+                ExtendedEntityData::Arch(a) if a.dxf_name == "AECC_PROFILE" && a.decode().handles.contains(&alignment) => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter_map(|a| {
+            let mut pvis = a.profile_pvis();
+            if pvis.is_empty() {
+                pvis = a.profile_surface_chain();
+            }
+            let pvis: Vec<(f64, f64, f64)> = pvis.iter().map(|p| (p.point.x, p.point.y, p.curve_length)).collect();
+            (pvis.len() >= 2).then(|| (a.profile_name().unwrap_or_default(), pvis))
+        })
+        .collect();
+    profiles.sort_by_key(|p| logical_key(&p.0));
+    profiles
+}
+
+/// The key of a name in a list ordered as the reference lists profiles:
+/// letters without case, digit runs by value (P2 before P10).
+fn logical_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut digits = String::new();
+    for c in name.to_lowercase().chars().chain(std::iter::once('\0')) {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        if !digits.is_empty() {
+            key.push_str(&format!("{:0>20}", digits));
+            digits.clear();
+        }
+        key.push(c);
+    }
+    key
+}
+
+/// The elevation at `station` on a profile through `pvis` (station,
+/// elevation, vertical curve length); none outside it.
+pub fn profile_elevation(pvis: &[(f64, f64, f64)], station: f64) -> Option<f64> {
+    Profile { name: String::new(), pvis: pvis.to_vec(), drawn: Vec::new() }.elevation(station)
+}
+
 /// The profiles of the alignment `handle`, and whether a profile view
 /// shows it.
 fn profiles_of(document: &document::Document, handle: u64) -> (Vec<Profile>, bool) {
@@ -469,6 +520,9 @@ pub struct AlignmentPointCommand {
     station_indicator: f64,
     /// The drawing is in metres: offsets and stations in messages carry `m`.
     metric: bool,
+    /// The decimal places of the offset prompt's default: the drawing's
+    /// unitless precision (measured: 8 and 1 places for 8 and 1).
+    unitless: usize,
 }
 
 impl AlignmentPointCommand {
@@ -495,6 +549,7 @@ impl AlignmentPointCommand {
             elevation_indicator: -99999.0,
             station_indicator: -99999.0,
             metric: false,
+            unitless: 3,
         }
     }
 
@@ -710,7 +765,7 @@ impl CadCommand for AlignmentPointCommand {
             Step::Alignment => t("Select alignment:"),
             Step::Profile => t("Select a profile or [None] <None>:"),
             Step::Station => t("Specify station along baseline:"),
-            Step::Offset => crate::tf!("Specify an offset <{:.3}>:", self.offset).into_owned(),
+            Step::Offset => crate::tf!("Specify an offset <{}>:", format!("{:.*}", self.unitless, self.offset)).into_owned(),
             Step::Segments => crate::tf!("Enter the number of segments <{}>:", self.segments).into_owned(),
             Step::StartStation | Step::EndStation if self.first_point.is_some() => {
                 let default = if matches!(self.step, Step::EndStation) { self.end_station } else { self.start_station };
@@ -1087,24 +1142,44 @@ impl crate::command::PickInjection for AlignmentPointCommand {
             return;
         }
         let Some(e) = self.picked.as_ref() else { return };
-        let Some(curve) = crate::modules::civil::point_intersect::alignment_curve(e) else { return };
+        let Some(mut alignment) = Alignment::of(e) else { return };
         let EntityType::Extended(x) = e else { return };
-        let ExtendedEntityData::Arch(data) = &x.data else { return };
-        let Curve::Polyline(pl) = &curve else { return };
+        self.metric = document.header.insertion_units == 6;
+        self.unitless = document::classes::civil::ambient_precision(document).unitless.map_or(3, |p| p as usize);
+        (alignment.profiles, alignment.viewed) = profiles_of(document, x.common.handle.value());
+        self.alignment = Some(alignment);
+    }
+}
+
+impl Alignment {
+    /// Alignment `e`'s plan geometry, pieces and station equations; no
+    /// profiles yet.
+    fn of(e: &EntityType) -> Option<Alignment> {
+        let curve = crate::modules::civil::point_intersect::alignment_curve(e)?;
+        let EntityType::Extended(x) = e else { return None };
+        let ExtendedEntityData::Arch(data) = &x.data else { return None };
+        let Curve::Polyline(pl) = &curve else { return None };
         let mut lw = LwPolyline::new();
         lw.vertices = pl.vertices.iter().map(|v| LwVertex::with_bulge(Vector2::new(v.position[0], v.position[1]), v.bulge)).collect();
-        let Some(path) = entity_curve(&EntityType::LwPolyline(lw)) else { return };
+        let path = entity_curve(&EntityType::LwPolyline(lw))?;
         let pieces = data
             .alignment_pieces_with_curvature()
             .into_iter()
             .filter(|(_, _, p)| p.len() >= 2)
             .map(|(k, c, p)| (k, c, p.iter().map(|v| DVec2::new(v.x, v.y)).collect()))
             .collect();
-        self.metric = document.header.insertion_units == 6;
-        let (profiles, viewed) = profiles_of(document, x.common.handle.value());
         let equations = data.alignment_station_equations().into_iter().map(|e| (e.raw, e.ahead, if e.increasing { 1.0 } else { -1.0 })).collect();
-        self.alignment = Some(Alignment { path, curve, start: data.alignment_start_station().unwrap_or(0.0), pieces, profiles, viewed, equations });
+        Some(Alignment { path, curve, start: data.alignment_start_station().unwrap_or(0.0), pieces, profiles: Vec::new(), viewed: false, equations })
     }
+}
+
+/// Alignment `e` as a chainage and offset reader: for a point, its
+/// station (after the station equations) and its offset, positive to the
+/// right; none when the point is not square to the alignment (past
+/// either end).
+pub fn station_offset_reader(e: &EntityType) -> Option<impl Fn(f64, f64) -> Option<(f64, f64)>> {
+    let alignment = Alignment::of(e)?;
+    Some(move |x: f64, y: f64| alignment.station_offset(DVec2::new(x, y)).map(|(raw, offset)| (alignment.station(raw), offset)))
 }
 
 impl crate::command::ScenePlacement for AlignmentPointCommand {

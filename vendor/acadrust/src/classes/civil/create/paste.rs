@@ -56,7 +56,7 @@ fn leaves(doc: &CadDocument, h: Handle, path: &mut Vec<Handle>, out: &mut Vec<Tr
             }
             path.pop();
         }
-        None => out.push(source_triangles(doc, h).map_err(|_| invalid("a pasted surface is not a surface with triangles"))?),
+        None => out.push(source_triangles(doc, h).map_err(|_about_a_merge| invalid("a pasted surface is not a surface with triangles"))?),
     }
     Ok(())
 }
@@ -224,6 +224,7 @@ pub fn rebuild_surfaces_pasting(doc: &mut CadDocument, changed: Handle) -> Resul
     let mut reached: HashSet<Handle> = HashSet::new();
     let mut todo = vec![changed];
     while let Some(h) = todo.pop() {
+        #[expect(clippy::iter_over_hash_type, reason = "fills a set")]
         for (s, list) in &pastes {
             if list.contains(&h) && reached.insert(*s) {
                 todo.push(*s);
@@ -460,7 +461,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-paste-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));
         let Some(EntityType::Extended(x)) = back.get_entity(h) else { panic!() };
         let ExtendedEntityData::Arch(a) = &x.data else { panic!() };
@@ -632,7 +633,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("civil-composite-{}.dwg", std::process::id()));
         DwgWriter::write_to_file(&path, &doc).unwrap();
         let mut back = DwgReader::from_file(&path).unwrap().read().unwrap();
-        let _ = std::fs::remove_file(&path);
+        std::fs::remove_file(&path).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));
         rebuild_tin_surface(&mut back, h).unwrap();
         assert_eq!(drawn(&back, h), drawn(&doc, h));

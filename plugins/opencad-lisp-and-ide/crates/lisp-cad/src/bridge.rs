@@ -309,6 +309,11 @@ pub trait CadBridge: Send + Sync {
     fn layout_names(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The paper sizes the plot device `device` offers, as canonical media
+    /// names (`vla-GetCanonicalMediaNames`).
+    fn plot_media_names(&self, _device: &str) -> Result<Vec<String>, String> {
+        Err("this host does not list plot media".into())
+    }
 
     fn ent_get(&self, handle: u64, app_list: Option<&[String]>) -> Result<Vec<(i16, DxfValue)>, String>;
     fn ent_mod(&mut self, elist: &[(i16, DxfValue)]) -> Result<(), String>;
@@ -441,6 +446,11 @@ pub trait CadBridge: Send + Sync {
         let _ = table;
         let _ = symbol;
         None
+    }
+
+    fn tbl_search_setnext(&mut self, table: &str, symbol: &str, set_next: bool) -> Option<Vec<(i16, DxfValue)>> {
+        let _ = set_next;
+        self.tbl_search(table, symbol)
     }
 
     fn tbl_next(&mut self, table: &str, rewind: bool) -> Option<Vec<(i16, DxfValue)>> {

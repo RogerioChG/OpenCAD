@@ -243,6 +243,8 @@ pub(in crate::app) use plugin_grips::SETTLE_WATCHDOG;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod document_delta_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod image_attach_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod plugin_grips_tests;
 pub(crate) mod qselect;
 mod style;
@@ -252,6 +254,8 @@ pub(in crate::app) mod table_style_cells;
 pub(in crate::app) mod undo_record_guard;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod undo_record_guard_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod worker_file_reads_tests;
 pub(in crate::app) mod util;
 mod viewport;
 pub(in crate::app) mod viewport_snap;
@@ -316,6 +320,10 @@ impl OpenCADStudio {
         #[cfg(not(target_arch = "wasm32"))]
         if self.active_modal == Some(DocxDrop) {
             self.dialogs.import_dialogs.docx_drop = None;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.active_modal == Some(SpreadsheetDrop) {
+            self.dialogs.import_dialogs.spreadsheet_drop = None;
         }
         if self.active_modal == Some(IfccadAlphaWarning) {
             self.pending.pending_ifccad_alpha_save = None;
@@ -577,6 +585,21 @@ impl OpenCADStudio {
                 }
             }
             Some(ParcelRow) => self.dialogs.parcel_dialogs.row = None,
+            Some(FeatureLineCreate) => {
+                let d = &mut self.dialogs.feature_line_dialogs;
+                // A window over Create Feature Lines closes back to it.
+                match d.create.as_mut() {
+                    Some(w) if w.site_props.is_some() || w.template_edit.is_some() || w.layer_pick => {
+                        w.site_props = None;
+                        w.template_edit = None;
+                        w.layer_pick = false;
+                        return;
+                    }
+                    _ => d.create = None,
+                }
+            }
+            Some(FeatureLineList) => self.dialogs.feature_line_dialogs.list = None,
+            Some(FeatureLineCorridor) => self.dialogs.feature_line_dialogs.corridor = None,
             Some(ParcelMisc) => {
                 self.dialogs.parcel_dialogs.site_edit = None;
                 // Cancel in the Renumber tool's Site window: back to its path.
@@ -691,6 +714,19 @@ impl OpenCADStudio {
         }
     }
 
+    /// The drawing in front changed since the plugins were last told (API
+    /// v65): tell them which tab is in front now. Checked at the message
+    /// boundary, so a tab switch is announced once, whichever way it was made.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn notify_plugins_tab_activated(&mut self) {
+        let tab_id = self.tabs[self.active_tab].id;
+        if self.plugin_ui.last_plugin_tab_in_front == Some(tab_id) {
+            return;
+        }
+        self.plugin_ui.last_plugin_tab_in_front = Some(tab_id);
+        crate::plugin::v4_support::publish_tab_activated(tab_id);
+    }
+
     /// Emit `SelectionChangedV4` to V4 plugins when the active tab's selection
     /// set actually changed since the last broadcast.
     #[cfg(not(target_arch = "wasm32"))]
@@ -753,6 +789,7 @@ impl OpenCADStudio {
         if self.active_tab >= self.tabs.len() {
             return;
         }
+        self.notify_plugins_tab_activated();
         let tab = &self.tabs[self.active_tab];
         let key = (tab.id, tab.scene.epochs.geometry_epoch);
         if self.plugin_ui.last_plugin_document == Some(key) {
@@ -818,6 +855,27 @@ impl OpenCADStudio {
         crate::plugin::v4_support::publish_document_opened(self.tabs[i].id);
     }
 
+    fn trim_inactive_drawing_views(&mut self, previous: Option<u64>) {
+        let active_bytes = self.tabs.get(self.active_tab)
+            .map_or(0, |tab| tab.scene.retained_view_bytes());
+        let mut remaining = crate::scene::IDLE_CPU_VIEW_BUDGET.saturating_sub(active_bytes);
+        // Keep the view just left first. Other inactive tabs share what's
+        // left of the allowance rather than each having a full allowance.
+        let active = self.active_tab;
+        let mut inactive: Vec<_> = self.tabs.iter_mut().enumerate()
+            .filter(|(index, tab)| *index != active && !tab.is_start)
+            .collect();
+        inactive.sort_by_key(|(_, tab)| Some(tab.id) != previous);
+        for (_, tab) in inactive {
+            let bytes = tab.scene.retained_view_bytes();
+            if bytes > remaining {
+                tab.scene.discard_idle_view_caches();
+            } else {
+                remaining -= bytes;
+            }
+        }
+    }
+
     pub fn update(&mut self, msg: Message) -> Task<Message> {
         crate::sys::startup_times::update_tick();
         // Whatever makes another document active (switching, opening,
@@ -834,7 +892,7 @@ impl OpenCADStudio {
                 | Message::ViewCube(ViewCubeMsg::CursorMoved(..))
         );
         // A click in the drawing or typing a command hands the keys back
-        // from the Layer manager's table.
+        // from the Layer manager's table and the panel lists.
         if matches!(
             &msg,
             Message::Viewport(ViewportMsg::LeftPressAt(_))
@@ -848,6 +906,7 @@ impl OpenCADStudio {
                 tab.layers.keys_active = false;
             }
             self.xref_ui.xref_manager.keys_active = false;
+            self.palettes.files_palette.keys_active = false;
         }
         // The attribute editor checks a field as the cursor leaves it.
         if let Some(task) = self.attr_editor_leave_check(&msg) {
@@ -869,6 +928,8 @@ impl OpenCADStudio {
             )
         });
         let mut task = self.update_message(msg);
+        // The 2D lock (PLANLOCK) checks the view once the message is handled.
+        self.enforce_plan_lock();
         // A selection or a refresh in the Xref Manager asked for a preview:
         // it decodes on a worker.
         if let Some(request) = self.xref_ui.xref_manager.take_preview_request() {
@@ -934,6 +995,7 @@ impl OpenCADStudio {
         }
         if self.tabs.get(self.active_tab).map(|tab| tab.id) != before {
             self.sync_underlay_tab();
+            self.trim_inactive_drawing_views(before);
         }
         if !pointer_motion {
             self.sync_frame_dropdown();
@@ -1152,7 +1214,14 @@ impl OpenCADStudio {
         if let Some(task) = self.modal_list_arrow(&msg) {
             return task;
         }
-        if self.active_modal.is_some() {
+        if let Some(kind) = self.active_modal {
+            // Tab and Shift+Tab move between the dialog's text fields; the
+            // key is not swallowed with the other shortcuts below.
+            if let Message::Shortcut(ShortcutMsg::Pressed(key)) = &msg {
+                if matches!(key.as_str(), "TAB" | "SHIFT+TAB") {
+                    return crate::ui::modal::dialog_focus_step(kind, key == "TAB");
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if self.active_modal == Some(super::ModalKind::DocxDrop)
                 && (matches!(
@@ -1162,6 +1231,16 @@ impl OpenCADStudio {
                     if matches!(key.as_str(), "ENTER" | "RETURN")))
             {
                 return self.choose_docx_drop(true);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.active_modal == Some(super::ModalKind::SpreadsheetDrop)
+                && (matches!(
+                    &msg,
+                    Message::CommandLine(CommandLineMsg::Submit | CommandLineMsg::Finalize)
+                ) || matches!(&msg, Message::Shortcut(ShortcutMsg::Pressed(key))
+                    if matches!(key.as_str(), "ENTER" | "RETURN")))
+            {
+                return self.choose_spreadsheet_drop(false);
             }
             if self.active_modal == Some(super::ModalKind::Unsaved) {
                 let letter = match &msg {
@@ -1322,6 +1401,14 @@ impl OpenCADStudio {
             if self.layer_manager_arrow(down, *extend_selection) {
                 return Task::none();
             }
+            // After a click in the Files palette's or the External
+            // References list.
+            if let Some(task) = self.files_palette_arrow(*direction) {
+                return task;
+            }
+            if let Some(task) = self.xref_manager_arrow(*direction) {
+                return task;
+            }
         }
         // With Dynamic Input on, Down opens the running command's options at
         // the cursor, the first one highlighted; arrows and Enter then drive
@@ -1382,19 +1469,6 @@ impl OpenCADStudio {
                 return task;
             }
         }
-        // A command's name is `&'static str`, so this runs on every message —
-        // a mouse move included — without allocating.
-        #[cfg(not(target_arch = "wasm32"))]
-        let active_command = |app: &Self| -> Option<(u64, Option<&'static str>)> {
-            app.tabs.get(app.active_tab).map(|tab| {
-                (
-                    tab.id,
-                    tab.active_cmd.as_ref().map(|command| command.name()),
-                )
-            })
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let command_before = active_command(self);
         // A coalesced pointer move may still be owed an answer, and
         // `last_move_pos` carries the cursor for whoever asks next: a bare
         // `ViewportLeftPress` (the overlay click-catchers, and the presses the
@@ -1408,17 +1482,7 @@ impl OpenCADStudio {
         let task = Task::batch([owed, self.update_inner(msg)]);
         let perf_dispatch_ms = crate::perf::elapsed_ms(perf_started);
         #[cfg(not(target_arch = "wasm32"))]
-        {
-            let command_after = active_command(self);
-            if command_before != command_after {
-                if let Some((tab_id, command)) = command_after {
-                    crate::plugin::v4_support::publish_command_state_changed(
-                        tab_id,
-                        command.map(str::to_owned),
-                    );
-                }
-            }
-        }
+        self.publish_command_state();
         self.refresh_gpu_status();
         if self.palettes.graphic_attributes.tracks_selection() {
             let selected = self.tabs[self.active_tab].scene.selected_handles_in_order();
@@ -1567,6 +1631,8 @@ impl OpenCADStudio {
         let task = Task::batch([task, self.geometry_cleanup_start_job()]);
         #[cfg(feature="electrical-project")]
         let task = Task::batch([task,self.project_observe()]);
+        #[cfg(not(target_arch = "wasm32"))]
+        let task = Task::batch([task, self.take_plugin_embed_picture_tasks()]);
         // Let V4 plugins observe selection changes that happened while handling
         // this message (picking, window select, QSELECT, SELECTALL, grip edits,
         // and plugin request draining).
@@ -1588,11 +1654,14 @@ impl OpenCADStudio {
         // running; drop them once neither is active so the temporary tracking
         // points / vectors disappear when the command ends (issue #64). A grip
         // drag's polar/ortho guide sets the vector with no tracking point, so
-        // it is dropped too. (#1456)
+        // it is dropped too (#1456), and so is an acquired Parallel
+        // reference, whose ∥ marker otherwise stays on the drawing (#4741).
         let i = self.active_tab;
         if self.tabs[i].active_cmd.is_none()
             && self.tabs[i].active_grip.is_none()
-            && (!self.snapper.tracking_points.is_empty() || self.otrack.otrack_active.is_some())
+            && (!self.snapper.tracking_points.is_empty()
+                || self.otrack.otrack_active.is_some()
+                || self.snapper.parallel_ref.is_some())
         {
             self.snapper.clear_tracking();
             self.otrack.otrack_active = None;
@@ -1682,6 +1751,51 @@ mod small_dialogs;
 mod styles;
 
 impl OpenCADStudio {
+    /// Tell plugins the active tab's command when it changed since they
+    /// were last told: after every message, and after a control request,
+    /// which a headless instance serves outside `update` (#4659). A
+    /// command's name is `&'static str`, so this runs on every message — a
+    /// mouse move included — without allocating.
+    ///
+    /// A command parked under a point modifier or a transparent command
+    /// (FROM, M2P, tracking, 'ZOOM) is still the one running, so DIM with a
+    /// FROM in it ends once (#4659). A command that started and ended
+    /// between two looks — a control request that runs a whole `LINE 0,0
+    /// 10,10` — is told as starting and then ending.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn publish_command_state(&mut self) {
+        let now = self.tabs.get(self.active_tab).map(|tab| {
+            (
+                tab.id,
+                tab.suspended_cmd
+                    .as_ref()
+                    .or(tab.active_cmd.as_ref())
+                    .map(|command| command.name()),
+            )
+        });
+        let ran = self.plugins.dispatched_command.take();
+        let publish = crate::plugin::v4_support::publish_command_state_changed;
+        if let (Some((tab_id, verb)), Some((now_tab, None))) = (ran, now) {
+            let idle_before = match self.plugins.published_command {
+                Some((tab, command)) => tab != tab_id || command.is_none(),
+                None => true,
+            };
+            if tab_id == now_tab && idle_before {
+                publish(tab_id, Some(verb));
+                publish(tab_id, None);
+                self.plugins.published_command = now;
+                return;
+            }
+        }
+        if now == self.plugins.published_command {
+            return;
+        }
+        self.plugins.published_command = now;
+        if let Some((tab_id, command)) = now {
+            publish(tab_id, command.map(str::to_owned));
+        }
+    }
+
     /// The colour the Select Color panel shows as "Current", and whether the
     /// selection it edits has mixed colours. A mixed selection starts from the
     /// colour of its most recently drawn object (the highest handle).
@@ -1917,8 +2031,9 @@ impl OpenCADStudio {
                 .is_some_and(|old| self.scale_units_locked(self.active_tab, old))
     }
 
-    /// A scale in use, the current one and the drawing's unit scale keep
-    /// their ratio: the card shows their units greyed (measured).
+    /// A scale in use (by objects or as a viewport's annotation scale), the
+    /// current one and the drawing's unit scale keep their ratio: the card
+    /// shows their units greyed (measured).
     pub(in crate::app) fn scale_units_locked(&self, i: usize, name: &str) -> bool {
         !name.is_empty()
             && (self.anno_scale_referenced(i, name)
@@ -2105,3 +2220,10 @@ mod shortcut_suggestion_tests;
 mod typed_numbers_tests;
 #[cfg(test)]
 mod typed_row_reads_tests;
+
+#[cfg(test)]
+mod dialog_tab_tests;
+#[cfg(test)]
+mod files_palette_keys_tests;
+#[cfg(test)]
+mod xref_manager_keys_tests;
