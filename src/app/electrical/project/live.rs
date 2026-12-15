@@ -42,6 +42,10 @@ struct Intent {
     /// recebe passo novo (o REDO seguinte a reencontra igual).
     #[serde(skip)]
     remote_only: bool,
+    /// Valores do manifesto que o WD_M da folha de destino recebe ao abrir
+    /// (F2-06: propriedades da folha ou do projeto com a folha fechada).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    settings: BTreeMap<String, String>,
 }
 
 /// Uma troca de tag de pai: a tag antiga (designação efetiva) e a
@@ -178,12 +182,22 @@ fn code(a: &Arrow) -> String {
 }
 /// Projeta os códigos herdados sem gravar o manifesto em WD_M nem perder a
 /// geometria da grade. A mesma identidade vale para a reserva e para a fila.
-fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
+///
+/// F2-06: como no ACADE, as propriedades do projeto são o padrão e as do
+/// desenho (WD_M) são as que o desenho usa. Com `own` (o desenho tem WD_M),
+/// o sistema de referência (modo L/XY/X e a grade) é o do WD_M — o mesmo que
+/// gerou as tags da folha —, nunca uma mistura com o do manifesto. Os
+/// comandos que mudam um lado atualizam o outro (ver `mirror_reference` e
+/// `apply_manifest_settings`).
+fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic, own: bool) {
     let previous = &s.settings;
     let mut settings = previous.clone();
     settings.live_mode = LiveMode::Online;
     for (k, v) in session.manifest.effective(sheet) {
         let _ = settings.set(&k, &v);
+    }
+    if own {
+        settings.grid = previous.grid.clone();
     }
     if previous.combined_iec || settings.combined_iec {
         for c in s.components.iter_mut().filter(|c| !c.is_terminal()) {
@@ -193,6 +207,37 @@ fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
     s.settings = settings;
 }
 
+/// Aplica `values` às configurações, com a grade validada no fim: uma troca
+/// de modo pode precisar de outras chaves antes de ficar válida.
+pub(in crate::app::electrical) fn apply_values(s: &mut ocs_electrical::settings::Settings, values: &BTreeMap<String, String>) {
+    let grid_keys: HashSet<&str> = s.grid.pairs().into_iter().map(|(k, _)| k).collect();
+    for (k, v) in values.iter().filter(|(k, _)| !grid_keys.contains(k.as_str())) {
+        let _ = s.set(k, v);
+    }
+    let mut pending: Vec<(&String, &String)> = values.iter().filter(|(k, _)| grid_keys.contains(k.as_str())).collect();
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|(k, v)| !s.grid.set(k, v.trim()));
+        if pending.len() == before {
+            break;
+        }
+    }
+}
+
+/// As configurações das tarefas de propriedades ainda pendentes para a
+/// folha (F2-06): o que o WD_M dela receberá ao abrir.
+fn pending_settings(session: &Session, sheet: &project::Sheet) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for task in session.tasks.iter().filter(|t| {
+        t.kind == LIVE && t.state == db::TaskState::Pending && t.objects.first() == Some(&sheet.id)
+    }) {
+        if let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) {
+            out.extend(intent.settings);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 pub(super) fn guid_for_test(doc: &Document, key: u64) -> String {
     guid_of(doc, key)
@@ -200,13 +245,20 @@ pub(super) fn guid_for_test(doc: &Document, key: u64) -> String {
 
 #[cfg(test)]
 pub(super) fn effective_for_test(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
-    effective(session, sheet, s);
+    effective(session, sheet, s, true);
 }
 
 fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &Document) -> View {
     let mut snap = drawing::read(doc);
     let s = &mut snap.schematic;
-    effective(session, sheet, s);
+    let own = drawing::settings(doc).is_some();
+    // Só a folha fechada ainda espera as propriedades; numa aba a tarefa já
+    // foi aplicada ao abrir (e fica pendente só até salvar).
+    let next = if tab.is_none() { pending_settings(session, sheet) } else { BTreeMap::new() };
+    if !next.is_empty() {
+        apply_values(&mut s.settings, &next);
+    }
+    effective(session, sheet, s, own);
     let definitions = s
         .settings
         .wire_layers
@@ -258,7 +310,8 @@ impl OpenCADStudio {
 
     pub(in crate::app::electrical) fn apply_live_settings(&self, i: usize, s: &mut Schematic) {
         if let Some((session, sheet)) = self.live_project_sheet(i) {
-            effective(session, sheet, s);
+            let own = drawing::settings(&self.tabs[i].scene.session.document).is_some();
+            effective(session, sheet, s, own);
         }
     }
 
@@ -411,6 +464,130 @@ impl OpenCADStudio {
         Ok(())
     }
 
+    /// F2-06: grava `values` no WD_M da aba `i` pelo mesmo caminho das
+    /// propriedades do desenho (verificação da troca de tag, passo de
+    /// histórico, marcações da grade e referências).
+    pub(in crate::app::electrical) fn write_settings(&mut self, i: usize, values: &BTreeMap<String, String>) {
+        let current = self.electrical_snapshot(i).schematic.settings;
+        let mut next = current.clone();
+        apply_values(&mut next, values);
+        if next.to_pairs() != current.to_pairs() {
+            self.electrical(i, super::super::Request::Settings(next));
+        }
+    }
+
+    /// F2-06: recalcula as referências entre folhas de todos os componentes
+    /// e setas da folha `i` (e das abas que apontam para eles).
+    pub(in crate::app::electrical) fn refresh_project_refs(&mut self, i: usize) {
+        if self.live_project_sheet(i).is_none() {
+            return;
+        }
+        let mut now = self.electrical_snapshot(i);
+        self.apply_live_settings(i, &mut now.schematic);
+        let mut intent = Intent::default();
+        intent.tags = now
+            .schematic
+            .components
+            .iter()
+            .filter(|c| !c.is_terminal() && !c.tag.is_empty())
+            .map(|c| c.tag.to_ascii_uppercase())
+            .collect();
+        intent.codes = now.arrows.iter().map(code).filter(|c| !c.is_empty()).collect();
+        if intent.tags.is_empty() && intent.codes.is_empty() {
+            return;
+        }
+        intent.tags.sort();
+        intent.tags.dedup();
+        intent.codes.sort();
+        intent.codes.dedup();
+        if let Err(e) = self.propagate_live(i, intent, None) {
+            self.el_error(e);
+        }
+    }
+
+    /// F2-06: depois de mudar o WD_M de uma folha de projeto (AEXYGRID,
+    /// AEXZONE, propriedades do desenho, UNDO/REDO), a grade do desenho passa
+    /// ao manifesto como propriedade da folha, para que o manifesto e o WD_M
+    /// fiquem coerentes (e um AEPROJUPDATE não desfaça a grade do desenho).
+    pub(in crate::app) fn mirror_reference(&mut self, i: usize) {
+        if self.lifecycle.read_only || self.tabs[i].edit_lock_conflict || self.palettes.electrical.project.busy {
+            return;
+        }
+        let Some((session, sheet)) = self.live_project_sheet(i) else {
+            return;
+        };
+        let Some(local) = drawing::settings(&self.tabs[i].scene.session.document) else {
+            return;
+        };
+        let values = session.manifest.effective(sheet);
+        let mut manifest = local.clone();
+        apply_values(&mut manifest, &values);
+        if manifest.grid == local.grid {
+            return;
+        }
+        let id = sheet.id.clone();
+        let mut next = session.manifest.clone();
+        let Some(target) = next.sheets.iter_mut().find(|s| s.id == id) else {
+            return;
+        };
+        for (k, v) in local.grid.pairs() {
+            if values.get(k).map(|x| x.trim()) != Some(v.as_str()) {
+                target.overrides.insert(k.into(), v);
+            }
+        }
+        let host = &mut self.palettes.electrical.project;
+        let active = host.session.as_mut().unwrap();
+        match pollster::block_on(active.save_manifest(next)) {
+            Ok(()) => host.source_key = None,
+            Err(e) => self.el_error(e),
+        }
+    }
+
+    /// F2-06: AESHEETPROPERTIES e AEPROJECTPROPERTIES (na folha que herda o
+    /// padrão) levam ao WD_M o que mudou nas configurações efetivas de cada
+    /// folha: a aba aberta no mesmo passo, a folha fechada (ou só para
+    /// leitura) pela fila, aplicada ao abrir.
+    pub(in crate::app) fn apply_manifest_settings(&mut self, changes: Vec<(db::Guid, BTreeMap<String, String>)>) {
+        let mut ops = vec![];
+        for (id, values) in changes {
+            let Some(session) = self.palettes.electrical.project.session.as_ref() else {
+                return;
+            };
+            let open = self.live_tab(session, &id).filter(|j| !self.tabs[*j].edit_lock_conflict);
+            if let Some(j) = open {
+                let previous = self.active_tab;
+                self.active_tab = j;
+                self.write_settings(j, &values);
+                self.finish_pending_history(j);
+                self.active_tab = previous;
+                continue;
+            }
+            let intent = Intent { settings: values, ..Default::default() };
+            let (Ok(payload), Ok(op_id)) = (serde_json::to_string(&intent), project::guid()) else {
+                continue;
+            };
+            ops.push(db::LogicalOp::PutTask(db::PendingTask {
+                op_id,
+                kind: LIVE.into(),
+                state: db::TaskState::Pending,
+                objects: vec![id.clone(), id],
+                expected_revisions: BTreeMap::from([("manifest".into(), session.manifest_hash.clone())]),
+                payload,
+            }));
+        }
+        if ops.is_empty() {
+            return;
+        }
+        let host = &mut self.palettes.electrical.project;
+        match pollster::block_on(host.session.as_mut().unwrap().apply(ops)) {
+            Ok(()) => {
+                host.source_key = None;
+                self.el_say(crate::t!("Electrical updates queued for other drawings."));
+            }
+            Err(e) => self.el_error(e),
+        }
+    }
+
     /// AEAUDIT numa folha de projeto (F2-07): o pai de um filho pode estar em
     /// outra folha. NO_PARENT fica só para o filho órfão, sem pai em nenhuma
     /// folha (o que tem vínculo de GUID é reparado por AELIVEUPDATE e
@@ -516,7 +693,12 @@ impl OpenCADStudio {
     /// (sem passo ligado) e as folhas fechadas recebem a troca agora (estas
     /// pela fila).
     pub(in crate::app) fn electrical_history_done(&mut self, i: usize, renames: Vec<(u64, String, String)>) {
-        if renames.is_empty() || self.live_project_sheet(i).is_none() {
+        if self.live_project_sheet(i).is_none() {
+            return;
+        }
+        // F2-06: o UNDO/REDO de AEXYGRID/AEXZONE também volta o manifesto.
+        self.mirror_reference(i);
+        if renames.is_empty() {
             return;
         }
         let doc = &self.tabs[i].scene.session.document;
@@ -652,6 +834,7 @@ impl OpenCADStudio {
         };
         // F2-01: os filhos das outras folhas passam à nova tag do pai antes de
         // qualquer referência ser calculada, nas abas e nas folhas fechadas.
+        let views = self.with_queued_renames(session, views);
         let views = self.retag_views(views, &source, &intent);
         let src = views.iter().find(|v| v.sheet.id == source).unwrap();
         if explicit && intent.types {
@@ -837,6 +1020,38 @@ impl OpenCADStudio {
             }
             self.active_tab = i;
         }
+    }
+
+    /// As folhas fechadas com trocas de tag ainda na fila (F2-01) entram nas
+    /// referências já com a tag nova do pai, a mesma que receberão ao abrir:
+    /// tag e XREF no mesmo formato, mesmo antes de abrir o destino (F2-06).
+    fn with_queued_renames(&self, session: &Session, views: Vec<Rc<View>>) -> Vec<Rc<View>> {
+        let queued: Vec<(db::Guid, db::Guid, Vec<Rename>)> = session
+            .tasks
+            .iter()
+            .filter(|t| t.kind == LIVE && t.state == db::TaskState::Pending && t.objects.len() == 2)
+            .filter_map(|t| {
+                let intent = serde_json::from_str::<Intent>(&t.payload).ok()?;
+                (!intent.renames.is_empty()).then(|| (t.objects[0].clone(), t.objects[1].clone(), intent.renames))
+            })
+            .collect();
+        if queued.is_empty() {
+            return views;
+        }
+        let mut out = views.clone();
+        for (target, source, renames) in queued {
+            let Some(src) = views.iter().find(|v| v.sheet.id == source) else { continue };
+            let map = resolve_renames(src, &renames);
+            if map.is_empty() {
+                continue;
+            }
+            if let Some(slot) = out.iter_mut().find(|v| v.sheet.id == target && v.tab.is_none()) {
+                if let Some(next) = retag_view(slot, None, &map) {
+                    *slot = Rc::new(View { retagged: vec![], ..next });
+                }
+            }
+        }
+        out
     }
 
     /// Aplica as trocas de tag de `intent` às leituras das outras folhas.
@@ -1080,7 +1295,7 @@ impl OpenCADStudio {
                     .unwrap_or_default();
                 if (mode == "OFF" || (mode == "OFFLINE" && manual.is_none()))
                     && !serde_json::from_str::<Intent>(&t.payload)
-                        .is_ok_and(|intent| intent.explicit || !intent.renames.is_empty())
+                        .is_ok_and(|intent| intent.explicit || !intent.renames.is_empty() || !intent.settings.is_empty())
                 {
                     return None;
                 }
@@ -1109,6 +1324,13 @@ impl OpenCADStudio {
         };
         let mut applied = vec![];
         for (i, task) in tasks {
+            // F2-06: as propriedades da folha ou do projeto que chegaram com a
+            // folha fechada vão para o WD_M dela, como as propriedades do desenho.
+            if let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) {
+                if !intent.settings.is_empty() {
+                    self.write_settings(i, &intent.settings);
+                }
+            }
             let Some((session, sheet)) = self.live_project_sheet(i) else {
                 continue;
             };

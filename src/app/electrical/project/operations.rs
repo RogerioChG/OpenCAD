@@ -88,7 +88,9 @@ impl OpenCADStudio {
        }next.title_block=mapping;
       }
       if let Err(error)=next.validate(){self.el_error(error);return Task::none();}
-      self.project_task(async move{let result=session.save_manifest(next).await.map(|()|crate::t!("Project properties saved").into_owned());Ok(Completion::mutation(session,result).await)})
+      // F2-06: o que mudou nas configurações efetivas de cada folha vai ao WD_M dela.
+      let changes=settings_changes(&session.manifest,&next);
+      self.project_task(async move{let result=session.save_manifest(next).await.map(|()|crate::t!("Project properties saved").into_owned());let mut done=Completion::mutation(session,result).await;done.settings=changes;Ok(done)})
     }
     "AENEWSHEET"=>{
      let id=match project::guid(){Ok(id)=>id,Err(error)=>{self.el_error(error);return Task::none();}};
@@ -253,4 +255,23 @@ impl OpenCADStudio {
   let Some(session)=self.palettes.electrical.project.session.clone()else{return Task::none();};
   self.project_task(async move{let mut sources=wdp_import::SourceSet::native_root(&root,bytes.len())?;let prepared=wdp_import::prepare_wdp(&session.manifest.name,&bytes,&mut sources,Some(&session.manifest)).await?;let warnings=prepared.warnings.clone();let session=wdp_import::import_merge(session,prepared).await?;let mut status=crate::t!("WDP imported into the native project; logical data preserved").into_owned();if !warnings.is_empty(){status.push(char::from(10));status.push_str(&warnings.join("\n"));}Ok(Completion::mutation(session,Ok(status)).await)})
  }
+}
+
+/// F2-06: por folha, as chaves cujo valor efetivo mudou entre os dois
+/// manifestos (uma chave que deixou de existir volta ao padrão do desenho).
+pub(super) fn settings_changes(old:&project::Manifest,next:&project::Manifest)->Vec<(db::Guid,BTreeMap<String,String>)>{
+ let defaults:BTreeMap<String,String>=ocs_electrical::settings::Settings::default().to_pairs().into_iter().collect();
+ let mut out=vec![];
+ for sheet in &next.sheets{
+  let Some(before)=old.sheets.iter().find(|s|s.id==sheet.id)else{continue};
+  let (a,b)=(old.effective(before),next.effective(sheet));
+  let mut changed=BTreeMap::new();
+  for key in a.keys().chain(b.keys()){
+   if key.starts_with("OCS_PROJECT_")||a.get(key)==b.get(key){continue;}
+   let Some(value)=b.get(key).or_else(||defaults.get(key))else{continue};
+   changed.insert(key.clone(),value.clone());
+  }
+  if !changed.is_empty(){out.push((sheet.id.clone(),changed));}
+ }
+ out
 }

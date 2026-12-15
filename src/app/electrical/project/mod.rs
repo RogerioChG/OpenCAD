@@ -50,7 +50,7 @@ struct Completion {session:Option<Session>,functions:Vec<db::Function>,status:St
  source_key:Option<String>,invalidate_sources:bool,save_close:Option<SaveClose>,
  opened:Option<(String,String,Vec<u8>)>,artifact:Option<(String,Vec<u8>)>,close:bool,
  saved:Vec<drawings::SavedIdentity>,replacements:Vec<Replacement>,bases:Vec<SavedBase>,
- update:Option<(i8,project::updates::Update)>,prepared:Option<(Session,project::updates::Update,String,Vec<drawings::SavedIdentity>)>,surf:Option<(String,String)>,preview:Option<(String,ui::Preview)>,clear_form:bool,surf_position:Option<(String,usize)>,function_display:BTreeMap<db::Guid,(String,String)>,browser_projects:Option<Vec<(String,String)>>,removed_recent:Option<String>}
+ settings:Vec<(db::Guid,BTreeMap<String,String>)>,update:Option<(i8,project::updates::Update)>,prepared:Option<(Session,project::updates::Update,String,Vec<drawings::SavedIdentity>)>,surf:Option<(String,String)>,preview:Option<(String,ui::Preview)>,clear_form:bool,surf_position:Option<(String,usize)>,function_display:BTreeMap<db::Guid,(String,String)>,browser_projects:Option<Vec<(String,String)>>,removed_recent:Option<String>}
 
 /// Modo de tag do projeto ("R" ou "S"); sem valor gravado é o padrão R.
 fn project_tag_mode(manifest:&project::Manifest)->String{manifest.defaults.get("TAGMODE").map(|v|v.trim().to_ascii_uppercase()).filter(|v|!v.is_empty()).unwrap_or_else(||"R".into())}
@@ -183,6 +183,7 @@ impl OpenCADStudio {
         if let Some((mode,update))=done.update{match mode{-1=>{host.undo.pop();host.redo.push(update.reversed());},2=>{host.redo.pop();host.undo.push(update);},_=>{host.undo.push(update);host.redo.clear();}}}
         let save_success=host.error.is_none();
         if let Some(error)=fresh{self.el_error(error);}
+        if save_success&&!done.settings.is_empty(){self.apply_manifest_settings(std::mem::take(&mut done.settings));}
         self.save_config();
         if let Some((name,bytes))=done.artifact{return self.project_export(name,bytes);}
         if let Some((id,path,bytes))=done.opened {

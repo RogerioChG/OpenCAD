@@ -19,6 +19,15 @@ fn open(app: &mut OpenCADStudio, n: usize) -> usize {
     app.active_tab
 }
 
+/// Grava o manifesto como AEPROJECTPROPERTIES/AESHEETPROPERTIES: o que mudou
+/// nas configurações efetivas vai ao WD_M de cada folha (F2-06).
+fn publish(app: &mut OpenCADStudio, next: Manifest) {
+    let session = app.palettes.electrical.project.session.as_mut().unwrap();
+    let changes = super::operations::settings_changes(&session.manifest, &next);
+    run(session.save_manifest(next)).unwrap();
+    app.apply_manifest_settings(changes);
+}
+
 fn attr(app: &OpenCADStudio, i: usize, name: &str) -> String {
     let key = app.electrical_snapshot(i).schematic.components[0].key;
     app.el_insert(i, key)
@@ -360,7 +369,7 @@ fn f2ad_closed_destination_uses_source_zone_and_inherited_iec() {
     ] {
         next.defaults.insert(k.into(), v.into());
     }
-    run(session.save_manifest(next)).unwrap();
+    publish(&mut app, next);
     let a = open(&mut app, 0);
     let key = app.electrical_snapshot(a).schematic.components[0].key;
     app.tabs[a].scene.session.selection_set.selected = [document::Handle::new(key)].into_iter().collect();
@@ -373,15 +382,18 @@ fn f2ad_closed_destination_uses_source_zone_and_inherited_iec() {
         .tasks
         .iter()
         .any(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending));
-    assert_eq!(attr(&app, a, "XREFNO"), "=U+P-CR100 2-D");
+    // F2-06: com as zonas X levadas ao WD_M, a tag do pai é por zona (KD) e
+    // as referências usam o mesmo formato (antes: tag da escada, CR100, com
+    // XREF por zona).
+    assert_eq!(attr(&app, a, "XREFNO"), "=U+P-KD 2-D");
     let b = open(&mut app, 1);
-    assert_eq!(attr(&app, b, "XREF"), "=U+P-CR100 1-E");
+    assert_eq!(attr(&app, b, "XREF"), "=U+P-KD 1-E");
     let task = app.project_save_all();
     drive(&mut app, task);
     let session = app.palettes.electrical.project.session.as_ref().unwrap();
     assert_eq!(
         drawing::read(&saved_document(session, 1)).schematic.components[0].xref,
-        "=U+P-CR100 1-E"
+        "=U+P-KD 1-E"
     );
 }
 
@@ -393,7 +405,7 @@ fn f2ad_sync_signal_uses_xy_source_and_zone_destination() {
     next.defaults.insert("OCS_REFMODE".into(), "X".into());
     next.defaults.insert("CHAR_H".into(), "C".into());
     next.sheets[4].overrides.insert("OCS_REFMODE".into(), "XY".into());
-    run(session.save_manifest(next)).unwrap();
+    publish(&mut app, next);
     let a = open(&mut app, 4);
     app.electrical(
         a,
@@ -1072,4 +1084,138 @@ fn f2ad_broken_pair_with_parent_guid_is_repaired_and_orphan_is_audited() {
             }
         }
     }
+}
+
+// ── F2-06: o sistema de referência do WD_M e o do manifesto ficam coerentes ─
+
+/// A referência exibida do pai na folha 01, pela grade do próprio desenho.
+fn parent_reference(app: &OpenCADStudio, i: usize) -> String {
+    use ocs_electrical::symbols::Role::*;
+    let snap = app.electrical_snapshot(i);
+    let s = &snap.schematic;
+    let parent = s.components.iter().find(|c| c.role == Parent).unwrap();
+    s.settings.grid.text(s.component_ref(parent).unwrap())
+}
+
+fn sheet_override(app: &OpenCADStudio, n: usize, key: &str) -> Option<String> {
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    session.manifest.effective(&session.manifest.sheets[n]).get(key).cloned()
+}
+
+/// Caso 1 do relatório: projeto em X e AEXYGRID na folha 01. A tag do pai
+/// e a XREF do filho (aberto ou fechado) saem no formato XY do desenho; o
+/// manifesto passa a dizer XY para a folha, e o UNDO volta os dois.
+#[test]
+fn f2ad_xy_grid_on_drawing_with_x_project_keeps_tag_and_xref_in_one_format() {
+    use ocs_electrical::{reference::Mode, symbols::Role::*};
+    for closed in [false, true] {
+        let (_dir, mut app) = fixture(2);
+        let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+        next.defaults.insert("OCS_REFMODE".into(), "X".into());
+        next.defaults.insert("CHAR_H".into(), "C".into());
+        publish(&mut app, next);
+        let a = open(&mut app, 0);
+        assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::X, "o WD_M recebe o X do projeto");
+        let b = (!closed).then(|| open(&mut app, 1));
+        xy_grid(&mut app, a, 40.);
+        assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::XY);
+        assert_eq!(sheet_override(&app, 0, "OCS_REFMODE").as_deref(), Some("XY"), "closed={closed}");
+        let reference = parent_reference(&app, a);
+        let tag = component_attr(&app, a, Parent, "TAG1");
+        assert!(tag.ends_with(&reference), "closed={closed}: {tag} / {reference}");
+        let b = b.unwrap_or_else(|| open(&mut app, 1));
+        assert_eq!(component_attr(&app, b, Child, "TAG2"), tag, "closed={closed}");
+        assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{reference}"), "closed={closed}");
+        if !closed {
+            app.active_tab = a;
+            app.undo_steps(1);
+            app.finish_all_pending_history();
+            assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::X);
+            assert_eq!(sheet_override(&app, 0, "OCS_REFMODE").as_deref(), Some("X"), "o UNDO volta o manifesto");
+            let reference = parent_reference(&app, a);
+            let tag = component_attr(&app, a, Parent, "TAG1");
+            assert!(tag.ends_with(&reference), "{tag} / {reference}");
+            assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+            assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{reference}"));
+        }
+        save(&mut app);
+        let (parent, child, xref) = saved_pair(&app);
+        assert_eq!(parent, child, "closed={closed}");
+        assert!(xref.starts_with("1-") && parent.ends_with(&xref[2..]), "closed={closed}: {parent} / {xref}");
+    }
+}
+
+/// Caso 2: AESHEETPROPERTIES com a folha aberta em X muda o override para L
+/// (escada): o WD_M aberto muda no mesmo passo, e tag e XREF saem pela escada.
+#[test]
+fn f2ad_sheet_properties_override_reaches_the_open_drawing() {
+    use ocs_electrical::{reference::Mode, symbols::Role::*};
+    let (_dir, mut app) = fixture(2);
+    let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+    next.defaults.insert("OCS_REFMODE".into(), "X".into());
+    next.defaults.insert("CHAR_H".into(), "C".into());
+    publish(&mut app, next);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::X);
+    let zone = component_attr(&app, a, Parent, "TAG1");
+    let id = app.palettes.electrical.project.session.as_ref().unwrap().manifest.sheets[0].id.to_string();
+    app.palettes.electrical.project.state.selected = Some(id);
+    let task = app.project_command("AESHEETPROPERTIES", "");
+    drive(&mut app, task);
+    for field in &mut app.palettes.electrical.project.state.form.as_mut().unwrap().fields {
+        if field.key == "OCS_REFMODE" {
+            field.value = "L".into();
+        }
+    }
+    let task = app.project_submit();
+    drive(&mut app, task);
+    assert!(app.palettes.electrical.project.error.is_none(), "{:?}", app.palettes.electrical.project.error);
+    app.finish_all_pending_history();
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::Ladder, "o WD_M aberto muda");
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert_ne!(tag, zone);
+    let reference = parent_reference(&app, a);
+    assert!(tag.ends_with(&reference), "{tag} / {reference}");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{reference}"));
+}
+
+/// Caso 3: um desenho em XY com L no manifesto (estado divergente de um
+/// projeto antigo). A troca de tag e a XREF usam a grade do desenho, a mesma
+/// que gerou a tag; nunca a escada do manifesto.
+#[test]
+fn f2ad_divergent_xy_drawing_with_ladder_manifest_uses_the_drawing_grid() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    {
+        let session = app.palettes.electrical.project.session.as_mut().unwrap();
+        let mut next = session.manifest.clone();
+        next.sheets[0].overrides.insert("OCS_REFMODE".into(), "L".into());
+        run(session.save_manifest(next)).unwrap();
+        let mut doc = saved_document(session, 0);
+        drawings::apply_settings(
+            &mut doc,
+            &BTreeMap::from([
+                ("OCS_REFMODE".into(), "XY".into()),
+                ("DATUMX".into(), "-5".into()),
+                ("DATUMY".into(), "15".into()),
+                ("DISTH".into(), "50".into()),
+                ("DISTV".into(), "30".into()),
+                ("OCS_COLS".into(), "6".into()),
+                ("OCS_ROWS".into(), "5".into()),
+            ]),
+        );
+        let path = drawings::source(session, &session.manifest.sheets[0]);
+        std::fs::write(path, ocs_save::serialize_document(&doc, "dwg").unwrap()).unwrap();
+    }
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    xy_grid(&mut app, a, 40.);
+    let reference = parent_reference(&app, a);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert!(tag.ends_with(&reference), "{tag} / {reference}");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{reference}"), "XREF pela grade do desenho");
+    assert_eq!(sheet_override(&app, 0, "OCS_REFMODE").as_deref(), Some("XY"));
 }

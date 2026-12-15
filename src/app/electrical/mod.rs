@@ -360,6 +360,17 @@ impl OpenCADStudio {
                 if old.grid != s.grid {
                     self.el_grid_marks(i, &s);
                     self.el_references_changed(i);
+                    // F2-06: a grade do desenho passa também ao manifesto.
+                    #[cfg(feature = "electrical-project")]
+                    self.mirror_reference(i);
+                }
+                // F2-06: numa folha de projeto, as referências entre folhas
+                // (desta e das abas abertas que apontam para ela) seguem o
+                // novo sistema de referência no mesmo passo; a atualização
+                // local acima só conhece os pares da própria folha.
+                #[cfg(feature = "electrical-project")]
+                if old.grid != s.grid || old.xref_format != s.xref_format || iec_changed {
+                    self.refresh_project_refs(i);
                 }
                 self.el_say(crate::t!("Drawing properties saved: %{summary}", summary = s.describe()));
             }
