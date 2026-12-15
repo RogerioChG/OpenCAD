@@ -44,7 +44,24 @@ impl Intent {
     }
 }
 
-struct View {
+use std::rc::Rc;
+
+#[derive(Debug, Default)]
+pub(super) struct Cache {
+    closed: std::cell::RefCell<HashMap<String, Cached>>,
+    #[cfg(test)]
+    pub(super) reads: std::cell::Cell<usize>,
+}
+
+#[derive(Debug)]
+struct Cached {
+    stamp: (std::time::SystemTime, u64),
+    manifest: String,
+    view: Rc<View>,
+}
+
+#[derive(Debug)]
+pub(in crate::app::electrical) struct View {
     sheet: project::Sheet,
     tab: Option<usize>,
     snap: drawing::Snapshot,
@@ -131,54 +148,71 @@ impl OpenCADStudio {
         }
     }
 
-    fn live_views(&self, session: &Session) -> Result<Vec<View>, String> {
-        session
-            .manifest
-            .sheets
-            .iter()
-            .map(|sheet| {
-                if let Some(i) = self.live_tab(session, &sheet.id) {
-                    Ok(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document))
-                } else {
-                    let bytes = pollster::block_on(session.repo.read(&sheet.path))?;
-                    let doc = crate::io::load_bytes(&sheet.path, bytes)?;
-                    Ok(capture(session, sheet, None, &doc))
+    /// As abas são lidas a cada edição. Só folhas fechadas com a mesma
+    /// revisão do manifesto e a mesma data e tamanho podem ser reutilizadas.
+    fn live_views(&self, session: &Session, skip: Option<usize>) -> Result<Vec<Rc<View>>, String> {
+        let cache = &self.palettes.electrical.project.live_cache;
+        let mut closed = cache.closed.borrow_mut();
+        let mut views = Vec::new();
+        let mut keep = HashSet::new();
+        for sheet in &session.manifest.sheets {
+            if let Some(i) = self.live_tab(session, &sheet.id) {
+                if skip != Some(i) {
+                    views.push(Rc::new(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document)));
                 }
-            })
-            .collect()
+                continue;
+            }
+            let path = drawings::source(session, sheet);
+            let stamp = || {
+                let meta = std::fs::metadata(&path).ok()?;
+                Some((meta.modified().ok()?, meta.len()))
+            };
+            let before = stamp();
+            keep.insert(path.clone());
+            if let Some(hit) = closed.get(&path).filter(|hit| {
+                Some(hit.stamp) == before && hit.manifest == session.manifest_hash && hit.view.sheet == *sheet
+            }) {
+                views.push(hit.view.clone());
+                continue;
+            }
+            #[cfg(test)]
+            cache.reads.set(cache.reads.get() + 1);
+            let bytes = pollster::block_on(session.repo.read(&sheet.path)).map_err(|e| format!("{} — {e}", sheet.path))?;
+            let doc = crate::io::load_bytes(&sheet.path, bytes).map_err(|e| format!("{} — {e}", sheet.path))?;
+            let view = Rc::new(capture(session, sheet, None, &doc));
+            if let Some(stamp) = before.filter(|_| before == stamp()) {
+                closed.insert(path, Cached { stamp, manifest: session.manifest_hash.clone(), view: view.clone() });
+            }
+            views.push(view);
+        }
+        closed.retain(|path, _| keep.contains(path));
+        Ok(views)
     }
 
-    pub(in crate::app::electrical) fn reserve_project_tags(&self, i: usize, tags: &mut HashSet<String>) {
-        let Some((session, _)) = self.live_project_sheet(i) else {
-            return;
-        };
-        if let Ok(views) = self.live_views(session) {
-            for view in views.into_iter().filter(|v| v.tab != Some(i)) {
-                tags.extend(
-                    view.snap
-                        .schematic
-                        .components
-                        .iter()
-                        .map(|c| c.tag.to_ascii_uppercase()),
-                );
+    /// Uma única leitura para as duas reservas e a propagação. A própria
+    /// folha só entra depois de as cópias e os números estarem atualizados.
+    pub(in crate::app::electrical) fn live_peers(
+        &mut self, i: usize, tags: &mut HashSet<String>, numbers: &mut HashSet<String>,
+    ) -> Option<Vec<Rc<View>>> {
+        let (session, _) = self.live_project_sheet(i)?;
+        let views = match self.live_views(session, Some(i)) {
+            Ok(views) => views,
+            Err(e) => {
+                self.el_error(e);
+                return None;
             }
-        }
-    }
-
-    pub(in crate::app::electrical) fn reserve_project_numbers(&self, i: usize, numbers: &mut HashSet<String>) {
-        let Some((session, _)) = self.live_project_sheet(i) else {
-            return;
         };
-        if let Ok(views) = self.live_views(session) {
-            for view in views.into_iter().filter(|v| v.tab != Some(i)) {
-                numbers.extend(view.snap.wire_numbers.iter().map(|n| n.text.to_ascii_uppercase()));
-            }
+        for view in &views {
+            tags.extend(view.snap.schematic.components.iter().map(|c| c.tag.to_ascii_uppercase()));
+            numbers.extend(view.snap.wire_numbers.iter().map(|n| n.text.to_ascii_uppercase()));
         }
+        Some(views)
     }
 
     pub(in crate::app::electrical) fn live_project(
         &mut self,
         i: usize,
+        peers: Vec<Rc<View>>,
         old: &drawing::Snapshot,
         keys: &HashSet<u64>,
         types: bool,
@@ -208,7 +242,7 @@ impl OpenCADStudio {
         intent.tags.dedup();
         intent.codes.sort();
         intent.codes.dedup();
-        if let Err(e) = self.propagate_live(i, intent, false) {
+        if let Err(e) = self.propagate_live(i, intent, Some(peers)) {
             self.el_error(e);
         }
     }
@@ -220,13 +254,14 @@ impl OpenCADStudio {
             explicit: true,
             ..Default::default()
         };
-        match self.propagate_live(i, intent, true) {
+        match self.propagate_live(i, intent, None) {
             Err(e) => self.el_error(e),
             Ok(()) => self.el_say(crate::t!("Wire types synchronized.")),
         }
     }
 
-    fn propagate_live(&mut self, i: usize, mut intent: Intent, explicit: bool) -> Result<(), String> {
+    fn propagate_live(&mut self, i: usize, mut intent: Intent, peers: Option<Vec<Rc<View>>>) -> Result<(), String> {
+        let explicit = intent.explicit;
         let Some((session, sheet)) = self.live_project_sheet(i) else {
             return Ok(());
         };
@@ -234,7 +269,13 @@ impl OpenCADStudio {
             return Err(crate::t!("Project operation in progress").into_owned());
         }
         let source = sheet.id.clone();
-        let views = self.live_views(session)?;
+        let views = if let Some(mut peers) = peers {
+            let index = session.manifest.sheets.iter().position(|s| s.id == source).unwrap();
+            peers.insert(index, Rc::new(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document)));
+            peers
+        } else {
+            self.live_views(session, None)?
+        };
         let src = views.iter().find(|v| v.sheet.id == source).unwrap();
         if explicit && intent.types {
             intent.codes = views
@@ -401,7 +442,7 @@ impl OpenCADStudio {
         }
     }
 
-    fn refresh_target(&mut self, i: usize, v: &View, src: &View, views: &[View], intent: &Intent) {
+    fn refresh_target(&mut self, i: usize, v: &View, src: &View, views: &[Rc<View>], intent: &Intent) {
         if v.sheet.id != src.sheet.id {
             for layer in &intent.layers {
                 if let Some(def) = src.definitions.get(layer) {
@@ -559,7 +600,7 @@ impl OpenCADStudio {
         if tasks.is_empty() {
             return;
         }
-        let views = match self.live_views(session) {
+        let views = match self.live_views(session, None) {
             Ok(v) => v,
             Err(e) => {
                 self.el_error(e);

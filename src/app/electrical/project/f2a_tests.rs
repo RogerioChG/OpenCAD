@@ -220,3 +220,29 @@ fn f2ad_destination_edit_awaiting_observer_is_not_linked_to_source_undo() {
     assert!(app.tabs[b].scene.session.document.get_entity(line).is_some());
     assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
 }
+
+#[test]
+fn f2ad_closed_sheet_read_once_and_local_update_on_failure() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let reads = |app: &OpenCADStudio| app.palettes.electrical.project.live_cache.reads.get();
+    let before = reads(&app);
+    move_parent(&mut app, a);
+    assert_eq!(reads(&app), before + 1);
+    move_parent(&mut app, a);
+    assert_eq!(reads(&app), before + 1);
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let path = drawings::source(session, &session.manifest.sheets[1]);
+    std::fs::remove_file(&path).unwrap();
+    app.electrical(a, Request::InsertComponent {
+        symbol: "HCR21".into(), at: p(100., 0.), values: vec![("TAG2".into(), "CR100".into())],
+    });
+    app.finish_all_pending_history();
+    let before = reads(&app);
+    move_parent(&mut app, a);
+    assert_eq!(reads(&app), before + 1);
+    assert!(app.command_line.last_error.is_some());
+    let snap = app.electrical_snapshot(a);
+    let child = snap.schematic.components.iter().find(|c| c.role == ocs_electrical::symbols::Role::Child).unwrap();
+    assert_eq!(child.xref, "1-103");
+}

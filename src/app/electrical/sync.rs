@@ -9,6 +9,7 @@ use ocs_electrical::{
     signals::{Arrow, SignalKind},
 };
 
+#[derive(Debug)]
 pub(super) struct Definition {
     pub name: String,
     kind: Option<WireType>,

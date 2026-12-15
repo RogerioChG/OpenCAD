@@ -178,8 +178,15 @@ impl OpenCADStudio {
             .any(|w| changes.touched.contains(&w.key));
         let signals_changed = old.links != now.schematic.links;
         let settings_changed = old.settings.wire_types != now.schematic.settings.wire_types;
+        let (mut tags, mut numbers) = (HashSet::new(), HashSet::new());
+        #[cfg(feature = "electrical-project")]
+        let peers = if components || wires || !now.arrows.is_empty() || !changes.previous.arrows.is_empty() {
+            self.live_peers(i, &mut tags, &mut numbers)
+        } else {
+            None
+        };
         if !changes.added.is_empty() {
-            self.copy_identifiers(i, &mut now, &changes.added);
+            self.copy_identifiers(i, &mut now, &changes.added, tags);
         }
         // Só comandos AE abrem ou reparam trechos. Uma edição CAD comum
         // atualiza os atributos, sem mudar a continuidade física do circuito.
@@ -200,7 +207,7 @@ impl OpenCADStudio {
             expand(&now.schematic, &nets, &mut affected);
             // Os comandos de inserção AE mantêm a escolha de iniciar a numeração com AEWIRENO.
             if changes.generic || (signals_changed && !changes.previous.wire_numbers.is_empty()) {
-                self.live_numbers(i, &mut now, &changes.previous, &nets, &old_nets, &affected);
+                self.live_numbers(i, &mut now, &changes.previous, &nets, &old_nets, &affected, numbers);
             }
             if changes.generic && wires {
                 self.live_dots(i, &now, old, &changes.touched);
@@ -214,10 +221,11 @@ impl OpenCADStudio {
         }
         let has_signals = !now.arrows.is_empty();
         #[cfg(feature = "electrical-project")]
-        if self.live_project_sheet(i).is_some() {
+        if let Some(peers) = peers {
             if components || has_signals || !changes.previous.arrows.is_empty() {
                 self.live_project(
                     i,
+                    peers,
                     &changes.previous,
                     &affected,
                     has_signals && (wires || settings_changed),
@@ -240,13 +248,9 @@ impl OpenCADStudio {
         }
     }
 
-    fn copy_identifiers(&mut self, i: usize, now: &mut drawing::Snapshot, added: &HashSet<u64>) {
+    fn copy_identifiers(&mut self, i: usize, now: &mut drawing::Snapshot, added: &HashSet<u64>, mut tags: HashSet<String>) {
         let s = &now.schematic;
-        let mut tags = el::tags::taken(s.components.iter().map(|c| c.tag.as_str()));
-        #[cfg(feature = "electrical-project")]
-        if s.components.iter().any(|c| added.contains(&c.key)) {
-            self.reserve_project_tags(i, &mut tags);
-        }
+        tags.extend(s.components.iter().map(|c| c.tag.to_ascii_uppercase()));
         let mut rename = HashMap::new();
         for c in s
             .components
@@ -311,6 +315,7 @@ impl OpenCADStudio {
         nets: &[Network],
         old_nets: &[Network],
         keys: &HashSet<u64>,
+        reserved: HashSet<String>,
     ) {
         let s = &mut now.schematic;
         let mut groups = HashMap::new();
@@ -410,9 +415,6 @@ impl OpenCADStudio {
                 }
             }
         }
-        let mut reserved = HashSet::new();
-        #[cfg(feature = "electrical-project")]
-        self.reserve_project_numbers(i, &mut reserved);
         let numbers = s.affected_numbers(nets, &affected, reserved);
         for (n, net) in nets.iter().enumerate().filter(|(n, _)| affected.contains(n)) {
             let mut fixed = false;

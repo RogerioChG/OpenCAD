@@ -22,6 +22,7 @@ use crate::ui::{dock::{ElectricalPanelKind,Chrome},window::electrical_project::{
 
 #[derive(Default,Debug)]
 pub(in crate::app) struct Host {
+ live_cache:live::Cache,
  live_steps:BTreeMap<(u64,u64),Vec<live::LinkedStep>>,
  live_applied:BTreeMap<db::Guid,(u64,u64,u64)>,
  pub open:bool,pub session:Option<Session>,pub state:ui::State,pub recents:Vec<String>,
