@@ -767,3 +767,96 @@ fn f2ad_parent_retag_follows_children_in_offline_and_off_modes() {
         }
     }
 }
+
+// ── Item 6: a origem do sinal define o número, também em outra folha ──────
+
+/// Folha 1: fio na linha 103 com a origem S9. Folha 2: fio na linha 100 com
+/// o destino S9 (referência menor que a da origem).
+fn signal_fixture() -> (tempfile::TempDir, OpenCADStudio) {
+    use ocs_electrical::signals::SignalKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = OpenCADStudio::new_for_test();
+    let mut manifest = Manifest::new("Sinais".into()).unwrap();
+    manifest.defaults.insert("XREFFMT".into(), "%S-%N".into());
+    let mut documents = vec![];
+    for (n, (y, kind, at)) in [(-60., SignalKind::Source, p(80., -60.)), (0., SignalKind::Destination, p(20., 0.))]
+        .into_iter()
+        .enumerate()
+    {
+        app.push_test_document();
+        let i = app.tabs.len() - 1;
+        app.active_tab = i;
+        app.electrical(
+            i,
+            Request::InsertLadder(Ladder {
+                origin: p(0., 0.),
+                width: 200.,
+                spacing: 20.,
+                rungs: 4,
+                first_ref: 100,
+                increment: 1,
+                show_refs: true,
+                draw_rungs: false,
+                phases: 1,
+            }),
+        );
+        app.el_undo(i, "LINE");
+        let mut line = document::entities::Line::from_points(
+            document::types::Vector3::new(20., y, 0.),
+            document::types::Vector3::new(80., y, 0.),
+        );
+        line.common.layer = "WIRES".into();
+        app.el_add(i, vec![EntityType::Line(line)]);
+        app.finish_all_pending_history();
+        let side = if kind == SignalKind::Source { 4 } else { 1 };
+        app.signal(
+            i,
+            crate::app::electrical::signals::SigRequest::Insert { kind, at, side, code: "S9".into(), desc: String::new() },
+        );
+        app.finish_all_pending_history();
+        let id = project::guid().unwrap();
+        let sheet = Sheet {
+            id: id.clone(),
+            path: format!("sheets/{id}.dwg"),
+            number: (n + 1).to_string(),
+            drawing: format!("E{}", n + 1),
+            description: String::new(),
+            folder: String::new(),
+            section: String::new(),
+            subsection: String::new(),
+            overrides: Default::default(),
+        };
+        let mut doc = app.tabs[i].scene.session.document.clone();
+        drawings::apply_settings(&mut doc, &manifest.effective(&sheet));
+        documents.push((sheet.path.clone(), ocs_save::serialize_document(&doc, "dwg").unwrap()));
+        manifest.sheets.push(sheet);
+    }
+    let repo = Repository::new(dir.path().join("sinais.ocep").to_string_lossy().into_owned()).unwrap();
+    let session = run(repo.create(manifest)).unwrap();
+    for (path, bytes) in documents {
+        run(session.repo.write(&path, &bytes, None, true)).unwrap();
+    }
+    app.palettes.electrical.project.session = Some(session);
+    (dir, app)
+}
+
+#[test]
+fn f2ad_signal_source_numbers_closed_destination_and_aewireno_keeps_it() {
+    let (_dir, mut app) = signal_fixture();
+    let a = open(&mut app, 0);
+    app.electrical(a, Request::WireNumbers { all: true, fixed: false });
+    app.finish_all_pending_history();
+    let source = app.electrical_snapshot(a);
+    assert_eq!(source.arrows[0].wireno, "103");
+    let b = open(&mut app, 1);
+    let dest = app.electrical_snapshot(b);
+    assert_eq!(dest.arrows[0].wireno, "103", "o destino fechado recebe o número da origem");
+    assert_eq!(dest.wire_numbers.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["103"]);
+    // Renumerar a folha do destino mantém o número da origem (antes: 100).
+    app.active_tab = b;
+    app.electrical(b, Request::WireNumbers { all: true, fixed: false });
+    app.finish_all_pending_history();
+    let dest = app.electrical_snapshot(b);
+    assert_eq!(dest.wire_numbers.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["103"]);
+    assert_eq!(dest.arrows[0].wireno, "103");
+}

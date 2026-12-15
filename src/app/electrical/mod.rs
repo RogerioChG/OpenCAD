@@ -823,17 +823,45 @@ impl OpenCADStudio {
     fn el_wire_numbers(&mut self, i: usize, all: bool, fixed: bool) {
         let mut snap = self.electrical_snapshot(i);
         let mut reserved = std::collections::HashSet::new();
+        #[allow(unused_mut)]
+        let mut remote: HashMap<String, String> = HashMap::new();
         #[cfg(feature = "electrical-project")]
         {
             self.apply_live_settings(i, &mut snap.schematic);
-            self.live_peers(i, &mut Default::default(), &mut reserved);
+            if let Some(peers) = self.live_peers(i, &mut Default::default(), &mut reserved) {
+                remote = self.remote_source_numbers(&peers);
+            }
         }
         let s = &snap.schematic;
         let nets = snap.networks();
         // Renumerar tudo dá números novos; numerar só os novos
         // mantém todo número já desenhado e nunca entrega um deles a
         // outra rede.
-        let numbers = s.assign_wire_numbers(&nets, !all, None, reserved);
+        let mut numbers = s.assign_wire_numbers(&nets, !all, None, reserved);
+        // A rede de um destino cuja origem está em outra folha recebe o
+        // número da origem, como no ACADE (o fixo do destino fica e a
+        // auditoria aponta a diferença).
+        if !remote.is_empty() {
+            let index = sync::SignalIndex::new(&snap);
+            let local: std::collections::HashSet<String> = snap
+                .arrows
+                .iter()
+                .filter(|a| a.kind == el::signals::SignalKind::Source)
+                .map(|a| a.code.trim().to_ascii_uppercase())
+                .collect();
+            for a in snap.arrows.iter().filter(|a| a.kind == el::signals::SignalKind::Destination) {
+                let code = a.code.trim().to_ascii_uppercase();
+                let (Some(number), false) = (remote.get(&code), local.contains(&code)) else {
+                    continue;
+                };
+                let Some(w) = index.wire(a) else { continue };
+                if let Some(k) = nets.iter().position(|n| n.wires.contains(&w)) {
+                    if numbers[k].is_some() && !nets[k].wires.iter().any(|w| s.wires[*w].fixed.is_some()) {
+                        numbers[k] = Some(number.clone());
+                    }
+                }
+            }
+        }
         // Redes que já têm um número o mantêm, a menos que `all`.
         let numbered = |net: &el::model::Network| -> Vec<Handle> {
             snap.wire_numbers

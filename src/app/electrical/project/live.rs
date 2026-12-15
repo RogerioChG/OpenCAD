@@ -334,6 +334,24 @@ impl OpenCADStudio {
         Some(views)
     }
 
+    /// O número da rede de origem de cada código de sinal nas outras folhas,
+    /// quando o projeto tem uma única origem para o código.
+    pub(in crate::app::electrical) fn remote_source_numbers(&self, peers: &[Rc<View>]) -> HashMap<String, String> {
+        let mut found: HashMap<String, Vec<String>> = HashMap::new();
+        for v in peers {
+            for a in v.snap.arrows.iter().filter(|a| a.kind == SignalKind::Source && !code(a).is_empty()) {
+                found.entry(code(a)).or_default().push(v.signals.number(a));
+            }
+        }
+        found
+            .into_iter()
+            .filter_map(|(c, n)| match n.as_slice() {
+                [one] if !one.is_empty() => Some((c, one.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// F2-01: recusa, antes de gravar, uma troca de tag de pai cujos filhos
     /// em outra folha não possam acompanhar: folha ilegível, aba somente
     /// leitura ou operação de projeto em andamento.

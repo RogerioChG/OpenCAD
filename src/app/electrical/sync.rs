@@ -209,11 +209,13 @@ impl SignalIndex {
             .collect();
         let logical = snap.networks();
         let mut numbers = HashMap::new();
+        // O número herdado é o do lado da origem (fixo, senão o desenhado).
+        let dest = s.destination_side();
         for net in &logical {
-            let text = net
-                .wires
-                .iter()
-                .find_map(|w| s.wires[*w].fixed.as_ref())
+            let text = s
+                .source_wires(net, &dest)
+                .find_map(|w| s.wires[w].fixed.as_ref())
+                .or_else(|| s.source_wires(net, &dest).find_map(|w| s.wires[w].label.as_ref()))
                 .or_else(|| net.wires.iter().find_map(|w| s.wires[*w].label.as_ref()));
             if let Some(text) = text {
                 for &w in &net.wires {

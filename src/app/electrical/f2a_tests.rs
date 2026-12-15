@@ -758,3 +758,78 @@ fn f2a_sync_with_ambiguous_source_reports_what_was_left_out() {
     assert!(a.command_line.history.last().is_some_and(|e| e.text.ends_with("Wire types synchronized.") && !e.text.contains("INVALID")));
     assert!(a.command_line.history.len() > start);
 }
+
+/// Item 6 (D5 da simulação): duas escadas 100–105 e 200–205 ligadas por uma
+/// seta; revisar a da origem para 300 numera os dois lados pela origem, não
+/// pela menor referência (antes os dois viravam 202).
+#[test]
+fn f2a_signal_source_numbers_both_sides_after_ladder_revision() {
+    use el::signals::SignalKind::*;
+    let (mut a, i) = setup(LiveMode::Online);
+    for (x, first) in [(0., 100), (200., 200)] {
+        a.electrical(
+            i,
+            Request::InsertLadder(el::ladder::Ladder {
+                origin: p(x, 0.),
+                width: 100.,
+                spacing: 20.,
+                rungs: 6,
+                first_ref: first,
+                increment: 1,
+                show_refs: true,
+                draw_rungs: false,
+                phases: 1,
+            }),
+        );
+        a.finish_all_pending_history();
+    }
+    wire(&mut a, i, p(20., -60.), p(60., -60.));
+    wire(&mut a, i, p(220., -40.), p(260., -40.));
+    for (kind, at, side) in [(Source, p(60., -60.), 4), (Destination, p(220., -40.), 1)] {
+        a.signal(i, signals::SigRequest::Insert { kind, at, side, code: "M1".into(), desc: String::new() });
+        a.finish_all_pending_history();
+    }
+    a.electrical(i, Request::WireNumbers { all: true, fixed: false });
+    a.finish_all_pending_history();
+    let numbers = |a: &OpenCADStudio| {
+        let snap = a.electrical_snapshot(i);
+        let mut n: Vec<String> = snap.arrows.iter().map(|x| x.wireno.clone()).collect();
+        n.extend(snap.wire_numbers.iter().map(|m| m.text.clone()));
+        n
+    };
+    assert!(numbers(&a).iter().all(|n| n == "103"), "{:?}", numbers(&a));
+    let part = a
+        .electrical_snapshot(i)
+        .schematic
+        .wires
+        .iter()
+        .find(|w| w.rail && w.a.x == 0.)
+        .unwrap()
+        .key;
+    a.electrical(i, Request::Graphics(graphics::Action::Revise { part, first: 300, spacing: 20., rungs: 6 }));
+    a.finish_all_pending_history();
+    let after = numbers(&a);
+    assert!(!after.is_empty() && after.iter().all(|n| n == "303"), "{after:?}");
+    // Ao vivo: a origem levada para a linha 301 leva o número dos dois lados.
+    let snap = a.electrical_snapshot(i);
+    let keys: Vec<u64> = snap
+        .schematic
+        .wires
+        .iter()
+        .filter(|w| !w.rail && w.a.y == -60. && w.a.x < 100.)
+        .map(|w| w.key)
+        .chain(snap.arrows.iter().filter(|x| x.kind == Source).map(|x| x.key))
+        .collect();
+    assert_eq!(keys.len(), 2);
+    a.tabs[i].scene.session.selection_set.selected = keys.iter().map(|k| h(*k)).collect();
+    feed(&mut a, &["MOVE", "0,0", "0,40"]);
+    a.finish_all_pending_history();
+    let moved = numbers(&a);
+    assert!(moved.iter().all(|n| n == "301"), "{moved:?}");
+    // Renumerar a escada da origem também transmite o número.
+    a.electrical(i, Request::Graphics(graphics::Action::Renumber { first: 20, increment: 2 }));
+    a.finish_all_pending_history();
+    let renumbered = numbers(&a);
+    assert!(renumbered.windows(2).all(|w| w[0] == w[1]), "{renumbered:?}");
+    assert_ne!(renumbered[0], "202");
+}

@@ -241,8 +241,42 @@ impl Schematic {
     /// O ponto a partir do qual uma rede é numerada: a ponta de fio com a menor
     /// referência de linha, depois a mais à esquerda; fora das escadas, a mais acima e à esquerda.
     pub fn anchor(&self, net: &Network) -> (Option<u32>, P2) {
+        let dest = if self.links.is_empty() { HashSet::new() } else { self.destination_side() };
+        self.anchor_in(net, &dest)
+    }
+
+    /// Os fios do lado de destino das setas de sinal: as redes físicas (sem
+    /// as ligações virtuais) que tocam a ponta de um destino e nenhuma
+    /// origem. Numa rede ligada por seta, o número vem sempre da origem.
+    pub fn destination_side(&self) -> HashSet<usize> {
+        if self.links.is_empty() {
+            return HashSet::new();
+        }
+        let mut local = self.clone();
+        local.links.clear();
+        let touches = |w: usize, q: P2| on_segment(q, self.wires[w].a, self.wires[w].b, TOL);
+        let mut out = HashSet::new();
+        for net in local.networks() {
+            let dest = self.links.iter().any(|(_, b)| net.wires.iter().any(|w| touches(*w, *b)));
+            let source = self.links.iter().any(|(a, _)| net.wires.iter().any(|w| touches(*w, *a)));
+            if dest && !source {
+                out.extend(net.wires.iter().copied());
+            }
+        }
+        out
+    }
+
+    /// Os fios de `net` que decidem o número: os do lado da origem, se houver.
+    pub fn source_wires<'a>(&self, net: &'a Network, dest: &'a HashSet<usize>) -> impl Iterator<Item = usize> + 'a {
+        let all = net.wires.iter().all(|w| dest.contains(w));
+        net.wires.iter().copied().filter(move |w| all || !dest.contains(w))
+    }
+
+    /// A âncora de `net` sem os fios do lado de destino `dest`
+    /// (veja [`Schematic::destination_side`]).
+    pub fn anchor_in(&self, net: &Network, dest: &HashSet<usize>) -> (Option<u32>, P2) {
         let mut best: Option<(Option<u32>, P2)> = None;
-        for &w in &net.wires {
+        for w in self.source_wires(net, dest) {
             let wire = &self.wires[w];
             for q in [wire.a, wire.b] {
                 let r = self.line_ref(q);
@@ -310,8 +344,11 @@ impl Schematic {
     pub fn assign_wire_numbers(&self, nets: &[Network], keep_drawn: bool, affected: Option<&HashSet<usize>>, mut taken: HashSet<String>) -> Vec<Option<String>> {
         let s = &self.settings;
         let mut out: Vec<Option<String>> = vec![None; nets.len()];
+        // Numa rede ligada por seta de sinal, a origem decide: o número fixo
+        // e a referência vêm do seu lado; um fixo só no destino não a sobrepõe.
+        let dest = self.destination_side();
         for (k, net) in nets.iter().enumerate() {
-            if let Some(f) = net.wires.iter().find_map(|w| self.wires[*w].fixed.clone()) {
+            if let Some(f) = self.source_wires(net, &dest).find_map(|w| self.wires[w].fixed.clone()) {
                 taken.insert(f.to_ascii_uppercase());
                 out[k] = Some(f);
             }
@@ -321,14 +358,18 @@ impl Schematic {
                 if out[k].is_some() {
                     continue;
                 }
-                if let Some(l) = net.wires.iter().find_map(|w| self.wires[*w].label.clone()) {
+                let label = self
+                    .source_wires(net, &dest)
+                    .find_map(|w| self.wires[w].label.clone())
+                    .or_else(|| net.wires.iter().find_map(|w| self.wires[*w].label.clone()));
+                if let Some(l) = label {
                     taken.insert(l.to_ascii_uppercase());
                     out[k] = Some(l);
                 }
             }
         }
         let mut order: Vec<usize> = (0..nets.len()).filter(|k| out[*k].is_none() && affected.is_none_or(|set|set.contains(k)) && self.numbered(&nets[*k])).collect();
-        let anchors: std::collections::HashMap<_,_> = order.iter().map(|k| (*k,self.anchor(&nets[*k]))).collect();
+        let anchors: std::collections::HashMap<_,_> = order.iter().map(|k| (*k,self.anchor_in(&nets[*k], &dest))).collect();
         order.sort_by(|a, b| {
             let (ra, pa) = anchors[a];
             let (rb, pb) = anchors[b];
@@ -657,6 +698,38 @@ mod tests {
         assert_eq!(at(46.0), 90.0);
         assert_eq!(at(90.0), 90.0);
         assert_eq!(at(180.0), 0.0);
+    }
+
+    #[test]
+    fn the_signal_source_numbers_the_joined_network() {
+        // Item 6: a origem (linha 102) é maior que o destino (linha 100), e
+        // ainda assim o número vem dela.
+        let mut s = Schematic {
+            wires: vec![wire(1, 0.0, 100.0, 40.0, 100.0), wire(2, 0.0, 80.0, 40.0, 80.0)],
+            components: vec![comp(9, "K100", [p(0.0, 100.0), p(-10.0, 100.0)], false)],
+            ladders: vec![ladder()],
+            ..Default::default()
+        };
+        // (origem, destino)
+        s.links.push((p(40.0, 80.0), p(40.0, 100.0)));
+        assert_eq!(s.destination_side(), [0].into_iter().collect());
+        let nets = s.networks();
+        assert_eq!(nets.len(), 1);
+        assert_eq!(s.wire_numbers(&nets), vec![Some("102".into())]);
+        assert_eq!(s.anchor(&nets[0]).0, Some(102));
+        // Um número desenhado só no destino não prevalece sobre o da origem.
+        s.wires[0].label = Some("100".into());
+        s.wires[1].label = Some("102".into());
+        assert_eq!(s.current_wire_numbers(&nets), vec![Some("102".into())]);
+        // Um fixo só no destino não sobrepõe a origem e vira diagnóstico.
+        s.wires[1].label = None;
+        s.wires[0].fixed = Some("X9".into());
+        assert_eq!(s.wire_numbers(&nets), vec![Some("102".into())]);
+        let issues = crate::audit::run(&s);
+        assert!(issues.iter().any(|i| i.code == "SIGNAL_FIXED" && i.message.contains("X9")), "{issues:?}");
+        // O fixo da origem é transmitido.
+        s.wires[1].fixed = Some("S1".into());
+        assert_eq!(s.wire_numbers(&nets), vec![Some("S1".into())]);
     }
 
     #[test]

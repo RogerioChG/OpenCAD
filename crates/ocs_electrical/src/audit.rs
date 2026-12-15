@@ -124,6 +124,36 @@ pub fn run_with_networks(s: &Schematic, nets: &[crate::model::Network]) -> Vec<I
             e.1 &= pinned;
         }
     }
+    // Numa rede ligada por seta de sinal o número vem da origem: um número
+    // fixo só no lado do destino, diferente do da origem, não a sobrepõe.
+    let dest = s.destination_side();
+    if !dest.is_empty() {
+        for n in nets {
+            let source = s
+                .source_wires(n, &dest)
+                .find_map(|w| s.wires[w].fixed.clone().or_else(|| s.wires[w].label.clone()))
+                .unwrap_or_default();
+            let mut fixed: Vec<String> = n
+                .wires
+                .iter()
+                .filter(|w| dest.contains(w))
+                .filter_map(|w| s.wires[*w].fixed.clone())
+                .filter(|f| !f.eq_ignore_ascii_case(&source))
+                .collect();
+            fixed.sort();
+            fixed.dedup();
+            for f in fixed {
+                let at = n.wires.iter().find(|w| dest.contains(w)).map(|w| s.wires[*w].a);
+                out.push(Issue {
+                    severity: Severity::Warning,
+                    code: "SIGNAL_FIXED",
+                    message: format!("Fixed wire number {f} on a signal destination does not match the source"),
+                    at,
+                    key: None,
+                });
+            }
+        }
+    }
     let mut used: Vec<_> = used.into_iter().collect();
     used.sort();
     for (f, (count, all_pinned)) in used {

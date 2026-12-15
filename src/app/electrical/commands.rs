@@ -2157,6 +2157,10 @@ fn audit_message(i: &el::audit::Issue) -> String {
         "MIXED_WIRENO" => m
             .strip_prefix("One wire network carries several fixed numbers: ")
             .map(|n| crate::t!("One wire network carries several fixed numbers: %{numbers}", numbers = n)),
+        "SIGNAL_FIXED" => m
+            .strip_prefix("Fixed wire number ")
+            .and_then(|s| s.strip_suffix(" on a signal destination does not match the source"))
+            .map(|n| crate::t!("Fixed wire number %{number} on a signal destination does not match the source", number = n)),
         "DUP_WIRENO" => m.strip_prefix("Wire number ").and_then(|s| s.strip_suffix(" networks")).and_then(|s| {
             if let Some((number, count)) = s.rsplit_once(" is fixed on ") {
                 Some(crate::t!("Wire number %{number} is fixed on %{count} networks", number = number, count = count))

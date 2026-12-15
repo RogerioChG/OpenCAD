@@ -12999,6 +12999,7 @@ electrical-cmd =
     .audit-mixed-wireno = One wire network carries several fixed numbers: __ocs_arg_numbers__
     .audit-dup-wireno = Wire number __ocs_arg_number__ is fixed on __ocs_arg_count__ networks
     .audit-dup-wireno-drawn = Wire number __ocs_arg_number__ is on __ocs_arg_count__ networks
+    .audit-signal-fixed = Fixed wire number __ocs_arg_number__ on a signal destination does not match the source
     .set-positive = __ocs_arg_key__: a positive number is expected, got '__ocs_arg_value__'
     .set-whole = __ocs_arg_key__: a whole number is expected, got '__ocs_arg_value__'
     .set-standard = __ocs_arg_key__: IEC or JIC
