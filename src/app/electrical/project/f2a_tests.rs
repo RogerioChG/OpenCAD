@@ -192,3 +192,31 @@ fn f2a_signal_type_and_number_on_closed_destination() {
     assert_eq!(target.arrows[0].wireno, source.arrows[0].wireno);
     assert_eq!(target.wire_numbers.len(), 1);
 }
+
+#[test]
+fn f2ad_destination_edit_awaiting_observer_is_not_linked_to_source_undo() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    app.finish_all_pending_history();
+    assert!(a < b);
+    app.el_undo(b, "LINE");
+    let line = app.tabs[b].scene.add_entities(vec![EntityType::Line(document::entities::Line::default())])[0];
+    app.finish_pending_history(b);
+    assert!(app.tabs[b].history.commit_hook.has_queued_edit());
+    app.active_tab = a;
+    let key = app.electrical_snapshot(a).schematic.components[0].key;
+    let mut ins = app.el_insert(a, key).unwrap();
+    ins.insert_point.y -= 20.;
+    for att in &mut ins.attributes {
+        att.insertion_point.y -= 20.;
+        att.alignment_point.y -= 20.;
+    }
+    app.el_undo(a, "MOVE");
+    app.el_update(a, EntityType::Insert(ins));
+    app.finish_all_pending_history();
+    assert!(app.palettes.electrical.project.session.as_ref().unwrap().tasks.iter().any(|t| t.kind == "electrical_live"));
+    app.undo_steps(1);
+    assert!(app.tabs[b].scene.session.document.get_entity(line).is_some());
+    assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
+}

@@ -209,6 +209,11 @@ pub(in crate::app) struct CommitQueue {
 }
 
 impl CommitQueue {
+    /// Uma derivação de outra aba ainda entraria no átomo desta edição.
+    pub(in crate::app) fn has_queued_edit(&self) -> bool {
+        self.notices.last().is_some_and(|n| n.origin == CommitOrigin::Edit)
+    }
+
     pub(super) fn has_unfinalized_live(&self) -> bool { !self.live_sources.is_empty() }
     /// Retira só a contribuição enfileirada de uma entrada que foi removida.
     /// O índice também distingue uma derivação suprimida entre documentos,

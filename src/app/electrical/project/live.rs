@@ -258,6 +258,7 @@ impl OpenCADStudio {
                     j != i
                         && (self.tabs[j].edit_lock_conflict
                             || self.tabs[j].history.pending.is_some()
+                            || self.tabs[j].history.commit_hook.has_queued_edit()
                             || (v.snap.schematic.settings.live_mode == LiveMode::Offline && !explicit))
                 });
             if pending {
@@ -321,6 +322,7 @@ impl OpenCADStudio {
             }
             if j != i
                 && (self.tabs[j].history.pending.is_some()
+                    || self.tabs[j].history.commit_hook.has_queued_edit()
                     || (!explicit && v.snap.schematic.settings.live_mode != LiveMode::Online))
             {
                 continue;
@@ -542,6 +544,7 @@ impl OpenCADStudio {
                     return None;
                 }
                 if tab.edit_lock_conflict
+                    || tab.history.commit_hook.has_queued_edit()
                     || tab.history.pending.is_some()
                     || host
                         .live_applied
