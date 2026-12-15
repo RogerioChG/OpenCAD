@@ -188,6 +188,26 @@ mod reference_tests {
     use super::*;
 
     #[test]
+    fn electrical_live_buttons_help_and_icons() {
+        let groups = ElectricalModule.ribbon_groups();
+        for name in ["AESYNCWIRETYPE", "AELIVEUPDATE"] {
+            assert_eq!(COMMANDS.iter().filter(|c| **c == name).count(), 1);
+            let page = crate::help::lookup(name).unwrap();
+            assert_ne!(page.source("pt-BR"), page.source("en-US"));
+            let buttons: Vec<_> = groups.iter().flat_map(|group| &group.tools).filter_map(|item| {
+                match item {
+                    RibbonItem::LabeledTool(button) if button.id == name => Some(button),
+                    _ => None,
+                }
+            }).collect();
+            let [button] = buttons.as_slice() else { panic!("{name}") };
+            assert!(matches!(&button.event, ModuleEvent::Command(cmd) if cmd == name));
+            let IconKind::Svg(bytes) = button.icon else { panic!("{name}") };
+            assert!(!std::str::from_utf8(bytes).unwrap().contains("<circle"));
+        }
+    }
+
+    #[test]
     fn electrical_reference_buttons_help_and_icons() {
         let groups = ElectricalModule.ribbon_groups();
         for name in ["AEXYGRID", "AEXZONE", "AEREVISELADDER", "AERENUMBERLADDER", "AELOCATIONBOX", "AELOCATIONSYMBOL", "AECOPYINSTLOC", "AEUPDATEIECTAG", "AELINK", "AEREFARROWFROM", "AEREFARROWTO"] {
