@@ -860,3 +860,50 @@ fn f2ad_signal_source_numbers_closed_destination_and_aewireno_keeps_it() {
     assert_eq!(dest.wire_numbers.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(), ["103"]);
     assert_eq!(dest.arrows[0].wireno, "103");
 }
+
+// ── F2-08: sincronização só de camada não fala de sinais ─────────────────
+
+/// Com duas origens para S9, a sincronização pedida só para uma camada
+/// (sinais desmarcados) publica a camada e termina com êxito, sem nada
+/// sobre sinais; com os sinais marcados, o resumo parcial continua.
+#[test]
+fn f2ad_layer_only_sync_says_nothing_about_signals() {
+    use ocs_electrical::signals::SignalKind;
+    let (_dir, mut app) = signal_fixture();
+    let a = open(&mut app, 0);
+    let _b = open(&mut app, 1);
+    app.active_tab = a;
+    app.el_undo(a, "LINE");
+    let mut line = document::entities::Line::from_points(
+        document::types::Vector3::new(20., -20., 0.),
+        document::types::Vector3::new(80., -20., 0.),
+    );
+    line.common.layer = "WIRES".into();
+    app.el_add(a, vec![EntityType::Line(line)]);
+    app.finish_all_pending_history();
+    // COPY da origem para o fio novo: duas origens para S9, como no relatório.
+    let source = app.electrical_snapshot(a).arrows[0].key;
+    app.tabs[a].scene.session.selection_set.selected = [document::Handle::new(source)].into_iter().collect();
+    for line in ["COPY", "80,-60", "80,-20", ""] {
+        let _ = app.update(Message::CommandInput(line.to_string()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+    app.finish_all_pending_history();
+    let sources = app.electrical_snapshot(a).arrows.iter().filter(|x| x.kind == SignalKind::Source).count();
+    assert_eq!(sources, 2, "{:?}", app.electrical_snapshot(a).arrows);
+    // A análise ao vivo pode ter anotado S9; isso não é desta sincronização.
+    app.palettes.electrical.unsynced_signals.insert("S9".into(), 2);
+    let start = app.command_line.history.len();
+    app.electrical(a, Request::SyncWireTypes { signals: false, layers: vec!["WIRES".into()] });
+    app.finish_all_pending_history();
+    let lines: Vec<String> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(!lines.iter().any(|l| l.contains("S9") || l.contains("signal")), "{lines:?}");
+    assert!(lines.last().is_some_and(|l| l.ends_with("Wire types synchronized.")), "{lines:?}");
+    // Com os sinais, a origem duplicada continua relatada.
+    let start = app.command_line.history.len();
+    app.electrical(a, Request::SyncWireTypes { signals: true, layers: vec![] });
+    app.finish_all_pending_history();
+    let lines: Vec<String> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(lines.iter().any(|l| l.ends_with("S9 was not synchronized: there are 2 sources.")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.ends_with("Wire types synchronized.")), "{lines:?}");
+}

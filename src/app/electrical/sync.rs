@@ -344,12 +344,14 @@ impl OpenCADStudio {
             self.el_error(crate::t!("Read-only session (--read-only): saving is disabled."));
             return;
         }
+        // F2-08: a lista de códigos sem sincronizar é desta execução. Uma
+        // análise anterior (edição ao vivo) não pode vazar para o relatório.
+        self.palettes.electrical.unsynced_signals.clear();
         #[cfg(feature = "electrical-project")]
         if self.live_project_sheet(i).is_some() {
             self.sync_project_types(i, signals, layers);
             return;
         }
-        self.palettes.electrical.unsynced_signals.clear();
         if signals {
             self.sync_local_signals(i);
             for e in self.signal_changes(i) {
@@ -360,7 +362,7 @@ impl OpenCADStudio {
         if !layers.is_empty() {
             self.el_error(crate::t!("Create or open an electrical project."));
         } else {
-            self.finish_wire_type_sync();
+            self.finish_wire_type_sync(signals);
         }
     }
 
@@ -376,10 +378,12 @@ impl OpenCADStudio {
     }
 
     /// Mensagem final de AESYNCWIRETYPE: o êxito só aparece quando nenhum
-    /// código ficou de fora; senão, um resumo por código (F2-03).
-    pub(super) fn finish_wire_type_sync(&mut self) {
+    /// código ficou de fora; senão, um resumo por código (F2-03). Sem a
+    /// opção dos sinais (`signals` falso), nada sobre sinais entra no
+    /// relatório (F2-08).
+    pub(super) fn finish_wire_type_sync(&mut self, signals: bool) {
         let skipped = std::mem::take(&mut self.palettes.electrical.unsynced_signals);
-        if skipped.is_empty() {
+        if skipped.is_empty() || !signals {
             self.el_say(crate::t!("Wire types synchronized."));
             return;
         }

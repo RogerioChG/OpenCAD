@@ -469,7 +469,7 @@ impl OpenCADStudio {
         };
         match self.propagate_live(i, intent, None) {
             Err(e) => self.el_error(e),
-            Ok(()) => self.finish_wire_type_sync(),
+            Ok(()) => self.finish_wire_type_sync(signals),
         }
     }
 
