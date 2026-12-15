@@ -832,6 +832,20 @@ impl OpenCADStudio {
                 remote = self.remote_source_numbers(&peers);
             }
         }
+        // F2-09: "somente novos" também acha a rede com vários números e a
+        // consolida pela regra da união; os marcadores que saem são apagados
+        // no mesmo passo.
+        let surplus = if all { Vec::new() } else { association::surplus_numbers(&snap) };
+        if !surplus.is_empty() {
+            for m in snap.wire_numbers.iter().filter(|m| surplus.contains(&m.handle)) {
+                if let Some(w) = snap.schematic.wires.iter_mut().find(|w| Some(w.key) == m.owner) {
+                    if w.label.as_deref() == Some(m.text.as_str()) {
+                        w.label = None;
+                    }
+                }
+            }
+            snap.wire_numbers.retain(|m| !surplus.contains(&m.handle));
+        }
         let s = &snap.schematic;
         let nets = snap.networks();
         // Renumerar tudo dá números novos; numerar só os novos
@@ -872,7 +886,7 @@ impl OpenCADStudio {
         };
         // Renumerar tudo primeiro apaga todo número que não é
         // fixo, para que nenhum fique para trás num fio que entretanto se moveu.
-        let mut erase: Vec<Handle> = if all { snap.wire_numbers.iter().filter(|n| !n.fixed).map(|n| n.handle).collect() } else { Vec::new() };
+        let mut erase: Vec<Handle> = if all { snap.wire_numbers.iter().filter(|n| !n.fixed).map(|n| n.handle).collect() } else { surplus.clone() };
         let mut add = Vec::new();
         let text_h = s.settings.text_height;
         // O motor decide quais redes recebem número
@@ -922,6 +936,9 @@ impl OpenCADStudio {
             .collect();
         let n = ents.len();
         self.el_add(i, ents);
+        if !surplus.is_empty() {
+            self.el_say(crate::t!("%{count} extra wire number(s) removed from joined networks.", count = surplus.len()));
+        }
         self.el_say(crate::t!("%{count} wire number(s) placed.", count = n));
     }
 

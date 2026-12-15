@@ -833,3 +833,125 @@ fn f2a_signal_source_numbers_both_sides_after_ladder_revision() {
     assert!(renumbered.windows(2).all(|w| w[0] == w[1]), "{renumbered:?}");
     assert_ne!(renumbered[0], "202");
 }
+
+// ── F2-09: a união ao vivo de duas redes numeradas deixa um só número ────
+
+fn set_number(a: &mut OpenCADStudio, i: usize, at: P2, text: &str, fixed: bool) {
+    let key = a
+        .electrical_snapshot(i)
+        .wire_numbers
+        .iter()
+        .find(|m| m.at.approx(at, 0.5))
+        .unwrap_or_else(|| panic!("sem número em {at:?}"))
+        .handle
+        .value();
+    a.electrical(i, Request::EditWireNumber { key, text: text.into(), fixed });
+    a.finish_all_pending_history();
+}
+
+fn texts(a: &OpenCADStudio, i: usize) -> Vec<String> {
+    let mut v: Vec<String> = a.electrical_snapshot(i).wire_numbers.iter().map(|m| m.text.clone()).collect();
+    v.sort();
+    v
+}
+
+/// Duas redes numeradas, 8 embaixo e 7 em cima, na numeração sequencial.
+fn two_numbered(mode: LiveMode) -> (OpenCADStudio, usize) {
+    let (mut a, i) = setup(LiveMode::Online);
+    a.tabs[i].scene.session.selection_set.selected.clear();
+    let mut s = a.electrical_snapshot(i).schematic.settings;
+    s.wire_mode = el::settings::WireMode::Sequential;
+    a.electrical(i, Request::Settings(s.clone()));
+    a.finish_all_pending_history();
+    wire(&mut a, i, p(0., 0.), p(40., 0.));
+    wire(&mut a, i, p(0., 20.), p(40., 20.));
+    set_number(&mut a, i, p(20., 0.), "8", false);
+    set_number(&mut a, i, p(20., 20.), "7", false);
+    assert_eq!(texts(&a, i), ["7", "8"]);
+    if mode != LiveMode::Online {
+        s.live_mode = mode;
+        a.electrical(i, Request::Settings(s));
+        a.finish_all_pending_history();
+    }
+    (a, i)
+}
+
+/// Um fio-ponte desenhado por um comando AE (sem a regra genérica).
+fn ae_wire(app: &mut OpenCADStudio, i: usize, a: P2, b: P2) -> u64 {
+    app.el_undo(i, "AEWIRE");
+    let mut line = Line::from_points(v3(a), v3(b));
+    line.common.layer = "WIRES".into();
+    let key = app.el_add(i, vec![EntityType::Line(line)])[0].value();
+    app.finish_all_pending_history();
+    key
+}
+
+/// A ponte em T, por LINE ou por um comando AE, deixa só o menor número na
+/// ordem da numeração; UNDO e REDO voltam e refazem os dois marcadores
+/// junto com a ponte, num passo só.
+#[test]
+fn f2ad_live_union_keeps_one_number_with_undo_redo() {
+    for ae in [false, true] {
+        let (mut a, i) = two_numbered(LiveMode::Online);
+        let undo = a.tabs[i].history.undo_stack.len();
+        if ae {
+            ae_wire(&mut a, i, p(10., 20.), p(10., 0.));
+        } else {
+            wire(&mut a, i, p(10., 20.), p(10., 0.));
+        }
+        assert_eq!(texts(&a, i), ["7"], "ae={ae}: a rede unida fica com o menor número");
+        let _ = a.update(Message::History(HistoryMsg::Undo));
+        assert_eq!(a.tabs[i].history.undo_stack.len(), undo, "ae={ae}: um passo só");
+        assert_eq!(texts(&a, i), ["7", "8"], "ae={ae}");
+        let _ = a.update(Message::History(HistoryMsg::Redo));
+        assert_eq!(texts(&a, i), ["7"], "ae={ae}");
+    }
+}
+
+/// O fixo prevalece; dois fixos diferentes ficam e AEAUDIT aponta o conflito.
+#[test]
+fn f2ad_live_union_fixed_number_wins_and_two_fixed_are_audited() {
+    let (mut a, i) = two_numbered(LiveMode::Online);
+    set_number(&mut a, i, p(20., 0.), "8", true);
+    wire(&mut a, i, p(10., 20.), p(10., 0.));
+    assert_eq!(texts(&a, i), ["8"]);
+    let (mut a, i) = two_numbered(LiveMode::Online);
+    set_number(&mut a, i, p(20., 0.), "8", true);
+    set_number(&mut a, i, p(20., 20.), "7", true);
+    wire(&mut a, i, p(10., 20.), p(10., 0.));
+    assert_eq!(texts(&a, i), ["7", "8"]);
+    let issues = el::audit::run(&a.electrical_snapshot(i).schematic);
+    assert!(issues.iter().any(|x| x.code == "MIXED_WIRENO"), "{issues:?}");
+}
+
+/// Sem fixo, o número da rede de origem de sinal fica, mesmo maior.
+#[test]
+fn f2ad_live_union_keeps_the_signal_source_number() {
+    use el::signals::SignalKind::*;
+    let (mut a, i) = two_numbered(LiveMode::Online);
+    a.signal(i, signals::SigRequest::Insert { kind: Source, at: p(40., 0.), side: 4, code: "M1".into(), desc: String::new() });
+    a.finish_all_pending_history();
+    let arrow = a.electrical_snapshot(i).arrows[0].clone();
+    assert_eq!(arrow.wireno, "8", "{arrow:?}");
+    wire(&mut a, i, p(10., 20.), p(10., 0.));
+    assert_eq!(texts(&a, i), ["8"]);
+}
+
+/// AEWIRENO "somente novos" acha a rede unida com dois números (unida com
+/// o modo desativado) e a consolida pela mesma regra, num passo de UNDO.
+#[test]
+fn f2ad_aewireno_new_only_consolidates_a_network_with_two_numbers() {
+    let (mut a, i) = two_numbered(LiveMode::Off);
+    wire(&mut a, i, p(10., 20.), p(10., 0.));
+    assert_eq!(texts(&a, i), ["7", "8"], "desativado: nada muda ao vivo");
+    let start = a.command_line.history.len();
+    a.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    a.finish_all_pending_history();
+    assert_eq!(texts(&a, i), ["7"]);
+    let lines: Vec<String> = a.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(lines.iter().any(|l| l.contains("1 extra wire number(s) removed")), "{lines:?}");
+    let _ = a.update(Message::History(HistoryMsg::Undo));
+    assert_eq!(texts(&a, i), ["7", "8"]);
+    let _ = a.update(Message::History(HistoryMsg::Redo));
+    assert_eq!(texts(&a, i), ["7"]);
+}

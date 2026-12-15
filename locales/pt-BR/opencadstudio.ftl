@@ -16126,3 +16126,4 @@ electrical-live =
     .label-023 = Tipos de fio sincronizados só em parte: __ocs_fmt_0__ código(s) de sinal ficaram de fora.
     .label-024 = Troca de tag recusada: os componentes relacionados de __ocs_fmt_0__ em outros desenhos não podem ser atualizados (__ocs_fmt_1__). Nada foi alterado.
     .label-025 = o desenho __ocs_fmt_0__ está somente leitura
+    .label-026 = __ocs_arg_count__ número(s) de fio a mais removido(s) das redes unidas.

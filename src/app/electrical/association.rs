@@ -41,6 +41,77 @@ fn expand(s: &Schematic, nets: &[Network], keys: &mut HashSet<u64>) {
     }
 }
 
+/// F2-09: a ordem de preferência entre os marcadores de uma rede com vários
+/// números; o primeiro fica. Vem antes o número da rede de origem de sinal
+/// (o que a seta da rede já carrega em WIRENO, decisão do usuário) e depois a
+/// ordem da numeração: na sequencial o menor valor, na por referência a menor
+/// referência (do fio do marcador), com o texto como desempate.
+pub(super) fn union_key(
+    s: &Schematic,
+    arrows: &[el::signals::Arrow],
+    net: &Network,
+    marker: &drawing::WireNumberRef,
+) -> (bool, u32, u64, String) {
+    let on_net = |q: P2| net.wires.iter().any(|w| on_segment(q, s.wires[*w].a, s.wires[*w].b, TOL));
+    let signal: Vec<&str> = arrows
+        .iter()
+        .filter(|a| !a.wireno.trim().is_empty() && on_net(a.at))
+        .map(|a| a.wireno.trim())
+        .collect();
+    let foreign = !signal.is_empty() && !signal.iter().any(|t| t.eq_ignore_ascii_case(marker.text.trim()));
+    let reference = match s.settings.wire_mode {
+        el::settings::WireMode::Sequential => 0,
+        el::settings::WireMode::LineRef => marker
+            .owner
+            .and_then(|k| s.wires.iter().find(|w| w.key == k))
+            .and_then(|w| [w.a, w.b].into_iter().filter_map(|q| s.line_ref(q)).min())
+            .or_else(|| s.line_ref(marker.at))
+            .unwrap_or(u32::MAX),
+    };
+    let digits: String = marker.text.chars().skip_while(|c| !c.is_ascii_digit()).take_while(char::is_ascii_digit).collect();
+    let value = digits.parse().unwrap_or(u64::MAX);
+    (foreign, reference, value, marker.text.to_ascii_uppercase())
+}
+
+/// F2-09: os marcadores a apagar para que cada rede física fique com um só
+/// número. Um fixo prevalece sobre os demais; dois fixos diferentes ficam os
+/// dois (AEAUDIT aponta MIXED_WIRENO). Marcadores repetidos com o mesmo texto
+/// não são mexidos.
+pub(super) fn surplus_numbers(snap: &drawing::Snapshot) -> Vec<document::Handle> {
+    if snap.wire_numbers.len() < 2 {
+        return vec![];
+    }
+    let s = &snap.schematic;
+    let mut local = s.clone();
+    local.links.clear();
+    let mut erase = vec![];
+    for net in local.networks() {
+        let keys: HashSet<u64> = net.wires.iter().map(|w| s.wires[*w].key).collect();
+        let mut markers: Vec<&drawing::WireNumberRef> = snap
+            .wire_numbers
+            .iter()
+            .filter(|m| {
+                m.owner.is_some_and(|k| keys.contains(&k))
+                    || (m.owner.is_none()
+                        && net.wires.iter().any(|w| on_segment(m.at, s.wires[*w].a, s.wires[*w].b, 0.05)))
+            })
+            .collect();
+        let mut texts: Vec<String> = markers.iter().map(|m| m.text.trim().to_ascii_uppercase()).collect();
+        texts.sort();
+        texts.dedup();
+        if texts.len() < 2 {
+            continue;
+        }
+        if markers.iter().any(|m| m.fixed) {
+            erase.extend(markers.iter().filter(|m| !m.fixed).map(|m| m.handle));
+            continue;
+        }
+        markers.sort_by_cached_key(|m| union_key(s, &snap.arrows, &net, m));
+        erase.extend(markers.iter().skip(1).map(|m| m.handle));
+    }
+    erase
+}
+
 impl OpenCADStudio {
     pub(super) fn live_settings(&self, i: usize, mut local: Settings) -> Settings {
         #[cfg(feature = "electrical-project")]
@@ -222,6 +293,14 @@ impl OpenCADStudio {
             // Os comandos de inserção AE mantêm a escolha de iniciar a numeração com AEWIRENO.
             if changes.generic || (signals_changed && !changes.previous.wire_numbers.is_empty()) {
                 self.live_numbers(i, &mut now, &changes.previous, &nets, &old_nets, &affected, numbers);
+            } else if wires {
+                // F2-09: um comando AE que une duas redes numeradas não numera
+                // fios novos, mas a rede unida fica com um só número.
+                let erase = surplus_numbers(&now);
+                if !erase.is_empty() {
+                    self.el_undo(i, "AELIVEUPDATE");
+                    self.el_erase(i, &erase);
+                }
             }
             if changes.generic && wires {
                 self.live_dots(i, &now, old, &changes.touched);
@@ -395,7 +474,14 @@ impl OpenCADStudio {
             let net = &nets[n];
             // Na união conserva o marcador que continua sobre o próprio fio.
             // Um número fixo tem precedência no alocador e na escrita abaixo.
-            markers[n].sort_by_key(|m| m.owner.is_none() || Some(m.owner) != owners.get(&m.handle).copied());
+            // F2-09: entre marcadores que continuam no próprio fio, a ordem da
+            // união (origem de sinal, depois a ordem da numeração).
+            markers[n].sort_by_cached_key(|m| {
+                (
+                    m.owner.is_none() || Some(m.owner) != owners.get(&m.handle).copied(),
+                    union_key(s, &now.arrows, net, m),
+                )
+            });
             let Some(marker) = markers[n].first() else { continue };
             let prior = owners
                 .get(&marker.handle)

@@ -16123,3 +16123,4 @@ electrical-live =
     .label-023 = Wire types synchronized only in part: __ocs_fmt_0__ signal code(s) left out.
     .label-024 = Tag change refused: the related components of __ocs_fmt_0__ in other drawings cannot be updated (__ocs_fmt_1__). Nothing was changed.
     .label-025 = drawing __ocs_fmt_0__ is read-only
+    .label-026 = __ocs_arg_count__ extra wire number(s) removed from joined networks.
