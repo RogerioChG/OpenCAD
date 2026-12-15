@@ -16123,3 +16123,5 @@ electrical-live =
     .label-021 = Aplica as atualizações elétricas pendentes ao desenho.
     .label-022 = __ocs_fmt_0__ não foi sincronizado: há __ocs_fmt_1__ origens.
     .label-023 = Tipos de fio sincronizados só em parte: __ocs_fmt_0__ código(s) de sinal ficaram de fora.
+    .label-024 = Troca de tag recusada: os componentes relacionados de __ocs_fmt_0__ em outros desenhos não podem ser atualizados (__ocs_fmt_1__). Nada foi alterado.
+    .label-025 = o desenho __ocs_fmt_0__ está somente leitura

@@ -32,6 +32,21 @@ struct Intent {
     types: bool,
     #[serde(default)]
     explicit: bool,
+    /// Pais da folha de origem cuja tag mudou (F2-01). Os filhos das outras
+    /// folhas acompanham a tag atual do pai, lida na origem ao aplicar.
+    #[serde(default)]
+    renames: Vec<Rename>,
+}
+
+/// Uma troca de tag de pai: a tag antiga (designação efetiva) e a
+/// identidade do pai na folha de origem, pelo GUID quando houver e pelo
+/// identificador CAD como reserva.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+struct Rename {
+    old: String,
+    #[serde(default)]
+    guid: String,
+    key: u64,
 }
 impl Intent {
     fn relevant(&self, s: &drawing::Snapshot) -> bool {
@@ -60,13 +75,96 @@ struct Cached {
     view: Rc<View>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::app::electrical) struct View {
     sheet: project::Sheet,
     tab: Option<usize>,
     snap: drawing::Snapshot,
     signals: SignalIndex,
     definitions: HashMap<String, Definition>,
+    /// GUID → identificador CAD dos pais desta folha.
+    guids: HashMap<String, u64>,
+    /// Filhos desta folha que passam a seguir a nova tag do pai (F2-01): o
+    /// identificador e o novo valor bruto de TAG2. O instantâneo já traz a
+    /// nova tag, para as referências serem calculadas com ela.
+    retagged: Vec<(u64, String)>,
+}
+
+/// GUID do registro elétrico da entidade `key`, vazio se não houver.
+fn guid_of(doc: &Document, key: u64) -> String {
+    doc.get_entity(document::Handle::new(key))
+        .and_then(drawing::record_of)
+        .map(|r| r.id)
+        .filter(|id| !id.is_empty())
+        .unwrap_or_default()
+}
+
+/// Trocas de tag dos pais `keys` entre duas leituras da mesma folha.
+fn parent_renames(doc: &Document, old: &Schematic, now: &Schematic, keys: &HashSet<u64>) -> Vec<Rename> {
+    now.components
+        .iter()
+        .filter(|c| c.role == Role::Parent && !c.is_terminal() && !c.tag.is_empty() && keys.contains(&c.key))
+        .filter_map(|c| {
+            let before = old.components.iter().find(|o| o.key == c.key && o.role == Role::Parent)?;
+            (!before.tag.is_empty() && !before.tag.eq_ignore_ascii_case(&c.tag)).then(|| Rename {
+                old: before.tag.clone(),
+                guid: guid_of(doc, c.key),
+                key: c.key,
+            })
+        })
+        .collect()
+}
+
+/// A tag atual de cada pai trocado, lida na origem: (antiga, atual). Uma
+/// troca desfeita (UNDO) ou um pai que já não existe não renomeia nada.
+fn resolve_renames(src: &View, renames: &[Rename]) -> Vec<(String, String)> {
+    renames
+        .iter()
+        .filter_map(|r| {
+            let key = src.guids.get(&r.guid).copied().unwrap_or(r.key);
+            let parent = src
+                .snap
+                .schematic
+                .components
+                .iter()
+                .find(|c| c.key == key && c.role == Role::Parent && !c.is_terminal())?;
+            (!parent.tag.is_empty() && !parent.tag.eq_ignore_ascii_case(&r.old))
+                .then(|| (r.old.clone(), parent.tag.clone()))
+        })
+        .collect()
+}
+
+/// Os filhos de `v` (outra folha que não a origem) com uma tag antiga passam
+/// à tag atual do pai, numa única passagem (uma permuta K1→K2, K2→K3 não
+/// encadeia). Devolve a leitura ajustada, ou `None` se nada mudou.
+fn retag_view(v: &View, doc: Option<&Document>, map: &[(String, String)]) -> Option<View> {
+    let mut out = v.clone();
+    for c in out.snap.schematic.components.iter_mut().filter(|c| c.role == Role::Child && !c.is_terminal()) {
+        let Some((_, new)) = map.iter().find(|(old, _)| old.eq_ignore_ascii_case(&c.tag)) else {
+            continue;
+        };
+        // O valor bruto mantém a forma do atributo: designação completa
+        // (=U+P-K1) ou só o produto, conforme o filho já guardava.
+        let raw = doc
+            .and_then(|d| d.get_entity(document::Handle::new(c.key)))
+            .and_then(|e| match e {
+                EntityType::Insert(ins) => ins
+                    .attributes
+                    .iter()
+                    .find(|a| a.tag.eq_ignore_ascii_case("TAG2"))
+                    .map(|a| a.value.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| c.tag.clone());
+        let value = if raw.trim_start().starts_with(['=', '+']) || !v.snap.schematic.settings.combined_iec {
+            new.clone()
+        } else {
+            ocs_electrical::designation::product(new).to_string()
+        };
+        out.retagged.push((c.key, value));
+        c.tag = new.clone();
+    }
+    (!out.retagged.is_empty()).then_some(out)
 }
 
 fn code(a: &Arrow) -> String {
@@ -89,6 +187,11 @@ fn effective(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
     s.settings = settings;
 }
 
+#[cfg(test)]
+pub(super) fn effective_for_test(session: &Session, sheet: &project::Sheet, s: &mut Schematic) {
+    effective(session, sheet, s);
+}
+
 fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &Document) -> View {
     let mut snap = drawing::read(doc);
     let s = &mut snap.schematic;
@@ -102,12 +205,21 @@ fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &
         .into_iter()
         .filter_map(|l| Some((l.clone(), Definition::read(doc, &s.settings, l)?)))
         .collect();
+    let guids = s
+        .components
+        .iter()
+        .filter(|c| c.role == Role::Parent)
+        .map(|c| (guid_of(doc, c.key), c.key))
+        .filter(|(g, _)| !g.is_empty())
+        .collect();
     View {
         sheet: sheet.clone(),
         tab,
         signals: SignalIndex::new(&snap),
         snap,
         definitions,
+        guids,
+        retagged: vec![],
     }
 }
 
@@ -222,6 +334,75 @@ impl OpenCADStudio {
         Some(views)
     }
 
+    /// F2-01: recusa, antes de gravar, uma troca de tag de pai cujos filhos
+    /// em outra folha não possam acompanhar: folha ilegível, aba somente
+    /// leitura ou operação de projeto em andamento.
+    pub(in crate::app::electrical) fn project_retag_guard(
+        &mut self,
+        i: usize,
+        renames: &[(u64, String, String)],
+    ) -> Result<(), String> {
+        if renames.is_empty() {
+            return Ok(());
+        }
+        let Some((session, _)) = self.live_project_sheet(i) else {
+            return Ok(());
+        };
+        let mut now = self.electrical_snapshot(i);
+        self.apply_live_settings(i, &mut now.schematic);
+        let olds: Vec<String> = renames
+            .iter()
+            .filter_map(|(key, _, _)| now.schematic.components.iter().find(|c| c.key == *key))
+            .map(|c| c.tag.clone())
+            .filter(|t| !t.is_empty())
+            .collect();
+        if olds.is_empty() {
+            return Ok(());
+        }
+        let refuse = |why: &str| {
+            crate::tf!(
+                "Tag change refused: the related components of {} in other drawings cannot be updated ({}). Nothing was changed.",
+                olds.join(", "),
+                why
+            )
+            .into_owned()
+        };
+        if self.palettes.electrical.project.busy {
+            return Err(refuse(&crate::t!("Project operation in progress")));
+        }
+        let views = self.live_views(session, Some(i)).map_err(|e| refuse(&e))?;
+        for v in &views {
+            let children = v.snap.schematic.components.iter().any(|c| {
+                c.role == Role::Child && !c.is_terminal() && olds.iter().any(|o| o.eq_ignore_ascii_case(&c.tag))
+            });
+            if children && v.tab.is_some_and(|j| self.tabs[j].edit_lock_conflict) {
+                return Err(refuse(&crate::tf!("drawing {} is read-only", v.sheet.number)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Propaga só as trocas de tag de pais entre `old` e o desenho atual,
+    /// quando a reconciliação automática não roda (Offline, Desativado ou
+    /// propriedades do desenho).
+    pub(in crate::app::electrical) fn live_renames(&mut self, i: usize, mut old: drawing::Snapshot) {
+        let mut now = self.electrical_snapshot(i);
+        self.apply_live_settings(i, &mut now.schematic);
+        self.apply_live_settings(i, &mut old.schematic);
+        let all = now.schematic.components.iter().map(|c| c.key).collect();
+        let keys: HashSet<u64> = parent_renames(&self.tabs[i].scene.session.document, &old.schematic, &now.schematic, &all)
+            .into_iter()
+            .map(|r| r.key)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let (mut tags, mut numbers) = (HashSet::new(), HashSet::new());
+        if let Some(peers) = self.live_peers(i, &mut tags, &mut numbers) {
+            self.live_project(i, peers, &old, &keys, false);
+        }
+    }
+
     pub(in crate::app::electrical) fn live_project(
         &mut self,
         i: usize,
@@ -248,6 +429,7 @@ impl OpenCADStudio {
                 .codes
                 .extend(snap.arrows.iter().map(code).filter(|c| !c.is_empty()));
         }
+        intent.renames = parent_renames(&self.tabs[i].scene.session.document, &old.schematic, &now.schematic, keys);
         if intent.tags.is_empty() && intent.codes.is_empty() {
             return;
         }
@@ -292,6 +474,9 @@ impl OpenCADStudio {
         } else {
             self.live_views(session, None)?
         };
+        // F2-01: os filhos das outras folhas passam à nova tag do pai antes de
+        // qualquer referência ser calculada, nas abas e nas folhas fechadas.
+        let views = self.retag_views(views, &source, &intent);
         let src = views.iter().find(|v| v.sheet.id == source).unwrap();
         if explicit && intent.types {
             intent.codes = views
@@ -307,7 +492,10 @@ impl OpenCADStudio {
             if !intent.relevant(&v.snap) {
                 continue;
             }
-            if v.snap.schematic.settings.live_mode == LiveMode::Off && !explicit {
+            // A troca de tag do pai vale em qualquer modo do destino: o filho
+            // não pode ficar com a tag antiga (F2-01).
+            let forced = explicit || !v.retagged.is_empty();
+            if v.snap.schematic.settings.live_mode == LiveMode::Off && !forced {
                 continue;
             }
             let pending = v.tab.is_none()
@@ -316,7 +504,7 @@ impl OpenCADStudio {
                         && (self.tabs[j].edit_lock_conflict
                             || self.tabs[j].history.pending.is_some()
                             || self.tabs[j].history.commit_hook.has_queued_edit()
-                            || (v.snap.schematic.settings.live_mode == LiveMode::Offline && !explicit))
+                            || (v.snap.schematic.settings.live_mode == LiveMode::Offline && !forced))
                 });
             if pending {
                 let payload = serde_json::to_string(&intent).map_err(|e| e.to_string())?;
@@ -392,7 +580,7 @@ impl OpenCADStudio {
             if j != i
                 && (self.tabs[j].history.pending.is_some()
                     || self.tabs[j].history.commit_hook.has_queued_edit()
-                    || (!explicit && v.snap.schematic.settings.live_mode != LiveMode::Online))
+                    || (!explicit && v.retagged.is_empty() && v.snap.schematic.settings.live_mode != LiveMode::Online))
             {
                 continue;
             }
@@ -470,8 +658,35 @@ impl OpenCADStudio {
         }
     }
 
+    /// Aplica as trocas de tag de `intent` às leituras das outras folhas.
+    fn retag_views(&self, views: Vec<Rc<View>>, source: &db::Guid, intent: &Intent) -> Vec<Rc<View>> {
+        if intent.renames.is_empty() {
+            return views;
+        }
+        let Some(src) = views.iter().find(|v| v.sheet.id == *source) else {
+            return views;
+        };
+        let map = resolve_renames(src, &intent.renames);
+        if map.is_empty() {
+            return views;
+        }
+        views
+            .iter()
+            .map(|v| {
+                if v.sheet.id == *source {
+                    return v.clone();
+                }
+                let doc = v.tab.map(|j| &self.tabs[j].scene.session.document);
+                retag_view(v, doc, &map).map_or_else(|| v.clone(), Rc::new)
+            })
+            .collect()
+    }
+
     fn refresh_target(&mut self, i: usize, v: &View, src: &View, views: &[Rc<View>], intent: &Intent) {
         if v.sheet.id != src.sheet.id {
+            for (key, tag) in &v.retagged {
+                self.live_attributes(i, *key, &[("TAG2", tag.clone())]);
+            }
             for layer in &intent.layers {
                 if let Some(def) = src.definitions.get(layer) {
                     self.install_definition(i, def);
@@ -479,11 +694,10 @@ impl OpenCADStudio {
             }
         }
         let s = &v.snap.schematic;
-        for c in s
-            .components
-            .iter()
-            .filter(|c| intent.tags.contains(&c.tag.to_ascii_uppercase()) && !c.is_terminal())
-        {
+        for c in s.components.iter().filter(|c| {
+            !c.is_terminal()
+                && (intent.tags.contains(&c.tag.to_ascii_uppercase()) || v.retagged.iter().any(|(k, _)| *k == c.key))
+        }) {
             let mut locations = vec![];
             for other in views {
                 let peer = &other.snap.schematic;
@@ -653,7 +867,8 @@ impl OpenCADStudio {
                     .cloned()
                     .unwrap_or_default();
                 if (mode == "OFF" || (mode == "OFFLINE" && manual.is_none()))
-                    && !serde_json::from_str::<Intent>(&t.payload).is_ok_and(|intent| intent.explicit)
+                    && !serde_json::from_str::<Intent>(&t.payload)
+                        .is_ok_and(|intent| intent.explicit || !intent.renames.is_empty())
                 {
                     return None;
                 }
@@ -686,12 +901,26 @@ impl OpenCADStudio {
                 continue;
             };
             let target = capture(session, sheet, Some(i), &self.tabs[i].scene.session.document);
-            let Some(src) = views.iter().find(|v| Some(&v.sheet.id) == task.objects.get(1)) else {
+            let Some(source) = task.objects.get(1).cloned() else {
                 continue;
             };
             let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) else {
                 continue;
             };
+            // A fila guarda o par (tag antiga, pai); a tag atual vem da origem.
+            // O destino entra com a leitura atual, já com as tarefas anteriores.
+            let fresh: Vec<Rc<View>> = views
+                .iter()
+                .map(|v| if v.sheet.id == target.sheet.id { Rc::new(target.clone()) } else { v.clone() })
+                .collect();
+            let views = self.retag_views(fresh, &source, &intent);
+            let Some(src) = views.iter().find(|v| v.sheet.id == source) else {
+                continue;
+            };
+            let target = views
+                .iter()
+                .find(|v| v.sheet.id == target.sheet.id)
+                .map_or(target, |v| (**v).clone());
             self.el_request(i, |app| app.refresh_target(i, &target, src, &views, &intent));
             self.finish_pending_history(i);
             applied.push((i, task.op_id));

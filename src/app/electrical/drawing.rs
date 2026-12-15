@@ -78,7 +78,7 @@ pub(super) struct WireNumberRef {
 }
 
 /// O que uma leitura do desenho encontrou.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Snapshot {
     pub schematic: Schematic,
     /// Redes calculadas na primeira consulta deste instantâneo.

@@ -16120,3 +16120,5 @@ electrical-live =
     .label-021 = Applies pending electrical updates to the drawing.
     .label-022 = __ocs_fmt_0__ was not synchronized: there are __ocs_fmt_1__ sources.
     .label-023 = Wire types synchronized only in part: __ocs_fmt_0__ signal code(s) left out.
+    .label-024 = Tag change refused: the related components of __ocs_fmt_0__ in other drawings cannot be updated (__ocs_fmt_1__). Nothing was changed.
+    .label-025 = drawing __ocs_fmt_0__ is read-only

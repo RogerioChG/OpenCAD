@@ -337,6 +337,11 @@ impl OpenCADStudio {
                 if iec_changed {
                     if let Err(error) = graphics::check_settings(&snap.schematic, &s) { self.el_error(error); return; }
                 }
+                if old.grid != s.grid && s.tag_mode == el::settings::TagMode::LineRef {
+                    let mut planned = snap.clone();
+                    planned.schematic.settings = s.clone();
+                    if let Err(error) = self.retag_guard(i, &planned) { self.el_error(error); return; }
+                }
                 self.el_undo(i, "AEPROPERTIES");
                 self.electrical_prepare(i);
                 // Mudar "Desenhar degraus" nas propriedades também é a última escolha da sessão.
@@ -388,7 +393,13 @@ impl OpenCADStudio {
                 self.el_update_xrefs(i);
             }
             Request::EraseComponents(keys) => self.el_erase_components(i, &keys),
-            Request::Retag => self.el_retag(i),
+            Request::Retag => {
+                let snap = self.electrical_snapshot(i);
+                match self.retag_guard(i, &snap) {
+                    Ok(()) => self.el_retag(i),
+                    Err(error) => self.el_error(error),
+                }
+            }
             Request::ToggleNoNc(key) => self.el_toggle_nonc(i, key),
             Request::FixTag(key) => {
                 let Some(mut ins) = self.el_insert(i, key) else { return };
@@ -716,27 +727,7 @@ impl OpenCADStudio {
     fn el_retag(&mut self, i: usize) {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
-        // Tags fixas ficam e são reservadas primeiro.
-        let mut taken = el::tags::taken(
-            s.components
-                .iter()
-                .filter(|c| c.role == el::symbols::Role::Parent && (snap.fixed_tags.get(&c.key) == Some(&true) || c.is_terminal()))
-                .map(|c| c.tag.as_str()),
-        );
-        let mut parents: Vec<&el::model::Component> = s
-            .components
-            .iter()
-            .filter(|c| c.role == el::symbols::Role::Parent && snap.fixed_tags.get(&c.key) != Some(&true) && !c.is_terminal())
-            .collect();
-        parents.sort_by(|a, b| s.component_ref(a).cmp(&s.component_ref(b)).then(a.at.x.total_cmp(&b.at.x)));
-        let mut renames: Vec<(u64, String, String)> = Vec::new();
-        for c in parents {
-            let tag = el::tags::allocate(&s.settings.for_component(c), &c.family, s.component_ref(c), &taken);
-            taken.insert(tag.to_ascii_uppercase());
-            if tag != c.tag {
-                renames.push((c.key, c.tag.clone(), tag));
-            }
-        }
+        let renames = retag_plan(&snap);
         if renames.is_empty() {
             self.el_say(crate::t!("Every tag is already in order."));
             return;
@@ -757,6 +748,19 @@ impl OpenCADStudio {
         }
         self.el_say(crate::t!("%{count} component(s) retagged.", count = renames.len()));
         self.el_update_xrefs(i);
+    }
+
+    /// Antes de um comando que pode trocar tags de pais (`planned` é a leitura
+    /// do desenho como ficará), confere se os filhos das outras folhas do
+    /// projeto podem acompanhar. Senão, nada é gravado (F2-01).
+    pub(super) fn retag_guard(&mut self, i: usize, planned: &drawing::Snapshot) -> Result<(), String> {
+        #[cfg(feature = "electrical-project")]
+        return self.project_retag_guard(i, &retag_plan(planned));
+        #[cfg(not(feature = "electrical-project"))]
+        {
+            let _ = (i, planned);
+            Ok(())
+        }
     }
 
     fn el_toggle_nonc(&mut self, i: usize, key: u64) {
@@ -944,3 +948,30 @@ impl OpenCADStudio {
 mod tests;
 
 #[cfg(test)] mod f2a_tests;
+
+/// As novas tags dos pais de tag variável pela referência atual de cada um:
+/// (identificador, tag atual, nova tag). Tags fixas ficam e são reservadas primeiro.
+pub(super) fn retag_plan(snap: &drawing::Snapshot) -> Vec<(u64, String, String)> {
+    let s = &snap.schematic;
+    let mut taken = el::tags::taken(
+        s.components
+            .iter()
+            .filter(|c| c.role == el::symbols::Role::Parent && (snap.fixed_tags.get(&c.key) == Some(&true) || c.is_terminal()))
+            .map(|c| c.tag.as_str()),
+    );
+    let mut parents: Vec<&el::model::Component> = s
+        .components
+        .iter()
+        .filter(|c| c.role == el::symbols::Role::Parent && snap.fixed_tags.get(&c.key) != Some(&true) && !c.is_terminal())
+        .collect();
+    parents.sort_by(|a, b| s.component_ref(a).cmp(&s.component_ref(b)).then(a.at.x.total_cmp(&b.at.x)));
+    let mut renames: Vec<(u64, String, String)> = Vec::new();
+    for c in parents {
+        let tag = el::tags::allocate(&s.settings.for_component(c), &c.family, s.component_ref(c), &taken);
+        taken.insert(tag.to_ascii_uppercase());
+        if tag != c.tag {
+            renames.push((c.key, c.tag.clone(), tag));
+        }
+    }
+    renames
+}

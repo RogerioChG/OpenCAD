@@ -526,3 +526,244 @@ fn f2ad_new_sheet_without_template_gets_the_published_layer_style() {
         check(&back, ext);
     }
 }
+
+// ── F2-01: a troca de tag do pai leva os filhos das outras folhas ─────────
+
+fn component_attr(app: &OpenCADStudio, i: usize, role: ocs_electrical::symbols::Role, name: &str) -> String {
+    let key = app.electrical_snapshot(i).schematic.components.iter().find(|c| c.role == role).unwrap().key;
+    app.el_insert(i, key)
+        .unwrap()
+        .attributes
+        .iter()
+        .find(|a| a.tag == name)
+        .map(|a| a.value.clone())
+        .unwrap_or_default()
+}
+
+/// A tag efetiva (designação completa na IEC combinada) do pai ou do filho.
+fn effective_tag(app: &OpenCADStudio, i: usize, role: ocs_electrical::symbols::Role) -> String {
+    let mut snap = app.electrical_snapshot(i);
+    app.apply_live_settings(i, &mut snap.schematic);
+    snap.schematic.components.iter().find(|c| c.role == role).unwrap().tag.clone()
+}
+
+fn rail(app: &OpenCADStudio, i: usize) -> u64 {
+    app.electrical_snapshot(i).schematic.wires.iter().find(|w| w.rail).unwrap().key
+}
+
+fn revise(app: &mut OpenCADStudio, i: usize, first: u32) {
+    app.active_tab = i;
+    let part = rail(app, i);
+    app.electrical(
+        i,
+        Request::Graphics(crate::app::electrical::graphics::Action::Revise { part, first, spacing: 20., rungs: 4 }),
+    );
+    app.finish_all_pending_history();
+}
+
+fn xy_grid(app: &mut OpenCADStudio, i: usize, dx: f64) {
+    app.active_tab = i;
+    let mut grid = app.electrical_snapshot(i).schematic.settings.grid;
+    grid.mode = ocs_electrical::reference::Mode::XY;
+    grid.origin = p(-5., 15.);
+    grid.dx = dx;
+    grid.dy = 30.;
+    grid.columns = 6;
+    grid.rows = 5;
+    app.electrical(i, Request::Graphics(crate::app::electrical::graphics::Action::Grid(grid)));
+    app.finish_all_pending_history();
+}
+
+/// (tag do pai, tag do filho, XREF do filho) relidos dos DWG salvos.
+fn saved_pair(app: &OpenCADStudio) -> (String, String, String) {
+    use ocs_electrical::symbols::Role;
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let read = |n: usize, role: Role| {
+        let sheet = &session.manifest.sheets[n];
+        let mut snap = drawing::read(&saved_document(session, n));
+        super::live::effective_for_test(session, sheet, &mut snap.schematic);
+        snap.schematic.components.iter().find(|c| c.role == role).unwrap().clone()
+    };
+    let (p, c) = (read(0, Role::Parent), read(1, Role::Child));
+    (p.tag, c.tag, c.xref)
+}
+
+fn save(app: &mut OpenCADStudio) {
+    let task = app.project_save_all();
+    drive(app, task);
+    assert!(app.palettes.electrical.project.error.is_none(), "{:?}", app.palettes.electrical.project.error);
+}
+
+/// Critério do relatório da simulação: revisão de escada com a folha 02
+/// aberta, UNDO/REDO na origem, salvar e reler as duas folhas.
+#[test]
+fn f2ad_parent_retag_carries_children_on_open_sheet_with_undo_redo_and_save() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "CR100");
+    revise(&mut app, a, 300);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert!(tag.ends_with("300") && tag != "CR100", "{tag}");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-300");
+    assert!(component_attr(&app, a, Parent, "XREFNO").contains("2-"), "o pai vê o filho da 02");
+    app.active_tab = a;
+    app.undo_steps(1);
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "CR100");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "CR100");
+    app.redo_steps(1);
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), tag);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-300");
+    save(&mut app);
+    assert_eq!(saved_pair(&app), (tag.clone(), tag, "1-300".into()));
+}
+
+/// Destino fechado: a fila guarda a troca; ao abrir, o filho segue o pai.
+/// Um UNDO na origem antes de abrir não deixa a troca escapar.
+#[test]
+fn f2ad_parent_retag_reaches_closed_sheet_and_respects_source_undo() {
+    use ocs_electrical::symbols::Role::*;
+    for undo in [false, true] {
+        let (_dir, mut app) = fixture(2);
+        let a = open(&mut app, 0);
+        revise(&mut app, a, 300);
+        let renamed = component_attr(&app, a, Parent, "TAG1");
+        assert_ne!(renamed, "CR100");
+        let session = app.palettes.electrical.project.session.as_ref().unwrap();
+        assert!(session.tasks.iter().any(|t| t.kind == "electrical_live"
+            && t.state == db::TaskState::Pending
+            && t.payload.contains("CR100")));
+        if undo {
+            app.active_tab = a;
+            app.undo_steps(1);
+        }
+        let b = open(&mut app, 1);
+        let (want, line) = if undo { ("CR100".to_string(), "100") } else { (renamed.clone(), "300") };
+        assert_eq!(component_attr(&app, a, Parent, "TAG1"), want, "undo={undo}");
+        assert_eq!(component_attr(&app, b, Child, "TAG2"), want, "undo={undo}");
+        if !undo {
+            assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{line}"));
+        }
+        save(&mut app);
+        let (parent, child, _) = saved_pair(&app);
+        assert_eq!((parent.as_str(), child.as_str()), (want.as_str(), want.as_str()), "undo={undo}");
+    }
+}
+
+/// Escada → XY com o destino fechado (a primeira ocorrência do relatório).
+#[test]
+fn f2ad_ladder_to_xy_grid_retags_child_on_closed_sheet() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    xy_grid(&mut app, a, 50.);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert_ne!(tag, "CR100", "a grade nova troca a tag variável");
+    let b = open(&mut app, 1);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    let xref = component_attr(&app, b, Child, "XREF");
+    assert!(xref.starts_with("1-") && xref.len() > 2, "{xref}");
+    assert!(component_attr(&app, a, Parent, "XREFNO").contains("2-"));
+    save(&mut app);
+    let (parent, child, xref) = saved_pair(&app);
+    assert_eq!(parent, child);
+    assert!(xref.starts_with("1-"), "{xref}");
+}
+
+/// O caso da simulação: IEC combinada U/P, XY na 01 e zonas X na 02, grade
+/// reaplicada com outra largura de coluna, com a 02 aberta e fechada.
+#[test]
+fn f2ad_reapplied_xy_grid_keeps_iec_pair_with_zone_sheet_open_and_closed() {
+    use ocs_electrical::symbols::Role::*;
+    for closed in [false, true] {
+        let (_dir, mut app) = fixture(2);
+        let session = app.palettes.electrical.project.session.as_mut().unwrap();
+        let mut next = session.manifest.clone();
+        for (k, v) in [("OCS_IEC", "1"), ("IEC_INST", "U"), ("IEC_LOC", "P"), ("OCS_REFMODE", "X"), ("CHAR_H", "C")] {
+            next.defaults.insert(k.into(), v.into());
+        }
+        run(session.save_manifest(next)).unwrap();
+        let a = open(&mut app, 0);
+        let b = (!closed).then(|| open(&mut app, 1));
+        xy_grid(&mut app, a, 40.);
+        let first = effective_tag(&app, a, Parent);
+        xy_grid(&mut app, a, 20.);
+        let tag = effective_tag(&app, a, Parent);
+        assert_ne!(first, tag, "closed={closed}: a grade reaplicada troca o produto");
+        assert!(tag.starts_with("=U+P-"), "{tag}");
+        let b = b.unwrap_or_else(|| open(&mut app, 1));
+        assert_eq!(effective_tag(&app, b, Child), tag, "closed={closed}");
+        let xref = component_attr(&app, b, Child, "XREF");
+        assert!(xref.contains(" 1-"), "closed={closed}: {xref}");
+        save(&mut app);
+        let (parent, child, xref) = saved_pair(&app);
+        assert_eq!(parent, tag, "closed={closed}");
+        assert_eq!(child, tag, "closed={closed}");
+        assert!(xref.contains(" 1-"), "closed={closed}: {xref}");
+    }
+}
+
+/// Sem como atualizar o filho (folha ilegível ou aba somente leitura), a
+/// operação é recusada antes de gravar qualquer parte.
+#[test]
+fn f2ad_parent_retag_is_refused_before_writing_when_a_child_cannot_follow() {
+    use ocs_electrical::symbols::Role::*;
+    for locked in [false, true] {
+        let (_dir, mut app) = fixture(2);
+        let a = open(&mut app, 0);
+        if locked {
+            let b = open(&mut app, 1);
+            app.tabs[b].edit_lock_conflict = true;
+        } else {
+            let session = app.palettes.electrical.project.session.as_ref().unwrap();
+            let path = drawings::source(session, &session.manifest.sheets[1]);
+            std::fs::write(path, b"not a drawing").unwrap();
+        }
+        let undo = app.tabs[a].history.undo_stack.len();
+        let before = app.tabs[a].history.checkpoint.current_token();
+        let start = app.command_line.history.len();
+        revise(&mut app, a, 300);
+        assert_eq!(component_attr(&app, a, Parent, "TAG1"), "CR100", "locked={locked}");
+        assert_eq!(app.tabs[a].history.undo_stack.len(), undo, "locked={locked}");
+        assert_eq!(app.tabs[a].history.checkpoint.current_token(), before, "locked={locked}");
+        let lines: Vec<_> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+        assert!(lines.iter().any(|l| l.contains("Tag change refused") && l.contains("Nothing was changed")), "{lines:?}");
+        // A grade nova também é recusada, sem gravar WD_M.
+        let grid = app.electrical_snapshot(a).schematic.settings.grid;
+        xy_grid(&mut app, a, 50.);
+        assert_eq!(app.electrical_snapshot(a).schematic.settings.grid, grid, "locked={locked}");
+        assert_eq!(app.tabs[a].history.undo_stack.len(), undo, "locked={locked}");
+    }
+}
+
+/// A troca de tag do pai acompanha os filhos também com a origem ou o
+/// destino Offline ou Desativado: é atualização de componente relacionado,
+/// não regra automática de edição.
+#[test]
+fn f2ad_parent_retag_follows_children_in_offline_and_off_modes() {
+    use ocs_electrical::symbols::Role::*;
+    for (sheet, mode) in [(0, "OFFLINE"), (0, "OFF"), (1, "OFFLINE"), (1, "OFF")] {
+        for closed in [false, true] {
+            let (_dir, mut app) = fixture(2);
+            let session = app.palettes.electrical.project.session.as_mut().unwrap();
+            let mut next = session.manifest.clone();
+            next.sheets[sheet].overrides.insert("OCS_LIVE".into(), mode.into());
+            run(session.save_manifest(next)).unwrap();
+            let a = open(&mut app, 0);
+            let b = (!closed).then(|| open(&mut app, 1));
+            revise(&mut app, a, 300);
+            let tag = component_attr(&app, a, Parent, "TAG1");
+            assert_ne!(tag, "CR100");
+            let b = b.unwrap_or_else(|| open(&mut app, 1));
+            assert_eq!(component_attr(&app, b, Child, "TAG2"), tag, "folha {sheet} {mode} fechada={closed}");
+            if !closed {
+                app.active_tab = a;
+                app.undo_steps(1);
+                assert_eq!(component_attr(&app, b, Child, "TAG2"), "CR100", "folha {sheet} {mode}: UNDO");
+            }
+        }
+    }
+}

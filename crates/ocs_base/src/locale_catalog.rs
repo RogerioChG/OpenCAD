@@ -368,6 +368,8 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Applies pending electrical updates to the drawing." => Some(("electrical-live", "label-021")),
         "{} was not synchronized: there are {} sources." => Some(("electrical-live", "label-022")),
         "Wire types synchronized only in part: {} signal code(s) left out." => Some(("electrical-live", "label-023")),
+        "Tag change refused: the related components of {} in other drawings cannot be updated ({}). Nothing was changed." => Some(("electrical-live", "label-024")),
+        "drawing {} is read-only" => Some(("electrical-live", "label-025")),
         "Create/Edit Wire Type" => Some(("electrical-wire-types", "label-010")),
         "Select a wire type in the list first." => Some(("electrical-wire-types", "label-011")),
         "%{layer} has wires in this drawing; change them to another type with Change/Convert Wire Type first." => Some(("electrical-wire-types", "label-012")),

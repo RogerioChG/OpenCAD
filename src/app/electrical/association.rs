@@ -56,19 +56,27 @@ impl OpenCADStudio {
     pub(super) fn electrical_changed(&mut self, delta: &CommitDelta, settings: Settings) {
         let i = delta.tab;
         let mode = self.live_settings(i, settings).live_mode;
-        if mode == LiveMode::Off || self.lifecycle.read_only || self.tabs[i].edit_lock_conflict {
+        if self.lifecycle.read_only || self.tabs[i].edit_lock_conflict {
             return;
         }
-        let tab = &self.tabs[i];
-        let label = tab.history.last_undo().map(|s| s.label()).unwrap_or("");
-        if matches!(
-            label,
+        let label = self.tabs[i].history.last_undo().map(|s| s.label()).unwrap_or("").to_owned();
+        let skipped = matches!(
+            label.as_str(),
             "AEPROPERTIES" | "AELIVEUPDATE" | "AESYNCWIRETYPE" | "AEASSIGNIDS" | "AEERASEWIRENUM" | "AEFIXWIRENO"
-        ) {
+        );
+        // F2-01: a troca de tag de um pai leva os filhos das outras folhas em
+        // qualquer modo, como os componentes relacionados no ACADE. Online,
+        // fora dos comandos ignorados, a reconciliação abaixo já faz isso.
+        #[cfg(feature = "electrical-project")]
+        if (mode != LiveMode::Online || skipped) && label != "AELIVEUPDATE" && self.live_project_sheet(i).is_some() {
+            let previous = drawing::previous(&self.tabs[i].scene.session.document, delta);
+            self.el_request(i, |app| app.live_renames(i, previous));
+        }
+        if mode == LiveMode::Off || skipped {
             return;
         }
         let generic = !label.starts_with("AE");
-        let generation = tab.document_generation;
+        let generation = self.tabs[i].document_generation;
         let mut change = self.tabs[i]
             .electrical
             .pending_live

@@ -235,6 +235,11 @@ impl OpenCADStudio {
                 if !grid.valid() || grid.mode == Mode::Ladder {
                     return Err(invalid());
                 }
+                if settings.tag_mode == el::settings::TagMode::LineRef && grid != settings.grid {
+                    let mut planned = snap.clone();
+                    planned.schematic.settings.grid = grid.clone();
+                    self.retag_guard(i, &planned)?;
+                }
                 self.el_undo(i, name);
                 if grid == settings.grid {
                     // Repor marcações apagadas mesmo quando os parâmetros não mudaram.
@@ -246,6 +251,22 @@ impl OpenCADStudio {
             }
             Action::Renumber { .. } | Action::Revise { .. } => {
                 let plan = ladder_changes(&self.tabs[i].scene.session.document, s, &action)?;
+                if settings.tag_mode == el::settings::TagMode::LineRef {
+                    // A leitura do desenho como ficará, para conferir as tags novas.
+                    let mut doc = self.tabs[i].scene.session.document.clone();
+                    for h in &plan.erase {
+                        doc.remove_entity(*h);
+                    }
+                    for e in &plan.update {
+                        if let Some(slot) = doc.get_entity_mut(e.common().handle) {
+                            *slot = e.clone();
+                        }
+                    }
+                    for e in &plan.add {
+                        let _ = doc.add_entity(e.clone());
+                    }
+                    self.retag_guard(i, &drawing::read(&doc))?;
+                }
                 self.el_undo(i, name);
                 self.el_erase(i, &plan.erase);
                 for e in plan.update {

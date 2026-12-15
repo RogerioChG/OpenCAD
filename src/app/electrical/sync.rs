@@ -10,7 +10,7 @@ use ocs_electrical::{
 };
 use std::collections::HashMap;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Definition {
     pub name: String,
     kind: Option<WireType>,
@@ -185,7 +185,7 @@ pub(super) fn apply_layer_styles(doc: &mut Document, value: &str) -> Result<(), 
 
 /// Índices compartilhados por todas as setas desta leitura. A rede lógica
 /// fornece o número e a física limita a alteração de camada ao lado de destino.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct SignalIndex {
     wires: HashMap<u64, usize>,
     physical: Vec<Network>,
