@@ -365,7 +365,10 @@ impl Schematic {
     /// a rotação (graus) e o fio que ele rotula.
     pub fn label_spot(&self, net: &Network) -> Option<(P2, f64, usize)> {
         let len = |w: &Wire| w.a.dist(w.b);
-        let horizontal = |w: &Wire| (w.a.y - w.b.y).abs() <= TOL;
+        // A orientação do número segue o ângulo do trecho: abaixo de 45° em
+        // relação ao eixo X é horizontal (como no ACADE), para que um pequeno
+        // desvio da alça não gire o número sobre o fio.
+        let horizontal = |w: &Wire| (w.a.y - w.b.y).abs() < (w.a.x - w.b.x).abs() || w.a.dist(w.b) <= TOL;
         let pick = net
             .wires
             .iter()
@@ -632,6 +635,28 @@ mod tests {
         // O fio do destino leva o número da origem (linha 100).
         assert_eq!(s.wire_numbers(&nets), vec![Some("100".into())]);
         assert_eq!(s.dangling_ends().len(), 1);
+    }
+
+    #[test]
+    fn a_nearly_horizontal_wire_keeps_a_horizontal_number() {
+        // F2-02: a alça arrastada para (80,06; 9,89) não pode girar o número.
+        let s = Schematic { wires: vec![wire(1, 0.0, 10.0, 80.06, 9.89)], ..Default::default() };
+        let nets = s.networks();
+        let (spot, rot, w) = s.label_spot(&nets[0]).unwrap();
+        assert_eq!((rot, w), (0.0, 0));
+        assert!(spot.y > 9.945, "o número fica acima do fio: {spot:?}");
+        // 44° continua horizontal; 46° já é vertical.
+        let at = |deg: f64| {
+            let r = deg.to_radians();
+            let s = Schematic { wires: vec![wire(1, 0.0, 0.0, 50.0 * r.cos(), 50.0 * r.sin())], ..Default::default() };
+            let nets = s.networks();
+            s.label_spot(&nets[0]).unwrap().1
+        };
+        assert_eq!(at(44.0), 0.0);
+        assert_eq!(at(-44.0), 0.0);
+        assert_eq!(at(46.0), 90.0);
+        assert_eq!(at(90.0), 90.0);
+        assert_eq!(at(180.0), 0.0);
     }
 
     #[test]
