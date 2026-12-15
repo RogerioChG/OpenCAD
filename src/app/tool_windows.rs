@@ -1385,6 +1385,8 @@ impl OpenCADStudio {
                     .padding(if frame > 0.0 { WINDOW_PAD } else { 0.0 })
                     .center_x(Fill)
                     .into();
+                // Local help opened over this dialog is drawn in its window.
+                let body = self.local_help_over(kind, body);
                 // The colour picker a dialog opened is drawn over that dialog.
                 match self.colors.color_picker.as_ref() {
                     Some(picker)

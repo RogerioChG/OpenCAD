@@ -1,5 +1,5 @@
 //! Manual local. Os destinos do Markdown passam exclusivamente pelo catálogo embutido.
-use super::{Message, OpenCADStudio};
+use super::{Message, ModalKind, OpenCADStudio};
 use crate::ui::message::HelpMsg;
 use iced::widget::{
     button, column, container, markdown, operation, row, scrollable, text, text_input, Id,
@@ -17,7 +17,14 @@ pub(super) struct Help {
     offset: usize,
     page: Option<&'static Page>,
     content: markdown::Content,
+    /// O diálogo em janela própria sobre o qual a ajuda é desenhada (F2-05).
+    /// Desenhada na janela principal, ela ficaria atrás do formulário.
+    over: Option<ModalKind>,
 }
+
+/// Espaço que a ajuda pede à janela do diálogo: o artigo (800 × 580) com a
+/// moldura do modal.
+const HELP_PAGE: iced::Size = iced::Size::new(840.0, 660.0);
 
 fn kind(page: &Page) -> String {
     if page.variable {
@@ -154,13 +161,82 @@ impl OpenCADStudio {
         let source = page
             .map(|p| article(p, &crate::i18n::active_language_tag()))
             .unwrap_or_default();
+        // Trocar de artigo mantém a janela em que a ajuda já está.
+        let previous = self.local_help.as_ref().map(|h| h.over);
+        let host = match previous {
+            Some(over) => over.and_then(|kind| self.help_window(kind).map(|id| (kind, id))),
+            None => self.help_host(),
+        };
         self.local_help = Some(Help {
             query: String::new(),
             offset: 0,
             page,
             content: markdown::Content::parse(&source),
+            over: host.map(|(kind, _)| kind),
         });
-        Task::batch([operation::focus(Id::new(SEARCH)), reset_scroll()])
+        let mut tasks = vec![operation::focus(Id::new(SEARCH)), reset_scroll()];
+        if let (Some((kind, id)), None) = (host, previous) {
+            // O formulário cede a frente: a ajuda é desenhada na janela dele,
+            // que cresce para caber o artigo e recebe o foco.
+            tasks.push(self.fit_tool_window_page(kind, Some(HELP_PAGE)));
+            tasks.push(iced::window::gain_focus(id));
+        }
+        Task::batch(tasks)
+    }
+
+    /// A janela própria do diálogo `kind`, se ele estiver numa.
+    fn help_window(&self, kind: ModalKind) -> Option<iced::window::Id> {
+        self.windows
+            .os_windows
+            .iter()
+            .find(|w| w.content == super::tool_windows::Detached::Tool(kind))
+            .map(|w| w.id)
+    }
+
+    /// O diálogo em janela própria que está à frente: o da janela focada,
+    /// o que tem o teclado ou, por último, o mais recente do desenho ativo.
+    fn help_host(&self) -> Option<(ModalKind, iced::window::Id)> {
+        if let Some(focused) = self.windows.focused_window {
+            if let Some(w) = self.windows.os_windows.iter().find(|w| w.id == focused) {
+                if let super::tool_windows::Detached::Tool(kind) = w.content {
+                    return Some((kind, w.id));
+                }
+            }
+        }
+        for kind in [self.active_modal, self.tool_ui.tool_focus, self.windows.keyboard_tool]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(id) = self.help_window(kind) {
+                return Some((kind, id));
+            }
+        }
+        let tab = self.tabs.get(self.active_tab).map(|t| t.id);
+        self.tool_ui
+            .tool_windows
+            .iter()
+            .rev()
+            .filter(|t| t.tab.is_none() || t.tab == tab)
+            .find_map(|t| self.help_window(t.kind).map(|id| (t.kind, id)))
+    }
+
+    /// Desenha a ajuda sobre o diálogo `kind` na janela própria dele.
+    pub(super) fn local_help_over<'a>(
+        &'a self,
+        kind: ModalKind,
+        base: Element<'a, Message>,
+    ) -> Element<'a, Message> {
+        match self.local_help.as_ref() {
+            Some(help) if help.over == Some(kind) => crate::ui::modal::modal(
+                base,
+                crate::tr!("local-help"),
+                help.view(&self.theme.active_theme),
+                Message::Help(HelpMsg::Close),
+                iced::Vector::ZERO,
+                crate::ui::modal::ModalOptions::NOTICE,
+            ),
+            _ => base,
+        }
     }
 
     pub(super) fn update_help(&mut self, msg: HelpMsg) -> Task<Message> {
@@ -169,12 +245,15 @@ impl OpenCADStudio {
         };
         match msg {
             HelpMsg::Close => {
-                self.local_help = None;
-                return if self.active_modal.is_some() {
+                let over = self.local_help.take().and_then(|h| h.over);
+                // A janela do diálogo volta ao tamanho que tinha.
+                let restore = over.map_or_else(Task::none, |kind| self.fit_tool_window_page(kind, None));
+                let focus = if self.active_modal.is_some() || over.is_some() {
                     self.unfocus_widgets()
                 } else {
                     self.focus_cmd_input()
                 };
+                return Task::batch([restore, focus]);
             }
             HelpMsg::Open(name) => return self.open_help(Some(&name)),
             HelpMsg::Search(query) => {
@@ -205,6 +284,10 @@ impl OpenCADStudio {
         let Some(help) = self.local_help.as_ref() else {
             return base;
         };
+        // Sobre um diálogo em janela própria, a ajuda fica só lá.
+        if help.over.is_some_and(|kind| self.help_window(kind).is_some()) {
+            return base;
+        }
         crate::ui::modal::modal(
             base,
             crate::tr!("local-help"),
@@ -298,5 +381,49 @@ mod tests {
         assert_eq!(app.local_help.as_ref().unwrap().page.unwrap().name, "OSNAP");
         let _ = app.update(Message::Help(HelpMsg::Open("https://example.org".into())));
         assert!(app.local_help.as_ref().unwrap().page.is_none());
+    }
+
+    /// F2-05: com um diálogo na sua janela própria, F1 desenha a ajuda nessa
+    /// janela (à frente do formulário), que cresce e volta ao tamanho ao fechar.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn help_opens_in_front_of_a_dialog_in_its_own_window() {
+        use crate::ui::messages::ModalMsg;
+        let mut app = OpenCADStudio::new_for_test();
+        app.automation_op(r#"{"op":"new"}"#);
+        app.windows.main_window = Some(iced::window::Id::unique());
+        app.active_modal = Some(ModalKind::About);
+        let _ = app.update_root(Message::Noop);
+        let _ = app.update_root(Message::ToolWindow(
+            ModalKind::About,
+            Box::new(Message::Modal(ModalMsg::ContentResized(iced::Size::new(400.0, 300.0)))),
+        ));
+        let window = app.windows.os_windows.first().copied().expect("janela própria");
+        let before = (window.placement.w, window.placement.h);
+        app.windows.focused_window = app.windows.main_window;
+        let _ = app.open_help(Some("AESYNCWIRETYPE"));
+        assert_eq!(app.local_help.as_ref().unwrap().over, Some(ModalKind::About));
+        let grown = app.windows.os_windows.iter().find(|w| w.id == window.id).unwrap().placement;
+        assert!(grown.w >= HELP_PAGE.width && grown.h >= HELP_PAGE.height, "{grown:?}");
+        // O artigo está na janela do diálogo.
+        let view = app.os_window_view(window.id).unwrap();
+        let mut ui = iced_test::simulator::Simulator::with_size(
+            iced::Settings::default(),
+            (grown.w, grown.h),
+            view,
+        );
+        assert!(ui.find(Id::new(SEARCH)).is_ok(), "a ajuda deve estar sobre o diálogo");
+        drop(ui);
+        // Trocar de artigo mantém a mesma janela.
+        let _ = app.update_help(HelpMsg::Open("AELIVEUPDATE".into()));
+        assert_eq!(app.local_help.as_ref().unwrap().over, Some(ModalKind::About));
+        let _ = app.update_help(HelpMsg::Close);
+        assert!(app.local_help.is_none());
+        let back = app.windows.os_windows.iter().find(|w| w.id == window.id).unwrap().placement;
+        assert_eq!((back.w, back.h), before);
+        // Sem diálogo em janela própria, a ajuda continua na janela principal.
+        let _ = app.update_root(Message::OsWindow(crate::ui::messages::OsWindowMsg::Key(window.id, "ESCAPE".into())));
+        let _ = app.open_help(Some("AESYNCWIRETYPE"));
+        assert_eq!(app.local_help.as_ref().unwrap().over, None);
     }
 }
