@@ -337,7 +337,10 @@ impl OpenCADStudio {
         let mut erase = vec![];
         for marker in &now.wire_numbers {
             let former = owners.get(&marker.handle).copied().flatten();
-            let owner = former.or(marker.owner);
+            // Na divisão, o trecho que ainda passa pelo marcador tem prioridade
+            // entre os herdeiros da mesma rede. Cruzamentos alheios não o capturam.
+            let owner = marker.owner.filter(|w| former.is_some_and(|f| old_groups.get(&f) == old_groups.get(w)))
+                .or(former).or(marker.owner);
             let Some(&n) = owner.and_then(|k| {
                 groups.get(&k).or_else(|| {
                     // Se um trecho foi apagado, os demais fios da rede retêm o número.
@@ -360,18 +363,25 @@ impl OpenCADStudio {
         }
         for &n in &affected {
             let net = &nets[n];
+            // Na união conserva o marcador que continua sobre o próprio fio.
+            // Um número fixo tem precedência no alocador e na escrita abaixo.
+            markers[n].sort_by_key(|m| m.owner.is_none() || Some(m.owner) != owners.get(&m.handle).copied());
             let Some(marker) = markers[n].first() else { continue };
-            let same = net
-                .wires
-                .first()
-                .and_then(|w| old_groups.get(&s.wires[*w].key))
-                .is_some_and(|k| {
-                    old_nets[*k].wires.len() == net.wires.len()
-                        && net.wires.iter().all(|w| old_groups.get(&s.wires[*w].key) == Some(k))
-                        && (s.settings.wire_mode == el::settings::WireMode::Sequential
-                            || old.anchor(&old_nets[*k]).0 == s.anchor(net).0)
-                });
-            if same || !s.numbered(net) {
+            let prior = owners.get(&marker.handle).copied().flatten().and_then(|w| old_groups.get(&w));
+            let moved = prior.is_some_and(|&k| {
+                if s.settings.wire_mode == el::settings::WireMode::Sequential
+                    || old_nets[k].wires.len() != net.wires.len()
+                    || net.wires.iter().any(|w| old_groups.get(&s.wires[*w].key) != Some(&k))
+                {
+                    return false;
+                }
+                let before = old.anchor(&old_nets[k]).0.map(|r| old.settings.grid.text(r));
+                let after = s.anchor(net).0.map(|r| s.settings.grid.text(r));
+                before != after
+            });
+            // Acrescentar ou retirar trechos não equivale a mover toda a rede
+            // para outra referência. A parte sem marcador recebe um número livre.
+            if (prior.is_some() && !moved) || !s.numbered(net) {
                 s.wires[net.wires[0]].label = Some(marker.text.clone());
             }
         }

@@ -437,3 +437,32 @@ fn f2ad_external_tag_only_matches_reader_and_observer() {
     assert_eq!(live::hits(), before + 1);
     assert_eq!(a.electrical_snapshot(i).schematic.components[0].at, p(10., 10.));
 }
+
+#[test]
+fn f2ad_number_survives_growth_shrink_merge_and_split() {
+    let (mut a, i) = setup(LiveMode::Online);
+    let set = |a: &mut OpenCADStudio, n: usize, text: &str| {
+        let key = a.electrical_snapshot(i).wire_numbers[n].handle.value();
+        a.electrical(i, Request::EditWireNumber { key, text: text.into(), fixed: false });
+        a.finish_all_pending_history();
+    };
+    wire(&mut a, i, p(0., 0.), p(40., 0.));
+    set(&mut a, 0, "4");
+    let extra = wire(&mut a, i, p(40., 0.), p(50., 0.));
+    assert_eq!(a.electrical_snapshot(i).wire_numbers[0].text, "4");
+    select(&mut a, extra);
+    feed(&mut a, &["ERASE"]);
+    assert_eq!(a.electrical_snapshot(i).wire_numbers[0].text, "4");
+    wire(&mut a, i, p(50., 0.), p(70., 0.));
+    set(&mut a, 1, "R9");
+    let bridge = wire(&mut a, i, p(40., 0.), p(50., 0.));
+    let merged = a.electrical_snapshot(i);
+    assert_eq!(merged.wire_numbers.len(), 1);
+    assert_eq!(merged.wire_numbers[0].text, "4");
+    select(&mut a, bridge);
+    feed(&mut a, &["ERASE"]);
+    let split = a.electrical_snapshot(i);
+    assert_eq!(split.wire_numbers.len(), 2);
+    assert!(split.wire_numbers.iter().any(|m| m.at == p(20., 0.) && m.text == "4"));
+    assert!(split.wire_numbers.iter().any(|m| m.at == p(60., 0.) && m.text != "4"));
+}
