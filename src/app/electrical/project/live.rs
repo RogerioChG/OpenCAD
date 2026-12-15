@@ -269,7 +269,7 @@ impl OpenCADStudio {
         };
         match self.propagate_live(i, intent, None) {
             Err(e) => self.el_error(e),
-            Ok(()) => self.el_say(crate::t!("Wire types synchronized.")),
+            Ok(()) => self.finish_wire_type_sync(),
         }
     }
 
@@ -527,6 +527,7 @@ impl OpenCADStudio {
             if arrow.kind == SignalKind::Destination {
                 if peers.len() > 1 {
                     self.el_error(crate::tf!("Multiple signal sources for {}", arrow.code));
+                    self.note_unsynced_signal(&arrow.code, peers.len());
                     continue;
                 }
                 if let Some(&(peer, origin)) = peers.first() {

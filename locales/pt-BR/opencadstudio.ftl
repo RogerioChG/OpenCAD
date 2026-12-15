@@ -16121,3 +16121,5 @@ electrical-live =
     .label-019 = Salve o projeto para concluir as atualizações pendentes.
     .label-020 = Sincroniza tipos de fio pelas setas de sinal e copia as camadas selecionadas para os desenhos do projeto.
     .label-021 = Aplica as atualizações elétricas pendentes ao desenho.
+    .label-022 = __ocs_fmt_0__ não foi sincronizado: há __ocs_fmt_1__ origens.
+    .label-023 = Tipos de fio sincronizados só em parte: __ocs_fmt_0__ código(s) de sinal ficaram de fora.

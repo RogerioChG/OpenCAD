@@ -16118,3 +16118,5 @@ electrical-live =
     .label-019 = Save the project to complete the pending updates.
     .label-020 = Synchronizes wire types through signal arrows and copies selected wire layers to project drawings.
     .label-021 = Applies pending electrical updates to the drawing.
+    .label-022 = __ocs_fmt_0__ was not synchronized: there are __ocs_fmt_1__ sources.
+    .label-023 = Wire types synchronized only in part: __ocs_fmt_0__ signal code(s) left out.

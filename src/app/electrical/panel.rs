@@ -54,6 +54,9 @@ pub(in crate::app) struct Pallets {
     /// A última escolha de "Desenhar degraus" nesta sessão (AELADDER ou
     /// Propriedades do desenho). Sem escolha, vale a do desenho (`DRWRUNG`).
     pub(in crate::app) ladder_draw_rungs: Option<bool>,
+    /// Códigos de sinal que a sincronização de tipos deixou de lado, com o
+    /// número de origens encontradas (F2-03). Zerado a cada AESYNCWIRETYPE.
+    pub(in crate::app) unsynced_signals: std::collections::BTreeMap<String, usize>,
 }
 
 #[cfg(not(feature="electrical-project"))]

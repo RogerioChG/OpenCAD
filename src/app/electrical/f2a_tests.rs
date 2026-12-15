@@ -721,3 +721,40 @@ fn f2ad_offline_wire_move_updates_grid_once_and_preserves_fixed_number() {
     assert_eq!(snap.wire_numbers[0].text, "2B");
     assert_eq!(snap.wire_numbers[0].at, p(95., -65.));
 }
+
+/// F2-03: com duas origens para o mesmo código, AESYNCWIRETYPE não informa
+/// êxito; o resumo diz qual código ficou sem sincronizar e quantas origens há.
+#[test]
+fn f2a_sync_with_ambiguous_source_reports_what_was_left_out() {
+    use el::signals::SignalKind::*;
+    let (mut a, i) = setup(LiveMode::Online);
+    wire(&mut a, i, p(0., 0.), p(40., 0.));
+    wire(&mut a, i, p(0., 30.), p(40., 30.));
+    wire(&mut a, i, p(0., -30.), p(40., -30.));
+    for (kind, at, side) in [(Source, p(40., 0.), 4), (Destination, p(0., 30.), 1)] {
+        a.signal(i, signals::SigRequest::Insert { kind, at, side, code: "M1".into(), desc: String::new() });
+        a.finish_all_pending_history();
+    }
+    let source = a.electrical_snapshot(i).arrows.iter().find(|x| x.kind == Source).unwrap().key;
+    select(&mut a, source);
+    feed(&mut a, &["COPY", "40,0", "40,-30", ""]);
+    a.finish_all_pending_history();
+    assert_eq!(a.electrical_snapshot(i).arrows.iter().filter(|x| x.kind == Source).count(), 2);
+    let start = a.command_line.history.len();
+    a.sync_wire_types(i, true, &[]);
+    let lines: Vec<String> = a.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(!lines.iter().any(|l| l.ends_with("Wire types synchronized.")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.ends_with("M1 was not synchronized: there are 2 sources.")), "{lines:?}");
+    assert!(
+        lines.last().is_some_and(|l| l.ends_with("Wire types synchronized only in part: 1 signal code(s) left out.")),
+        "{lines:?}"
+    );
+    // Sem ambiguidade, a mensagem de êxito volta.
+    let copy = a.electrical_snapshot(i).arrows.iter().filter(|x| x.kind == Source).map(|x| x.key).max().unwrap();
+    select(&mut a, copy);
+    feed(&mut a, &["ERASE"]);
+    let start = a.command_line.history.len();
+    a.sync_wire_types(i, true, &[]);
+    assert!(a.command_line.history.last().is_some_and(|e| e.text.ends_with("Wire types synchronized.") && !e.text.contains("INVALID")));
+    assert!(a.command_line.history.len() > start);
+}

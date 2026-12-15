@@ -179,24 +179,22 @@ impl OpenCADStudio {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
         let index = SignalIndex::new(&snap);
-        let mut sources = HashMap::new();
+        let mut sources: HashMap<String, Vec<&Arrow>> = HashMap::new();
         for a in snap
             .arrows
             .iter()
             .filter(|a| a.kind == SignalKind::Source && !a.code.trim().is_empty())
         {
-            sources
-                .entry(a.code.trim().to_ascii_uppercase())
-                .and_modify(|v| *v = None)
-                .or_insert(Some(a));
+            sources.entry(a.code.trim().to_ascii_uppercase()).or_default().push(a);
         }
         let mut changed = false;
         for a in snap.arrows.iter().filter(|a| a.kind == SignalKind::Destination) {
-            let Some(source) = sources.get(&a.code.trim().to_ascii_uppercase()) else {
+            let Some(found) = sources.get(&a.code.trim().to_ascii_uppercase()) else {
                 continue;
             };
-            let Some(source) = source else {
+            let [source] = found.as_slice() else {
                 self.el_error(crate::tf!("Multiple signal sources for {}", a.code));
+                self.note_unsynced_signal(&a.code, found.len());
                 continue;
             };
             if let (Some(w), Some(net)) = (index.wire(source), index.physical(a)) {
@@ -218,6 +216,7 @@ impl OpenCADStudio {
             self.sync_project_types(i, signals, layers);
             return;
         }
+        self.palettes.electrical.unsynced_signals.clear();
         if signals {
             self.sync_local_signals(i);
             for e in self.signal_changes(i) {
@@ -228,7 +227,35 @@ impl OpenCADStudio {
         if !layers.is_empty() {
             self.el_error(crate::t!("Create or open an electrical project."));
         } else {
-            self.el_say(crate::t!("Wire types synchronized."));
+            self.finish_wire_type_sync();
         }
+    }
+
+    /// Registra um código de sinal que ficou sem sincronizar.
+    pub(super) fn note_unsynced_signal(&mut self, code: &str, sources: usize) {
+        let entry = self
+            .palettes
+            .electrical
+            .unsynced_signals
+            .entry(code.trim().to_ascii_uppercase())
+            .or_default();
+        *entry = (*entry).max(sources);
+    }
+
+    /// Mensagem final de AESYNCWIRETYPE: o êxito só aparece quando nenhum
+    /// código ficou de fora; senão, um resumo por código (F2-03).
+    pub(super) fn finish_wire_type_sync(&mut self) {
+        let skipped = std::mem::take(&mut self.palettes.electrical.unsynced_signals);
+        if skipped.is_empty() {
+            self.el_say(crate::t!("Wire types synchronized."));
+            return;
+        }
+        for (code, sources) in &skipped {
+            self.el_error(crate::tf!("{} was not synchronized: there are {} sources.", code, sources));
+        }
+        self.el_error(crate::tf!(
+            "Wire types synchronized only in part: {} signal code(s) left out.",
+            skipped.len()
+        ));
     }
 }
