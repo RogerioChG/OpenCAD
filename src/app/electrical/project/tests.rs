@@ -1,6 +1,8 @@
 //! As regressões do hospedeiro usam serialização real de CAD e o mesmo caminho de tarefa/mensagem
 //! que o painel; elas não certificam um navegador gráfico nem uma sessão de desktop.
 use super::*;
+#[path = "reference_tests.rs"]
+mod reference_tests;
 use super::super::{drawing,Request};
 use project::{Manifest,Repository,Sheet};
 use document::{Document,EntityType};

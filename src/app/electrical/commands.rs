@@ -1,6 +1,9 @@
 //! O lado interativo da guia Elétrica: caixas de diálogo, seleção de pontos e
 //! objetos, pré-visualizações. Cada comando termina enfileirando um [`Request`].
 
+#[path = "reference_commands.rs"]
+pub(super) mod reference_commands;
+
 use std::collections::HashMap;
 
 use document::Handle;
@@ -241,6 +244,8 @@ impl OneDialog for Properties {
                         text("SHEETDWGNAME", &crate::tr!("electrical-cmd", "drawing"), &s.drawing),
                         text("IEC_INST", &crate::t!("Installation"), &s.installation),
                         text("IEC_LOC", &crate::tr!("electrical-cmd", "location"), &s.location),
+                        check("OCS_IEC", &crate::t!("Combined IEC tag"), s.combined_iec),
+                        choice("OCS_REFMODE", &crate::t!("Reference system"), &[&*crate::t!("Ladder"), &*crate::t!("XY Grid"), &*crate::t!("X Zones")], s.grid.mode as usize),
                         choice("OCS_STANDARD", &crate::tr!("electrical-cmd", "standard"), &["JIC", "IEC"], usize::from(s.standard == Standard::Iec)),
                     ],
                 ),
@@ -316,6 +321,8 @@ impl OneDialog for Properties {
         if let Some(b) = a.flag("DRWRUNG") {
             set("DRWRUNG", if b { "1".into() } else { "0".into() });
         }
+        if let Some(b) = a.flag("OCS_IEC") { set("OCS_IEC", u8::from(b).to_string()); }
+        if let Some(i) = a.index("OCS_REFMODE") { set("OCS_REFMODE", ["L", "XY", "X"][i.min(2)].into()); }
         if let Some(i) = a.index("OCS_STANDARD") {
             set("OCS_STANDARD", ["JIC", "IEC"][i.min(1)].into());
         }
@@ -745,6 +752,7 @@ impl ComponentDialog {
         let o = sym.oriented(vertical);
         let scale = s.settings.symbol_scale;
         let mid = at.add(o.pins[0].add(o.pins[1]).scale(scale / 2.0));
+        let mid = if s.settings.grid.mode == el::reference::Mode::Ladder { mid } else { at };
         let family = sym.family(s.settings.standard == el::settings::Standard::Iec).to_string();
         let parents = parent_tags(s, &family);
         let tag = match sym.role {

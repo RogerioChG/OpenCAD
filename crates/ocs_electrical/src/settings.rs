@@ -182,6 +182,8 @@ fn valid_wire_color(color: &str) -> bool {
 /// do desenho do ACADE e o bloco `WD_M`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
+    pub grid: crate::reference::Grid,
+    pub combined_iec: bool,
     // ── Desenho ─────────────────────────────────────────────────────────
     /// Valor da folha, `%S` nos formatos.
     pub sheet: String,
@@ -243,6 +245,8 @@ impl Default for Settings {
             sheet: "1".into(),
             drawing: String::new(),
             installation: String::new(),
+            grid: Default::default(),
+            combined_iec: false,
             location: String::new(),
             standard: Standard::Iec,
             rung_spacing: 20.0,
@@ -291,7 +295,8 @@ impl Settings {
     /// atributos do bloco `WD_M` do AutoCAD Electrical quando existe um (`OCS_*`
     /// para os que ele não tem), para que as configurações de um desenho sejam lidas nos dois sentidos.
     pub fn to_pairs(&self) -> Vec<(String, String)> {
-        let v: Vec<(&str, String)> = vec![
+        let mut v: Vec<(&str, String)> = vec![
+            ("OCS_IEC", yes(self.combined_iec).into()),
             ("SHEET", self.sheet.clone()),
             ("SHEETDWGNAME", self.drawing.clone()),
             ("IEC_INST", self.installation.clone()),
@@ -335,6 +340,7 @@ impl Settings {
             ("XREFFMT", self.xref_format.clone()),
             ("OCS_TEXTH", fmt_num(self.text_height)),
         ];
+        v.extend(self.grid.pairs());
         v.into_iter().map(|(k, val)| (k.to_string(), val)).collect()
     }
 
@@ -439,6 +445,8 @@ impl Settings {
             }
             "XREF_FORMAT" | "XREFFMT" => self.xref_format = value.into(),
             "TEXT_HEIGHT" | "OCS_TEXTH" => self.text_height = num(value)?,
+            "OCS_IEC" => self.combined_iec = matches!(value, "1" | "Y" | "YES"),
+            other if self.grid.set(other, value) => (),
             other => return Err(format!("unknown setting '{other}'")),
         }
         Ok(())

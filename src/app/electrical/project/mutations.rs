@@ -35,8 +35,8 @@ fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bo
  for source in docs.iter(){let snapshot=drawing::read(&source.doc);for c in &snapshot.schematic.components{if c.role==Role::Parent&&!c.tag.is_empty(){
   let old=c.tag.to_ascii_uppercase();if renames.contains_key(&old){return Err(crate::tf!("Duplicate parent tag {} in project",c.tag).into_owned());}
   let mut tag=c.tag.clone();if tags&&!snapshot.fixed_tags.get(&c.key).copied().unwrap_or(false){
-   if inherit_modes{tag=renumber::tag(&snapshot.schematic.settings,&c.family,snapshot.schematic.component_ref(c),&taken,start,&mut family_counters)?;}
-   else{loop{tag=snapshot.schematic.settings.expand(&snapshot.schematic.settings.tag_format,&c.family,&number.to_string());number=number.checked_add(1).ok_or(crate::t!("Component numbering overflow").into_owned())?;if !taken.contains(&tag.to_ascii_uppercase()){break;}}}
+   if inherit_modes{tag=renumber::tag(&snapshot.schematic.settings.for_component(c),&c.family,snapshot.schematic.component_ref(c),&taken,start,&mut family_counters)?;}
+   else{loop{tag=snapshot.schematic.settings.for_component(c).tag_text(&c.family,&number.to_string());number=number.checked_add(1).ok_or(crate::t!("Component numbering overflow").into_owned())?;if !taken.contains(&tag.to_ascii_uppercase()){break;}}}
   }
   // Sua própria reserva já é válida; todo outro pai precisa reivindicar uma
   // tag livre. Pais duplicados do autor continuam rejeitados pelas renomeações acima.
@@ -51,8 +51,8 @@ fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bo
  let mut parents=HashMap::<String,(String,String)>::new();let mut children=HashMap::<String,Vec<(Option<Contact>,String)>>::new();
  for (i,snapshot) in snapshots.iter().enumerate(){for c in &snapshot.schematic.components{
   if c.tag.is_empty()||c.is_terminal(){continue;}
-  let reference=snapshot.schematic.component_ref(c).map(|n|n.to_string()).unwrap_or_else(||"?".into());
-  let location=snapshot.schematic.settings.xref_format.replace("%S",&docs[i].sheet.number).replace("%N",&reference);
+  let reference=snapshot.schematic.component_ref(c).map(|n|snapshot.schematic.settings.grid.text(n)).unwrap_or_else(||"?".into());
+  let location=snapshot.schematic.settings.xref_text(&c.tag,&reference,&docs[i].sheet.number);
   if c.role==Role::Parent{parents.insert(c.tag.to_ascii_uppercase(),(location,docs[i].sheet.number.clone()));}else{children.entry(c.tag.to_ascii_uppercase()).or_default().push((c.contact,location));}
  }}
  let arrows:Vec<_>=docs.iter().enumerate().flat_map(|(i,d)|signals::read_arrows(&d.doc).into_iter().map(move|a|(i,a))).collect();
@@ -67,7 +67,7 @@ fn update_documents(session:&Session,docs:&mut [drawings::SheetDocument],tags:bo
    let code=arrow.code.trim();
    let peers:Vec<_>=arrows.iter().filter(|(sheet,other)|(*sheet!=i||other.key!=arrow.key)&&!code.is_empty()&&other.code.trim().eq_ignore_ascii_case(code)&&other.kind!=arrow.kind).collect();
    if arrow.kind==SignalKind::Destination&&peers.len()>1{return Err(crate::tf!("Multiple signal sources for {}",arrow.code).into_owned());}
-   let references=peers.iter().map(|(sheet,other)|{let schematic=&snapshots[*sheet].schematic;let reference=schematic.line_ref(other.at).map(|n|n.to_string()).unwrap_or_else(||"?".into());schematic.settings.xref_format.replace("%S",&docs_sheet_number(session,*sheet)).replace("%N",&reference)}).collect::<Vec<_>>().join(",");
+   let references=peers.iter().map(|(sheet,other)|{let schematic=&snapshots[*sheet].schematic;let reference=schematic.reference_text(other.at).unwrap_or_else(||"?".into());schematic.settings.xref_format.replace("%S",&docs_sheet_number(session,*sheet)).replace("%N",&reference)}).collect::<Vec<_>>().join(",");
    change(&mut source.doc,arrow.key,&[("XREF",references)]);
   }}
   if wires{let networks=snapshot.networks();

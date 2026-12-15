@@ -39,16 +39,18 @@ pub fn run_with_networks(s: &Schematic, nets: &[crate::model::Network]) -> Vec<I
             out.push(Issue { severity: Severity::Error, code: "NO_TAG", message: format!("{} has no tag", c.symbol), at: Some(c.at), key: Some(c.key) });
             continue;
         }
-        *seen.entry(c.tag.to_ascii_uppercase()).or_default() += 1;
+        *seen.entry(s.settings.component_tag(c).to_ascii_uppercase()).or_default() += 1;
     }
     for c in s.components.iter().filter(|c| c.role == Role::Parent && !c.is_terminal()) {
-        if seen.get(&c.tag.to_ascii_uppercase()).copied().unwrap_or(0) > 1 {
+        if seen.get(&s.settings.component_tag(c).to_ascii_uppercase()).copied().unwrap_or(0) > 1 {
             out.push(Issue { severity: Severity::Error, code: "DUP_TAG", message: format!("Duplicate tag {}", c.tag), at: Some(c.at), key: Some(c.key) });
         }
     }
     // Filhos sem pai; pais sem filhos (só bobinas).
+    let children: std::collections::HashSet<_> = s.components.iter().filter(|c| c.role == Role::Child)
+        .map(|c| s.settings.component_tag(c).to_ascii_uppercase()).collect();
     for c in s.components.iter().filter(|c| c.role == Role::Child) {
-        if c.tag.trim().is_empty() || !seen.contains_key(&c.tag.to_ascii_uppercase()) {
+        if c.tag.trim().is_empty() || !seen.contains_key(&s.settings.component_tag(c).to_ascii_uppercase()) {
             out.push(Issue {
                 severity: Severity::Warning,
                 code: "NO_PARENT",
@@ -59,7 +61,7 @@ pub fn run_with_networks(s: &Schematic, nets: &[crate::model::Network]) -> Vec<I
         }
     }
     for c in s.components.iter().filter(|c| c.role == Role::Parent && c.contact.is_none() && !c.is_terminal()) {
-        let has_child = s.components.iter().any(|k| k.role == Role::Child && k.tag.eq_ignore_ascii_case(&c.tag));
+        let has_child = children.contains(&s.settings.component_tag(c).to_ascii_uppercase());
         if expects_children(c) && !has_child {
             out.push(Issue { severity: Severity::Info, code: "NO_CHILD", message: format!("{} has no contacts", c.tag), at: Some(c.at), key: Some(c.key) });
         }

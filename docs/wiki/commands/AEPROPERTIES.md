@@ -12,6 +12,8 @@ Without an associated active project, `AEPROPERTIES` opens the **Drawing Propert
 | Drawing | **Sheet**, **Drawing** | The sheet value (`%S` in formats) and the drawing number (`%D`). |
 | | **Installation**, **Location** | The default installation and location codes (`%I`, `%L`) offered to new components. |
 | | **Standard** | `IEC` or `JIC`. It decides the family code a new component is tagged with (a relay coil is `K` under IEC, `CR` under JIC). |
+| | **Sistema de referência** | Escada, grade XY ou zonas X. Configure a geometria com `AEXYGRID` ou `AEXZONE`. |
+| | **Tag IEC combinada** | Identifica os componentes por `=INST+LOC-TAG`. Use `AEUPDATEIECTAG` para atualizar as tags da folha. |
 | Ladder defaults | **Rung spacing**, **Width**, **Rungs**, **First reference**, **Reference increment**, **Draw rungs** | The values [`AELADDER`](AELADDER-Command) proposes. |
 | Component tags | **Tag mode** | **Line reference** (the tag carries the ladder reference of the component, `K105`) or **Sequential** (`K1`, `K2`, ...). |
 | | **Format** | The tag format: `%F` family, `%N` number, `%S` sheet, `%D` drawing, `%I` installation, `%L` location. It must contain `%N`. |

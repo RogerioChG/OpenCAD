@@ -168,7 +168,7 @@ pub fn links(arrows: &[Arrow]) -> Vec<(P2, P2)> {
 /// referências de linha dos seus destinos (`to 105,112`), um destino a da
 /// sua origem (`from 101`). Setas sem par recebem um texto vazio.
 pub fn xref_texts(arrows: &[Arrow], s: &Schematic) -> Vec<String> {
-    let fmt = |q: P2| match s.line_ref(q) {
+    let fmt = |q: P2| match s.reference_text(q) {
         Some(r) => s.settings.xref_format.replace("%N", &r.to_string()).replace("%S", &s.settings.sheet),
         None => "?".into(),
     };

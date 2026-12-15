@@ -11,6 +11,8 @@
 
 pub mod audit;
 pub mod connectivity;
+pub mod designation;
+pub mod reference;
 pub mod geom;
 pub mod ladder;
 pub mod model;

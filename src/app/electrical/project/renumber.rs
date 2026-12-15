@@ -71,10 +71,10 @@ pub(super) fn wires_inherited(snapshots: &[drawing::Snapshot], arrows: &[(usize,
 /// acompanhados por família/formato expandido; a alocação R usa o motor literalmente.
 pub(super) fn tag(settings:&Settings,family:&str,reference:Option<u32>,taken:&std::collections::HashSet<String>,start:u32,counters:&mut HashMap<(String,String),Option<u32>>)->Result<String,String>{
     if settings.tag_mode==TagMode::LineRef{return Ok(ocs_electrical::tags::allocate(settings,family,reference,taken));}
-    let key=(settings.tag_format.clone(),settings.expand(&settings.tag_format,family,"").to_ascii_uppercase());
+    let key=(settings.tag_format.clone(),settings.tag_text(family,"").to_ascii_uppercase());
     let next=counters.entry(key).or_insert(Some(start));
     loop{let n=next.ok_or_else(||crate::t!("Component numbering overflow").into_owned())?;
-        *next=n.checked_add(1);let text=settings.expand(&settings.tag_format,family,&n.to_string());
+        *next=n.checked_add(1);let text=settings.tag_text(family,&n.to_string());
         if !taken.contains(&text.to_ascii_uppercase()){return Ok(text);}
     }
 }
@@ -144,7 +144,8 @@ fn plan_wires(snapshots: &[drawing::Snapshot], arrows: &[(usize, Arrow)], start:
             if !settings.wire_format.contains("%N") { return Err(crate::t!("Wire number format must contain %N").into_owned()); }
             let mut chosen=None;
             if inherited&&settings.wire_mode==WireMode::LineRef{if let Some(reference)=canonical.anchor.0{
-                let plain=settings.expand(&settings.wire_format,"",&reference.to_string());
+                let reference=settings.grid.text(reference);
+                let plain=settings.expand(&settings.wire_format,"",&reference);
                 if !reserved.contains_key(&plain.to_ascii_uppercase()){chosen=Some(plain);}else{
                     chosen=settings.wire_suffixes.iter().map(|suffix|settings.expand(&settings.wire_format,"",&format!("{reference}{suffix}"))).find(|text|!reserved.contains_key(&text.to_ascii_uppercase()));
                 }

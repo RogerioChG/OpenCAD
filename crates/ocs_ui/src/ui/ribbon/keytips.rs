@@ -361,9 +361,20 @@ pub(super) fn qat_codes(items: &[super::layout::QatItem]) -> Vec<Option<String>>
 /// command. When two buttons share a code the earlier entry runs, as the
 /// reference's command for that code.
 const CODES: &[(&str, &str, &str)] = &[
-    // Native mechanical tools (no reference-ribbon codes to preserve).
+    ("electrical", "AEXYGRID", "XY"),
+    ("electrical", "AEXZONE", "XZ"),
+    ("electrical", "AEREVISELADDER", "RV"),
+    ("electrical", "AERENUMBERLADDER", "RN"),
+    ("electrical", "AELOCATIONBOX", "LB"),
+    ("electrical", "AELOCATIONSYMBOL", "LS"),
+    ("electrical", "AECOPYINSTLOC", "CL"),
+    ("electrical", "AEUPDATEIECTAG", "UT"),
+    ("electrical", "AELINK", "LK"),
+    ("electrical", "AEREFARROWFROM", "RF"),
+    ("electrical", "AEREFARROWTO", "RT"),
     ("electrical", "AESYNCWIRETYPE", "SW"),
     ("electrical", "AELIVEUPDATE", "LU"),
+    // Native mechanical tools (no reference-ribbon codes to preserve).
     ("mechanical", "OCMSETUP", "SP"),
     ("mechanical", "OCMCENTER", "CE"),
     ("mechanical", "OCMCONSTRUCTION", "CL"),
@@ -1748,6 +1759,20 @@ mod tests {
         for (name,code) in [("AESYNCWIRETYPE","SW"),("AELIVEUPDATE","LU")] {
             assert_eq!(tips.iter().find(|t|t.target==name).unwrap().code.as_deref(),Some(code));
             assert!(tips.iter().filter(|t|t.target!=name).filter_map(|t|t.code.as_deref()).all(|c| !c.starts_with(code) && !code.starts_with(c)));
+        }
+    }
+
+    #[test]
+    fn electrical_reference_keytips_are_unambiguous() {
+        let ribbon = Ribbon::default();
+        let tabs = ribbon.tab_tips();
+        let tab = tabs.iter().find(|t| t.target == "electrical").unwrap();
+        assert_eq!(tab.code.as_deref(), Some("EL"));
+        let super::Action::Tab(i) = tab.action else { unreachable!() };
+        let tips = ribbon.module_tips(i);
+        for command in ["AEXYGRID", "AEXZONE", "AEREVISELADDER", "AERENUMBERLADDER", "AELOCATIONBOX", "AELOCATIONSYMBOL", "AECOPYINSTLOC", "AEUPDATEIECTAG", "AELINK", "AEREFARROWFROM", "AEREFARROWTO"] {
+            let key = tips.iter().find(|t| t.target == command).unwrap().code.as_deref().unwrap();
+            assert_eq!(tips.iter().filter_map(|t| t.code.as_deref()).filter(|k| k.starts_with(key) || key.starts_with(k)).count(), 1);
         }
     }
 
