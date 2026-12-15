@@ -14,6 +14,9 @@ pub enum HelpMsg {
     Open(String),
     First,
     Close,
+    /// The help drawn over a dialog in its own window learned where that
+    /// window is and the size of its monitor (logical units): fit it there.
+    Fit(iced::window::Id, Option<iced::Point>, Option<iced::Size>),
 }
 
 #[derive(Debug, Clone)]

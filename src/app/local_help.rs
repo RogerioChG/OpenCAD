@@ -20,11 +20,23 @@ pub(super) struct Help {
     /// O diálogo em janela própria sobre o qual a ajuda é desenhada (F2-05).
     /// Desenhada na janela principal, ela ficaria atrás do formulário.
     over: Option<ModalKind>,
+    /// O espaço do artigo com a moldura do modal: [`HELP_PAGE`], ou menos
+    /// quando a tela não comporta a janela com ele (F2-05).
+    page_size: iced::Size,
+    /// Onde estava a janela do diálogo antes de a ajuda a mover para caber
+    /// na tela (coordenadas lógicas), para voltar ao fechar.
+    restore_at: Option<(iced::window::Id, iced::Point)>,
 }
 
 /// Espaço que a ajuda pede à janela do diálogo: o artigo (800 × 580) com a
 /// moldura do modal.
 const HELP_PAGE: iced::Size = iced::Size::new(840.0, 660.0);
+/// A moldura do modal em volta do artigo, dentro de [`HELP_PAGE`].
+const HELP_CHROME: iced::Size = iced::Size::new(40.0, 80.0);
+/// Folga entre a janela com a ajuda e a borda do monitor.
+const SCREEN_MARGIN: f32 = 24.0;
+/// O menor artigo que ainda se lê; abaixo disso a janela fica maior que a tela.
+const HELP_MIN: iced::Size = iced::Size::new(420.0, 300.0);
 
 fn kind(page: &Page) -> String {
     if page.variable {
@@ -149,8 +161,8 @@ impl Help {
                 .height(Fill)
         ]
         .spacing(12)
-        .width(800)
-        .height(580)
+        .width(self.page_size.width - HELP_CHROME.width)
+        .height(self.page_size.height - HELP_CHROME.height)
         .into()
     }
 }
@@ -167,21 +179,113 @@ impl OpenCADStudio {
             Some(over) => over.and_then(|kind| self.help_window(kind).map(|id| (kind, id))),
             None => self.help_host(),
         };
+        let (page_size, restore_at) = self
+            .local_help
+            .as_ref()
+            .map_or((HELP_PAGE, None), |h| (h.page_size, h.restore_at));
         self.local_help = Some(Help {
             query: String::new(),
             offset: 0,
             page,
             content: markdown::Content::parse(&source),
             over: host.map(|(kind, _)| kind),
+            page_size,
+            restore_at,
         });
         let mut tasks = vec![operation::focus(Id::new(SEARCH)), reset_scroll()];
-        if let (Some((kind, id)), None) = (host, previous) {
+        if let (Some((_, id)), None) = (host, previous) {
             // O formulário cede a frente: a ajuda é desenhada na janela dele,
-            // que cresce para caber o artigo e recebe o foco.
-            tasks.push(self.fit_tool_window_page(kind, Some(HELP_PAGE)));
+            // que cresce para caber o artigo, sem passar da tela (onde está a
+            // janela e o tamanho do monitor chegam em `HelpMsg::Fit`), e
+            // recebe o foco.
+            tasks.push(
+                iced::window::position(id).then(move |at| {
+                    iced::window::monitor_size(id).map(move |monitor| Message::Help(HelpMsg::Fit(id, at, monitor)))
+                }),
+            );
             tasks.push(iced::window::gain_focus(id));
         }
         Task::batch(tasks)
+    }
+
+    /// F2-05: a janela do diálogo cresce para a ajuda até o tamanho do
+    /// monitor (com folga) e, se preciso, é movida para caber inteira. Sem
+    /// gerenciador de janelas ninguém mais a reposicionaria.
+    fn fit_help_window(
+        &mut self,
+        id: iced::window::Id,
+        at: Option<iced::Point>,
+        monitor: Option<iced::Size>,
+    ) -> Task<Message> {
+        let Some(kind) = self.local_help.as_ref().and_then(|h| h.over) else {
+            return Task::none();
+        };
+        if self.help_window(kind) != Some(id) {
+            return Task::none();
+        }
+        let frame = super::tool_windows::window_frame(kind);
+        let mut page = HELP_PAGE;
+        if let Some(m) = monitor.filter(|m| m.width > 0.0 && m.height > 0.0) {
+            page.width = page.width.min(m.width - 2.0 * SCREEN_MARGIN - frame).max(HELP_MIN.width);
+            page.height = page.height.min(m.height - 2.0 * SCREEN_MARGIN - frame).max(HELP_MIN.height);
+        }
+        if let Some(help) = self.local_help.as_mut() {
+            help.page_size = page;
+        }
+        let resize = self.fit_tool_window_page(kind, Some(page));
+        let (Some(at), Some(m)) = (at, monitor) else {
+            return resize;
+        };
+        let Some(window) = self.windows.os_windows.iter_mut().find(|w| w.id == id) else {
+            return resize;
+        };
+        // A janela já maior que a tela (de uma ajuda anterior, ou de outro
+        // monitor) também é limitada a ela.
+        let (w, h) = (
+            window.placement.w.min((m.width - 2.0 * SCREEN_MARGIN).max(HELP_MIN.width + frame)),
+            window.placement.h.min((m.height - 2.0 * SCREEN_MARGIN).max(HELP_MIN.height + frame)),
+        );
+        let shrink = (w < window.placement.w || h < window.placement.h).then(|| {
+            window.placement.w = w;
+            window.placement.h = h;
+            iced::window::resize(id, iced::Size::new(w, h))
+        });
+        let resize = Task::batch([resize, shrink.unwrap_or_else(Task::none)]);
+        // O monitor que contém o canto da janela (monitores lado a lado).
+        let origin = iced::Point::new((at.x / m.width).floor() * m.width, (at.y / m.height).floor() * m.height);
+        let fit = |pos: f32, start: f32, span: f32, size: f32| {
+            let low = start + SCREEN_MARGIN;
+            let high = start + span - SCREEN_MARGIN - size;
+            if high < low { low } else { pos.clamp(low, high) }
+        };
+        let to = iced::Point::new(fit(at.x, origin.x, m.width, w), fit(at.y, origin.y, m.height, h));
+        if (to.x - at.x).abs() < 0.5 && (to.y - at.y).abs() < 0.5 {
+            return resize;
+        }
+        let scale = if window.scale.is_finite() && window.scale > 0.0 { window.scale } else { 1.0 };
+        window.placement.x = to.x * scale;
+        window.placement.y = to.y * scale;
+        if let Some(help) = self.local_help.as_mut() {
+            help.restore_at.get_or_insert((id, at));
+        }
+        Task::batch([resize, iced::window::move_to(id, to)])
+    }
+
+    /// Se a tecla da janela própria do diálogo `kind` é da ajuda: F1 sempre;
+    /// Esc quando a ajuda está sobre esse diálogo.
+    pub(super) fn help_takes_key(&self, kind: ModalKind, key: &str) -> bool {
+        key == "F1" || (key == "ESCAPE" && self.local_help.as_ref().is_some_and(|h| h.over == Some(kind)))
+    }
+
+    /// F1 com o foco no formulário abre a ajuda sobre ele (o caso normal);
+    /// Esc com a ajuda aberta fecha só a ajuda.
+    pub(super) fn help_window_key(&mut self, id: iced::window::Id, key: &str) -> Task<Message> {
+        if key == "ESCAPE" {
+            return self.update_help(HelpMsg::Close);
+        }
+        self.windows.focused_window = Some(id);
+        let topic = self.help_context();
+        self.open_help(topic.as_deref())
     }
 
     /// A janela própria do diálogo `kind`, se ele estiver numa.
@@ -245,16 +349,31 @@ impl OpenCADStudio {
         };
         match msg {
             HelpMsg::Close => {
-                let over = self.local_help.take().and_then(|h| h.over);
-                // A janela do diálogo volta ao tamanho que tinha.
-                let restore = over.map_or_else(Task::none, |kind| self.fit_tool_window_page(kind, None));
-                let focus = if self.active_modal.is_some() || over.is_some() {
+                let closed = self.local_help.take();
+                let over = closed.as_ref().and_then(|h| h.over);
+                // A janela do diálogo volta ao tamanho e ao lugar que tinha,
+                // com o foco nela.
+                let mut tasks = vec![over.map_or_else(Task::none, |kind| self.fit_tool_window_page(kind, None))];
+                if let Some((id, at)) = closed.and_then(|h| h.restore_at) {
+                    if let Some(window) = self.windows.os_windows.iter_mut().find(|w| w.id == id) {
+                        let scale = if window.scale.is_finite() && window.scale > 0.0 { window.scale } else { 1.0 };
+                        window.placement.x = at.x * scale;
+                        window.placement.y = at.y * scale;
+                        tasks.push(iced::window::move_to(id, at));
+                    }
+                }
+                if let Some(id) = over.and_then(|kind| self.help_window(kind)) {
+                    self.windows.focused_window = Some(id);
+                    tasks.push(iced::window::gain_focus(id));
+                }
+                tasks.push(if self.active_modal.is_some() || over.is_some() {
                     self.unfocus_widgets()
                 } else {
                     self.focus_cmd_input()
-                };
-                return Task::batch([restore, focus]);
+                });
+                return Task::batch(tasks);
             }
+            HelpMsg::Fit(id, at, monitor) => return self.fit_help_window(id, at, monitor),
             HelpMsg::Open(name) => return self.open_help(Some(&name)),
             HelpMsg::Search(query) => {
                 help.query = query;
@@ -403,6 +522,9 @@ mod tests {
         app.windows.focused_window = app.windows.main_window;
         let _ = app.open_help(Some("AESYNCWIRETYPE"));
         assert_eq!(app.local_help.as_ref().unwrap().over, Some(ModalKind::About));
+        // Onde está a janela e o monitor chegam do iced; sem eles, o tamanho
+        // cheio da ajuda.
+        let _ = app.update_help(HelpMsg::Fit(window.id, None, None));
         let grown = app.windows.os_windows.iter().find(|w| w.id == window.id).unwrap().placement;
         assert!(grown.w >= HELP_PAGE.width && grown.h >= HELP_PAGE.height, "{grown:?}");
         // O artigo está na janela do diálogo.
@@ -425,5 +547,64 @@ mod tests {
         let _ = app.update_root(Message::OsWindow(crate::ui::messages::OsWindowMsg::Key(window.id, "ESCAPE".into())));
         let _ = app.open_help(Some("AESYNCWIRETYPE"));
         assert_eq!(app.local_help.as_ref().unwrap().over, None);
+    }
+
+    /// F2-05: F1 com o foco no formulário (janela própria) abre a ajuda; a
+    /// janela cresce só até a tela (Xvfb 1600 × 960, sem gerenciador de
+    /// janelas) e é movida para caber inteira; Esc fecha a ajuda, devolve o
+    /// tamanho e o lugar do formulário e o foco a ele.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn f2ad_help_from_a_dialog_window_fits_the_screen_and_esc_gives_the_form_back() {
+        use crate::ui::messages::{ModalMsg, OsWindowMsg};
+        let mut app = OpenCADStudio::new_for_test();
+        app.automation_op(r#"{"op":"new"}"#);
+        app.windows.main_window = Some(iced::window::Id::unique());
+        app.active_modal = Some(ModalKind::About);
+        let _ = app.update_root(Message::Noop);
+        let _ = app.update_root(Message::ToolWindow(
+            ModalKind::About,
+            Box::new(Message::Modal(ModalMsg::ContentResized(iced::Size::new(400.0, 300.0)))),
+        ));
+        let id = app.windows.os_windows.first().expect("janela própria").id;
+        {
+            let w = app.windows.os_windows.iter_mut().find(|w| w.id == id).unwrap();
+            w.scale = 1.0;
+            w.placement.x = 496.0;
+            w.placement.y = 307.0;
+            w.placement.w = 669.0;
+            w.placement.h = 381.0;
+        }
+        let at = iced::Point::new(496.0, 307.0);
+        let monitor = iced::Size::new(1600.0, 960.0);
+        // F1 na janela do formulário (não na principal) abre a ajuda sobre ele.
+        app.windows.focused_window = Some(id);
+        let _ = app.update_root(Message::OsWindow(OsWindowMsg::Key(id, "F1".into())));
+        let help = app.local_help.as_ref().expect("F1 no formulário abre a ajuda");
+        assert_eq!(help.over, Some(ModalKind::About));
+        let _ = app.update_help(HelpMsg::Fit(id, Some(at), Some(monitor)));
+        let p = app.windows.os_windows.iter().find(|w| w.id == id).unwrap().placement;
+        assert!(p.x >= SCREEN_MARGIN && p.y >= SCREEN_MARGIN, "{p:?}");
+        assert!(p.x + p.w <= monitor.width - SCREEN_MARGIN + 0.5, "{p:?}");
+        assert!(p.y + p.h <= monitor.height - SCREEN_MARGIN + 0.5, "{p:?}");
+        // Em 1600 × 960 o artigo cabe inteiro; a janela é que foi movida.
+        let page = app.local_help.as_ref().unwrap().page_size;
+        assert_eq!(page, HELP_PAGE);
+        assert!(p.y < 307.0, "{p:?}");
+        // Uma tela pequena: a janela ainda fica dentro dela.
+        let _ = app.update_help(HelpMsg::Fit(id, Some(iced::Point::new(p.x, p.y)), Some(iced::Size::new(1024.0, 700.0))));
+        let q = app.windows.os_windows.iter().find(|w| w.id == id).unwrap().placement;
+        assert!(q.x + q.w <= 1024.0 - SCREEN_MARGIN + 0.5 && q.y + q.h <= 700.0 - SCREEN_MARGIN + 0.5, "{q:?}");
+        let page = app.local_help.as_ref().unwrap().page_size;
+        assert!(page.height < HELP_PAGE.height && page.height + super::super::tool_windows::window_frame(ModalKind::About) <= q.h + 0.5);
+        // Esc na janela fecha a ajuda e devolve o formulário como estava.
+        app.windows.focused_window = app.windows.main_window;
+        let _ = app.update_root(Message::OsWindow(OsWindowMsg::Key(id, "ESCAPE".into())));
+        assert!(app.local_help.is_none());
+        assert!(app.windows.os_windows.iter().any(|w| w.id == id), "Esc fecha só a ajuda");
+        assert!(app.tool_ui.tool_windows.iter().any(|t| t.kind == ModalKind::About));
+        let back = app.windows.os_windows.iter().find(|w| w.id == id).unwrap().placement;
+        assert_eq!((back.x, back.y, back.w, back.h), (496.0, 307.0, 669.0, 381.0));
+        assert_eq!(app.windows.focused_window, Some(id), "o foco volta ao formulário");
     }
 }

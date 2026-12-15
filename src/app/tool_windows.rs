@@ -984,6 +984,8 @@ impl OpenCADStudio {
             // A dialog's window takes its own keys only: Ctrl+A or F2 there
             // must not reach the drawing's shortcuts.
             Some(Detached::Tool(_)) if matches!(key.as_str(), "CTRL+A" | "F2") => Task::none(),
+            // F1, and Esc while the local help is drawn over the dialog.
+            Some(Detached::Tool(kind)) if self.help_takes_key(kind, &key) => self.help_window_key(id, &key),
             Some(Detached::Tool(kind)) => {
                 self.on_tool_window_msg(kind, Message::Shortcut(ShortcutMsg::Pressed(key)))
             }
@@ -1582,7 +1584,7 @@ fn fills_its_window(kind: ModalKind) -> bool {
 /// nothing for the dialogs that draw their own edge to edge (Customize User
 /// Interface and Options fill their window like the approved prototypes).
 #[cfg(not(target_arch = "wasm32"))]
-fn window_frame(kind: ModalKind) -> f32 {
+pub(crate) fn window_frame(kind: ModalKind) -> f32 {
     match kind {
         ModalKind::RibbonCustomize | ModalKind::Options => 0.0,
         _ => 2.0 * WINDOW_PAD + WINDOW_SLACK,

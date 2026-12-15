@@ -624,6 +624,8 @@ pub(crate) fn window_event_with_context(
                     "CTRL+A"
                 }
                 keyboard::Key::Named(keyboard::key::Named::F2) if status == Status::Ignored => "F2",
+                // F1 opens the local help over the dialog in this window.
+                keyboard::Key::Named(keyboard::key::Named::F1) => "F1",
                 keyboard::Key::Named(keyboard::key::Named::Escape) => "ESCAPE",
                 keyboard::Key::Named(keyboard::key::Named::Enter) if status == Status::Ignored => {
                     "ENTER"
