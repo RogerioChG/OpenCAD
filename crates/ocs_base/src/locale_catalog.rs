@@ -10321,6 +10321,7 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Cannot resize a ladder with a split rail." => Some(("electrical-cmd", "ref-cannot-resize-a-ladder-with-a-split-rail")),
         "XY Grid" => Some(("electrical-cmd", "ref-xy-grid")),
         "X Zones" => Some(("electrical-cmd", "ref-x-zones")),
+        "Resizing would disconnect a ladder rail." => Some(("electrical-cmd", "ref-disconnect-rail")),
         "Revise Ladder" => Some(("electrical-cmd", "ref-revise-ladder")),
         "Renumber Ladders" => Some(("electrical-cmd", "ref-renumber-ladders")),
         "Location Box" => Some(("electrical-cmd", "ref-location-box")),

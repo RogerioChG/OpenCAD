@@ -6,7 +6,7 @@ ribbon: Elétrica › Referências gráficas › Revisar escada
 
 ## Uso
 
-Selecione um trilho ou número da escada. Ajuste os três campos e confirme. Os fios já ligados ficam nas suas coordenadas. Verifique os circuitos ao reduzir a altura. Trilhos interrompidos impedem o redimensionamento.
+Selecione um trilho ou número da escada. Ajuste os três campos e confirme. Os fios já ligados ficam nas suas coordenadas. Verifique os circuitos ao reduzir a altura. O comando recusa trilhos interrompidos e reduções que desconectariam um fio do trilho.
 
 ## Desfazer
 

@@ -24,11 +24,22 @@ impl RefDesignation {
                     .map(|v| (aspect, v.to_owned())),
             );
         }
-        let product = product(tag);
+        let mut result = Self(levels);
+        let product = result.product_of(tag);
         if !product.is_empty() {
-            levels.push((Aspect::Product, product.into()));
+            result.0.push((Aspect::Product, product.into()));
         }
-        Self(levels)
+        result
+    }
+
+    /// Primeiro reconhece os códigos reais, inclusive um hífen em P-01.
+    fn product_of<'a>(&self, tag: &'a str) -> &'a str {
+        if tag.starts_with(['=', '+']) {
+            if let Some(body) = tag.strip_prefix(&format!("{self}-")) {
+                return body;
+            }
+        }
+        product(tag)
     }
 }
 
@@ -67,6 +78,12 @@ impl Settings {
         RefDesignation::new(inst, loc, tag).to_string()
     }
 
+    pub fn product_of<'a>(&self, c: &'a Component) -> &'a str {
+        let inst = if c.inst.trim().is_empty() { &self.installation } else { &c.inst };
+        let loc = if c.loc.trim().is_empty() { &self.location } else { &c.loc };
+        RefDesignation::new(inst, loc, "").product_of(&c.tag)
+    }
+
     pub fn component_tag(&self, c: &Component) -> String {
         if c.is_terminal() {
             c.tag.clone()
@@ -80,20 +97,27 @@ impl Settings {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut s = self.clone();
-        {
-            if !c.inst.trim().is_empty() {
-                s.installation.clone_from(&c.inst);
-            }
-            if !c.loc.trim().is_empty() {
-                s.location.clone_from(&c.loc);
-            }
+        if !c.inst.trim().is_empty() {
+            s.installation.clone_from(&c.inst);
+        }
+        if !c.loc.trim().is_empty() {
+            s.location.clone_from(&c.loc);
         }
         std::borrow::Cow::Owned(s)
     }
 
     pub fn tag_text(&self, family: &str, number: &str) -> String {
-        let tag = self.expand(&self.tag_format, family, number);
-        self.designation("", "", &tag)
+        if !self.combined_iec {
+            return self.expand(&self.tag_format, family, number);
+        }
+        // Retira somente os marcadores estruturais. Nunca descarte %N ao
+        // interpretar um formato livre, pois a busca de uma tag deve avançar.
+        let mut body = self.tag_format.as_str();
+        for prefix in ["=%I", "+%L", "-"] {
+            body = body.strip_prefix(prefix).unwrap_or(body);
+        }
+        let prefix = RefDesignation::new(&self.installation, &self.location, "");
+        format!("{prefix}-{}", self.expand(body, family, number))
     }
 
     pub fn xref_text(&self, tag: &str, reference: &str, sheet: &str) -> String {
@@ -123,6 +147,13 @@ mod tests {
         assert_eq!(s.designation("C", "03", &tag), "=C+03-7-K12");
         let used = crate::tags::taken(["=A=B+01+02-K1"]);
         assert_eq!(crate::tags::allocate(&s, "K", Some(1), &used), "=A=B+01+02-K1A");
+        let full = s.designation("U-1", "P-02", "7-K12");
+        assert_eq!(s.designation("U-1", "P-02", &full), "=U-1+P-02-7-K12");
+        let custom = Settings {
+            tag_format: "=%I+%L-%F%N".into(),
+            ..s.clone()
+        };
+        assert_eq!(custom.tag_text("K", "8"), "=A=B+01+02-K8");
         let other = Settings {
             location: "03".into(),
             ..s

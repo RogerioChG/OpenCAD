@@ -313,3 +313,60 @@ fn f2d_mode_change_is_atomic_and_keeps_fixed_products() {
     assert!(app.electrical_snapshot(i).schematic.settings.combined_iec);
     assert_eq!(attr(&app, i, key, "TAG1F"), "=01+A-7-K2");
 }
+
+#[test]
+fn f2d_switching_properties_keeps_only_current_marks() {
+    let (mut app, i) = app();
+    let grid = Layout {
+        mode: Mode::XY,
+        columns: 2,
+        rows: 3,
+        ..Default::default()
+    };
+    act(&mut app, i, Grid(grid.clone()));
+    let marks = |app: &OpenCADStudio| {
+        app.tabs[i]
+            .scene
+            .session
+            .document
+            .entities()
+            .filter_map(drawing::record_of)
+            .filter(|r| r.kind == "REFGRID")
+            .count()
+    };
+    assert_eq!(marks(&app), grid.marks(2.5).len());
+    app.electrical(i, Request::Settings(Default::default()));
+    app.finish_all_pending_history();
+    assert_eq!(marks(&app), 0);
+    app.undo_steps(1);
+    assert_eq!(marks(&app), grid.marks(2.5).len());
+}
+
+#[test]
+fn f2d_shortening_a_wired_ladder_is_atomic() {
+    let (mut app, i) = app();
+    app.electrical(i, Request::InsertLadder(ladder()));
+    app.electrical(
+        i,
+        Request::InsertComponent {
+            symbol: "HCR1".into(),
+            at: p(50., -60.),
+            values: values("TAG1", "K103"),
+        },
+    );
+    let snap = app.electrical_snapshot(i);
+    let part = snap.schematic.wires.iter().find(|w| w.rail).unwrap().key;
+    app.electrical(
+        i,
+        Request::Graphics(Revise {
+            part,
+            first: 10,
+            spacing: 20.,
+            rungs: 2,
+        }),
+    );
+    let after = app.electrical_snapshot(i);
+    assert_eq!(after.schematic.ladders, snap.schematic.ladders);
+    assert_eq!(after.schematic.wires.len(), snap.schematic.wires.len());
+    assert_eq!(after.schematic.components[0].tag, "K103");
+}

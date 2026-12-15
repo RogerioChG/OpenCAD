@@ -6,7 +6,7 @@ ribbon: Electrical › Graphical References › Revise Ladder
 
 ## Usage
 
-Select a rail or reference number. Change the values and confirm. Connected wires stay in place. Check connections when reducing the height. A split rail prevents resizing.
+Select a rail or reference number. Change the values and confirm. Connected wires stay in place. Check connections when reducing the height. The command rejects split rails and changes that would disconnect a wire from a rail.
 
 ## Undo
 

@@ -347,7 +347,10 @@ impl OpenCADStudio {
                 if iec_changed {
                     if let Err(error) = self.el_graphics(i, graphics::Action::Update) { self.el_error(error); }
                 }
-                if old.grid != s.grid { self.el_references_changed(i); }
+                if old.grid != s.grid {
+                    self.el_grid_marks(i, &s);
+                    self.el_references_changed(i);
+                }
                 self.el_say(crate::t!("Drawing properties saved: %{summary}", summary = s.describe()));
             }
             Request::InsertLadder(l) => self.el_insert_ladder(i, l),

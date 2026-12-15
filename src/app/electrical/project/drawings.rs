@@ -69,7 +69,7 @@ pub(super) fn apply_settings(doc:&mut Document,values:&BTreeMap<String,String>){
  for (key,value) in values {let _=settings.set(key,value);}
  if previous.combined_iec || settings.combined_iec {
   for c in current.schematic.components.iter().filter(|c|!c.is_terminal()){
-   let tag=if settings.combined_iec{settings.component_tag(c)}else{ocs_electrical::designation::product(&c.tag).to_string()};
+   let tag=settings.designation(&c.inst,&c.loc,previous.product_of(c));
    if let Some(EntityType::Insert(ins))=doc.get_entity_mut(document::Handle::new(c.key)){
     let key=if c.role==ocs_electrical::symbols::Role::Child{"TAG2"}else{"TAG1"};
     drawing::set_attributes(ins,&[(key,tag)]);
@@ -77,6 +77,11 @@ pub(super) fn apply_settings(doc:&mut Document,values:&BTreeMap<String,String>){
   }
  }
  drawing::ensure_layers(doc);
+ if previous.grid!=settings.grid {
+  let (stale,fresh)=super::super::graphics::grid_marks(doc,&settings);
+  for handle in stale {doc.remove_entity(handle);}
+  for entity in fresh {let _=doc.add_entity(entity);}
+ }
  if doc.block_records.get(drawing::WD_M).is_none(){
   let defs:Vec<_>=settings.to_pairs().into_iter().map(|(key,value)|EntityType::AttributeDefinition(document::entities::AttributeDefinition::invisible(key,value))).collect();
   crate::entities::doc_edit::define_block_raw_doc(doc,drawing::WD_M,document::types::Vector3::ZERO,&defs);

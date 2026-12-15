@@ -12803,6 +12803,7 @@ electrical-cmd =
     .ref-cannot-resize-a-ladder-with-a-split-rail = Cannot resize a ladder with a split rail.
     .ref-xy-grid = XY Grid
     .ref-x-zones = X Zones
+    .ref-disconnect-rail = Resizing would disconnect a ladder rail.
     .ref-revise-ladder = Revise Ladder
     .ref-renumber-ladders = Renumber Ladders
     .ref-location-box = Location Box

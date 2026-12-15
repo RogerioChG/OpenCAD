@@ -8,7 +8,7 @@ use el::reference::{Grid, Mode};
 use el::symbols::Role;
 
 #[derive(Debug, Clone)]
-pub(super) enum Action {
+pub(in crate::app) enum Action {
     Grid(Grid),
     Revise { part: u64, first: u32, spacing: f64, rungs: u32 },
     Renumber { first: u32, increment: u32 },
@@ -131,7 +131,8 @@ pub(super) fn prepare_values(s: &el::model::Schematic, key: Option<u64>, values:
             loc.clone_from(&parent.loc);
         }
     }
-    let full = s.settings.designation(&inst, &loc, raw);
+    let body = old.filter(|c| c.tag == *raw).map(|c| s.settings.product_of(c)).unwrap_or(raw);
+    let full = s.settings.designation(&inst, &loc, body);
     if !child
         && s.components
             .iter()
@@ -155,7 +156,7 @@ pub(super) fn check_settings(s: &el::model::Schematic, next: &el::settings::Sett
         let new = if next.combined_iec {
             next.component_tag(c)
         } else {
-            el::designation::product(&c.tag).to_string()
+            s.settings.product_of(c).to_string()
         };
         if !used.insert(new.to_ascii_uppercase()) {
             return Err(duplicate());
@@ -164,7 +165,29 @@ pub(super) fn check_settings(s: &el::model::Schematic, next: &el::settings::Sett
     Ok(())
 }
 
+/// Só remove anotações assinadas pelo comando, nunca o texto do autor em LINEREF.
+pub(super) fn grid_marks(doc: &document::Document, settings: &el::settings::Settings) -> (Vec<Handle>, Vec<EntityType>) {
+    let stale = doc
+        .entities()
+        .filter(|e| drawing::record_of(e).is_some_and(|r| r.kind == "REFGRID"))
+        .map(|e| e.common().handle)
+        .collect();
+    let fresh = settings
+        .grid
+        .marks(settings.text_height)
+        .iter()
+        .map(|q| mark(q, "REFGRID", "LINEREF"))
+        .collect();
+    (stale, fresh)
+}
+
 impl OpenCADStudio {
+    pub(super) fn el_grid_marks(&mut self, i: usize, settings: &el::settings::Settings) {
+        let (stale, fresh) = grid_marks(&self.tabs[i].scene.session.document, settings);
+        self.el_erase(i, &stale);
+        self.el_add(i, fresh);
+    }
+
     pub(super) fn el_references_changed(&mut self, i: usize) {
         let snap = self.electrical_snapshot(i);
         if snap.schematic.settings.tag_mode == el::settings::TagMode::LineRef {
@@ -212,19 +235,12 @@ impl OpenCADStudio {
                 if !grid.valid() || grid.mode == Mode::Ladder {
                     return Err(invalid());
                 }
-                let stale: Vec<_> = self.tabs[i]
-                    .scene
-                    .session
-                    .document
-                    .entities()
-                    .filter(|e| drawing::record_of(e).is_some_and(|r| r.kind == "REFGRID"))
-                    .map(|e| e.common().handle)
-                    .collect();
-                let entities = grid.marks(height).iter().map(|q| mark(q, "REFGRID", "LINEREF")).collect();
                 self.el_undo(i, name);
-                self.electrical_prepare(i);
-                self.el_erase(i, &stale);
-                self.el_add(i, entities);
+                if grid == settings.grid {
+                    // Repor marcações apagadas mesmo quando os parâmetros não mudaram.
+                    self.electrical_prepare(i);
+                    self.el_grid_marks(i, settings);
+                }
                 self.electrical_one(i, Request::Settings(el::settings::Settings { grid, ..settings.clone() }));
                 return Ok(());
             }
@@ -312,9 +328,9 @@ impl OpenCADStudio {
                 let tag = if c.is_terminal() {
                     c.tag.clone()
                 } else if settings.combined_iec {
-                    settings.designation(inst, loc, &c.tag)
+                    settings.designation(inst, loc, settings.product_of(c))
                 } else if update {
-                    el::designation::product(&c.tag).to_string()
+                    s.settings.product_of(c).to_string()
                 } else {
                     c.tag.clone()
                 };
@@ -472,7 +488,7 @@ fn ladder_changes(doc: &document::Document, s: &el::model::Schematic, action: &A
         }
         if resize {
             // Um degrau sem derivações nem número fixo pode acompanhar a revisão.
-            let mut empty = vec![];
+            let mut empty = std::collections::HashSet::new();
             let tol = el::model::TOL;
             if old.draw_rungs && old.phases < 3 {
                 for w in s.wires.iter().filter(|w| !w.rail && w.fixed.is_none() && w.layer == "WIRES") {
@@ -487,9 +503,27 @@ fn ladder_changes(doc: &document::Document, s: &el::model::Schematic, action: &A
                     {
                         continue;
                     }
-                    empty.push(w.key);
+                    empty.insert(w.key);
                 }
                 plan.erase.extend(empty.iter().copied().map(h));
+            }
+            // Não encurte um trilho além de uma conexão existente.
+            let cut = |q: P2| {
+                let on = |l: &Ladder| {
+                    let dx = q.x - l.origin.x;
+                    let rail = if l.phases >= 3 {
+                        (0..3).any(|j| (dx - j as f64 * l.spacing).abs() <= tol)
+                    } else {
+                        dx.abs() <= tol || (dx - l.width).abs() <= tol
+                    };
+                    rail && q.y <= l.origin.y + l.spacing / 2. + tol && q.y >= l.bottom_y() - l.spacing / 2. - tol
+                };
+                on(&old) && !on(&new)
+            };
+            if s.wires.iter().any(|w| !w.rail && !empty.contains(&w.key) && (cut(w.a) || cut(w.b)))
+                || s.components.iter().any(|c| c.pins.iter().copied().any(cut))
+            {
+                return Err(crate::t!("Resizing would disconnect a ladder rail.").into_owned());
             }
             for (part, q) in new.geometry(s.settings.text_height) {
                 match part {

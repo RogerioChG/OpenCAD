@@ -12806,6 +12806,7 @@ electrical-cmd =
     .ref-cannot-resize-a-ladder-with-a-split-rail = Não é possível redimensionar uma escada com trilho interrompido.
     .ref-xy-grid = Grade XY
     .ref-x-zones = Zonas X
+    .ref-disconnect-rail = O redimensionamento desconectaria um trilho da escada.
     .ref-revise-ladder = Revisar escada
     .ref-renumber-ladders = Renumerar escadas
     .ref-location-box = Caixa de localização
