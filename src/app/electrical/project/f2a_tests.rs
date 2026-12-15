@@ -201,7 +201,9 @@ fn f2ad_destination_edit_awaiting_observer_is_not_linked_to_source_undo() {
     app.finish_all_pending_history();
     assert!(a < b);
     app.el_undo(b, "LINE");
-    let line = app.tabs[b].scene.add_entities(vec![EntityType::Line(document::entities::Line::default())])[0];
+    let line = app.tabs[b]
+        .scene
+        .add_entities(vec![EntityType::Line(document::entities::Line::default())])[0];
     app.finish_pending_history(b);
     assert!(app.tabs[b].history.commit_hook.has_queued_edit());
     app.active_tab = a;
@@ -215,7 +217,16 @@ fn f2ad_destination_edit_awaiting_observer_is_not_linked_to_source_undo() {
     app.el_undo(a, "MOVE");
     app.el_update(a, EntityType::Insert(ins));
     app.finish_all_pending_history();
-    assert!(app.palettes.electrical.project.session.as_ref().unwrap().tasks.iter().any(|t| t.kind == "electrical_live"));
+    assert!(app
+        .palettes
+        .electrical
+        .project
+        .session
+        .as_ref()
+        .unwrap()
+        .tasks
+        .iter()
+        .any(|t| t.kind == "electrical_live"));
     app.undo_steps(1);
     assert!(app.tabs[b].scene.session.document.get_entity(line).is_some());
     assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
@@ -234,16 +245,26 @@ fn f2ad_closed_sheet_read_once_and_local_update_on_failure() {
     let session = app.palettes.electrical.project.session.as_ref().unwrap();
     let path = drawings::source(session, &session.manifest.sheets[1]);
     std::fs::remove_file(&path).unwrap();
-    app.electrical(a, Request::InsertComponent {
-        symbol: "HCR21".into(), at: p(100., 0.), values: vec![("TAG2".into(), "CR100".into())],
-    });
+    app.electrical(
+        a,
+        Request::InsertComponent {
+            symbol: "HCR21".into(),
+            at: p(100., 0.),
+            values: vec![("TAG2".into(), "CR100".into())],
+        },
+    );
     app.finish_all_pending_history();
     let before = reads(&app);
     move_parent(&mut app, a);
     assert_eq!(reads(&app), before + 1);
     assert!(app.command_line.last_error.is_some());
     let snap = app.electrical_snapshot(a);
-    let child = snap.schematic.components.iter().find(|c| c.role == ocs_electrical::symbols::Role::Child).unwrap();
+    let child = snap
+        .schematic
+        .components
+        .iter()
+        .find(|c| c.role == ocs_electrical::symbols::Role::Child)
+        .unwrap();
     assert_eq!(child.xref, "1-103");
 }
 
@@ -252,7 +273,13 @@ fn f2ad_aewireno_reserves_other_sheets_in_both_modes() {
     let (_dir, mut app) = fixture(2);
     let a = open(&mut app, 0);
     let b = open(&mut app, 1);
-    app.electrical(a, Request::WireNumbers { all: true, fixed: false });
+    app.electrical(
+        a,
+        Request::WireNumbers {
+            all: true,
+            fixed: false,
+        },
+    );
     app.finish_all_pending_history();
     let first = app.electrical_snapshot(a);
     assert!(first.wire_numbers.iter().any(|n| n.text == "100"));
@@ -261,8 +288,10 @@ fn f2ad_aewireno_reserves_other_sheets_in_both_modes() {
         app.finish_all_pending_history();
         let second = app.electrical_snapshot(b);
         assert!(!second.wire_numbers.is_empty());
-        assert!(second.wire_numbers.iter().all(|n| n.text.starts_with("100")
-            && !first.wire_numbers.iter().any(|m| m.text == n.text)));
+        assert!(second
+            .wire_numbers
+            .iter()
+            .all(|n| n.text.starts_with("100") && !first.wire_numbers.iter().any(|m| m.text == n.text)));
     }
 }
 
@@ -276,17 +305,38 @@ fn f2ad_bad_tasks_fail_once_and_observing_does_not_retry_io() {
     let source = session.manifest.sheets[0].id.clone();
     let path = drawings::source(session, &session.manifest.sheets[2]);
     let valid = r#"{"tags":["CR100"],"codes":[],"layers":[],"types":false}"#;
-    let tasks = [(source.clone(), "{"), (project::guid().unwrap(), valid), (source, valid)]
-        .into_iter().map(|(src, payload)| db::LogicalOp::PutTask(db::PendingTask {
-            op_id: project::guid().unwrap(), kind: "electrical_live".into(), state: db::TaskState::Pending,
-            objects: vec![target.clone(), src], expected_revisions: Default::default(), payload: payload.into(),
-        })).collect();
+    let tasks = [
+        (source.clone(), "{"),
+        (project::guid().unwrap(), valid),
+        (source, valid),
+    ]
+    .into_iter()
+    .map(|(src, payload)| {
+        db::LogicalOp::PutTask(db::PendingTask {
+            op_id: project::guid().unwrap(),
+            kind: "electrical_live".into(),
+            state: db::TaskState::Pending,
+            objects: vec![target.clone(), src],
+            expected_revisions: Default::default(),
+            payload: payload.into(),
+        })
+    })
+    .collect();
     run(session.apply(tasks)).unwrap();
     std::fs::remove_file(path).unwrap();
     assert_ne!(a, b);
     app.apply_open_live_tasks();
     let host = &app.palettes.electrical.project;
-    assert_eq!(host.session.as_ref().unwrap().tasks.iter().filter(|t| t.state == db::TaskState::Failed).count(), 2);
+    assert_eq!(
+        host.session
+            .as_ref()
+            .unwrap()
+            .tasks
+            .iter()
+            .filter(|t| t.state == db::TaskState::Failed)
+            .count(),
+        2
+    );
     let reads = host.live_cache.reads.get();
     assert!(reads > 0);
     for _ in 0..5 {
@@ -301,7 +351,13 @@ fn f2ad_closed_destination_uses_source_zone_and_inherited_iec() {
     let (_dir, mut app) = fixture(2);
     let session = app.palettes.electrical.project.session.as_mut().unwrap();
     let mut next = session.manifest.clone();
-    for (k, v) in [("OCS_REFMODE","X"), ("CHAR_H","C"), ("OCS_IEC","1"), ("IEC_INST","U"), ("IEC_LOC","P")] {
+    for (k, v) in [
+        ("OCS_REFMODE", "X"),
+        ("CHAR_H", "C"),
+        ("OCS_IEC", "1"),
+        ("IEC_INST", "U"),
+        ("IEC_LOC", "P"),
+    ] {
         next.defaults.insert(k.into(), v.into());
     }
     run(session.save_manifest(next)).unwrap();
@@ -313,14 +369,20 @@ fn f2ad_closed_destination_uses_source_zone_and_inherited_iec() {
         let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
     }
     let session = app.palettes.electrical.project.session.as_ref().unwrap();
-    assert!(session.tasks.iter().any(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending));
+    assert!(session
+        .tasks
+        .iter()
+        .any(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending));
     assert_eq!(attr(&app, a, "XREFNO"), "=U+P-CR100 2-D");
     let b = open(&mut app, 1);
     assert_eq!(attr(&app, b, "XREF"), "=U+P-CR100 1-E");
     let task = app.project_save_all();
     drive(&mut app, task);
     let session = app.palettes.electrical.project.session.as_ref().unwrap();
-    assert_eq!(drawing::read(&saved_document(session, 1)).schematic.components[0].xref, "=U+P-CR100 1-E");
+    assert_eq!(
+        drawing::read(&saved_document(session, 1)).schematic.components[0].xref,
+        "=U+P-CR100 1-E"
+    );
 }
 
 #[test]
@@ -333,7 +395,13 @@ fn f2ad_sync_signal_uses_xy_source_and_zone_destination() {
     next.sheets[4].overrides.insert("OCS_REFMODE".into(), "XY".into());
     run(session.save_manifest(next)).unwrap();
     let a = open(&mut app, 4);
-    app.electrical(a, Request::SyncWireTypes { signals: true, layers: vec![] });
+    app.electrical(
+        a,
+        Request::SyncWireTypes {
+            signals: true,
+            layers: vec![],
+        },
+    );
     app.finish_all_pending_history();
     assert_eq!(app.electrical_snapshot(a).arrows[0].xref, "06-D");
     let b = open(&mut app, 5);

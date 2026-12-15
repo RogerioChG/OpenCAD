@@ -558,20 +558,11 @@ impl OpenCADStudio {
         let snap = self.signal_snapshot(i);
         let s = &snap.schematic;
         let xrefs = el::signals::xref_texts(&arrows, s);
-        let nets = snap.networks();
-        let number_of = |q: P2| -> String {
-            let Some(w) = s.wires_at(q).first().copied() else { return String::new() };
-            let Some(net) = nets.iter().find(|n| n.wires.contains(&w)) else { return String::new() };
-            snap.wire_numbers
-                .iter()
-                .find(|n| net.wires.iter().any(|w| el::geom::on_segment(n.at, s.wires[*w].a, s.wires[*w].b, 0.05)))
-                .map(|n| n.text.clone())
-                .unwrap_or_default()
-        };
+        let index = super::sync::SignalIndex::new(&snap);
         let mut out = Vec::new();
         for (a, x) in arrows.iter().zip(xrefs) {
             let Some(EntityType::Insert(mut ins)) = doc.get_entity(document::Handle::new(a.key)).cloned() else { continue };
-            if drawing::set_attributes(&mut ins, &[("XREF", x), ("WIRENO", number_of(a.at))]) {
+            if drawing::set_attributes(&mut ins, &[("XREF", x), ("WIRENO", index.number(a))]) {
                 out.push(EntityType::Insert(ins));
             }
         }

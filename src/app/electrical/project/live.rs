@@ -2,7 +2,7 @@
 //! sobre as fontes correntes. Nunca publicamos uma cópia antiga do DWG.
 use super::super::{
     drawing,
-    sync::{physical, Definition},
+    sync::{Definition, SignalIndex},
 };
 use super::*;
 use document::{Document, EntityType};
@@ -65,6 +65,7 @@ pub(in crate::app::electrical) struct View {
     sheet: project::Sheet,
     tab: Option<usize>,
     snap: drawing::Snapshot,
+    signals: SignalIndex,
     definitions: HashMap<String, Definition>,
 }
 
@@ -104,20 +105,10 @@ fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &
     View {
         sheet: sheet.clone(),
         tab,
+        signals: SignalIndex::new(&snap),
         snap,
         definitions,
     }
-}
-
-fn signal_number(view: &View, a: &Arrow) -> Option<String> {
-    let s = &view.snap.schematic;
-    let w = *s.wires_at(a.at).first()?;
-    let network = view.snap.networks().into_iter().find(|n| n.wires.contains(&w))?;
-    network
-        .wires
-        .iter()
-        .find_map(|w| s.wires[*w].fixed.clone())
-        .or_else(|| network.wires.iter().find_map(|w| s.wires[*w].label.clone()))
 }
 
 impl OpenCADStudio {
@@ -158,7 +149,12 @@ impl OpenCADStudio {
         for sheet in &session.manifest.sheets {
             if let Some(i) = self.live_tab(session, &sheet.id) {
                 if skip != Some(i) {
-                    views.push(Rc::new(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document)));
+                    views.push(Rc::new(capture(
+                        session,
+                        sheet,
+                        Some(i),
+                        &self.tabs[i].scene.session.document,
+                    )));
                 }
                 continue;
             }
@@ -177,11 +173,19 @@ impl OpenCADStudio {
             }
             #[cfg(test)]
             cache.reads.set(cache.reads.get() + 1);
-            let bytes = pollster::block_on(session.repo.read(&sheet.path)).map_err(|e| format!("{} — {e}", sheet.path))?;
+            let bytes =
+                pollster::block_on(session.repo.read(&sheet.path)).map_err(|e| format!("{} — {e}", sheet.path))?;
             let doc = crate::io::load_bytes(&sheet.path, bytes).map_err(|e| format!("{} — {e}", sheet.path))?;
             let view = Rc::new(capture(session, sheet, None, &doc));
             if let Some(stamp) = before.filter(|_| before == stamp()) {
-                closed.insert(path, Cached { stamp, manifest: session.manifest_hash.clone(), view: view.clone() });
+                closed.insert(
+                    path,
+                    Cached {
+                        stamp,
+                        manifest: session.manifest_hash.clone(),
+                        view: view.clone(),
+                    },
+                );
             }
             views.push(view);
         }
@@ -192,7 +196,10 @@ impl OpenCADStudio {
     /// Uma única leitura para as duas reservas e a propagação. A própria
     /// folha só entra depois de as cópias e os números estarem atualizados.
     pub(in crate::app::electrical) fn live_peers(
-        &mut self, i: usize, tags: &mut HashSet<String>, numbers: &mut HashSet<String>,
+        &mut self,
+        i: usize,
+        tags: &mut HashSet<String>,
+        numbers: &mut HashSet<String>,
     ) -> Option<Vec<Rc<View>>> {
         let (session, _) = self.live_project_sheet(i)?;
         let views = match self.live_views(session, Some(i)) {
@@ -203,7 +210,13 @@ impl OpenCADStudio {
             }
         };
         for view in &views {
-            tags.extend(view.snap.schematic.components.iter().map(|c| c.tag.to_ascii_uppercase()));
+            tags.extend(
+                view.snap
+                    .schematic
+                    .components
+                    .iter()
+                    .map(|c| c.tag.to_ascii_uppercase()),
+            );
             numbers.extend(view.snap.wire_numbers.iter().map(|n| n.text.to_ascii_uppercase()));
         }
         Some(views)
@@ -271,7 +284,10 @@ impl OpenCADStudio {
         let source = sheet.id.clone();
         let views = if let Some(mut peers) = peers {
             let index = session.manifest.sheets.iter().position(|s| s.id == source).unwrap();
-            peers.insert(index, Rc::new(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document)));
+            peers.insert(
+                index,
+                Rc::new(capture(session, sheet, Some(i), &self.tabs[i].scene.session.document)),
+            );
             peers
         } else {
             self.live_views(session, None)?
@@ -465,7 +481,9 @@ impl OpenCADStudio {
                     .filter(|p| !p.is_terminal() && p.role != c.role && p.tag.eq_ignore_ascii_case(&c.tag))
                 {
                     let reference = peer.component_ref(p).map(|r| peer.settings.grid.text(r));
-                    let text = peer.settings.xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
+                    let text =
+                        peer.settings
+                            .xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
                     locations.push((p.contact, text));
                 }
             }
@@ -488,6 +506,7 @@ impl OpenCADStudio {
             };
             self.live_attributes(i, c.key, &attrs);
         }
+        let mut changed = false;
         for arrow in v.snap.arrows.iter().filter(|a| intent.codes.contains(&code(a))) {
             let peers: Vec<_> = views
                 .iter()
@@ -499,11 +518,12 @@ impl OpenCADStudio {
                 .map(|(peer, a)| {
                     let s = &peer.snap.schematic;
                     let reference = s.reference_text(a.at);
-                    s.settings.xref_text("", reference.as_deref().unwrap_or("?"), &peer.sheet.number)
+                    s.settings
+                        .xref_text("", reference.as_deref().unwrap_or("?"), &peer.sheet.number)
                 })
                 .collect::<Vec<_>>()
                 .join(",");
-            let mut number = signal_number(v, arrow).unwrap_or_default();
+            let mut number = v.signals.number(arrow);
             if arrow.kind == SignalKind::Destination {
                 if peers.len() > 1 {
                     self.el_error(crate::tf!("Multiple signal sources for {}", arrow.code));
@@ -511,14 +531,14 @@ impl OpenCADStudio {
                 }
                 if let Some(&(peer, origin)) = peers.first() {
                     let source = &peer.snap.schematic;
-                    number = signal_number(peer, origin).unwrap_or_default();
-                    if let Some(net) = physical(s, arrow) {
+                    number = peer.signals.number(origin);
+                    if let Some(net) = v.signals.physical(arrow) {
                         if intent.types {
-                            if let Some(&w) = source.wires_at(origin.at).first() {
+                            if let Some(w) = peer.signals.wire(origin) {
                                 let layer = &source.wires[w].layer;
                                 if let Some(def) = peer.definitions.get(layer) {
                                     self.install_definition(i, def);
-                                    self.set_network_type(i, s, &net, layer);
+                                    changed |= self.set_network_type(i, s, net, layer);
                                 }
                             }
                         }
@@ -529,7 +549,7 @@ impl OpenCADStudio {
                                 .iter()
                                 .find(|m| net.wires.iter().any(|w| m.owner == Some(s.wires[*w].key)));
                             if net.wires.iter().any(|w| s.wires[*w].fixed.is_some()) {
-                                number = signal_number(v, arrow).unwrap_or_default();
+                                number = v.signals.number(arrow);
                             } else if existing.is_some() || s.numbered(&net) {
                                 self.place_number(i, s, &net, &number, existing);
                             }
@@ -538,6 +558,9 @@ impl OpenCADStudio {
                 }
             }
             self.live_attributes(i, arrow.key, &[("XREF", xref), ("WIRENO", number)]);
+        }
+        if changed {
+            self.el_refresh_wire_labels(i);
         }
     }
 
@@ -566,9 +589,16 @@ impl OpenCADStudio {
         // Uma tarefa corrompida fica visível como falha até a intervenção do autor.
         let mut failures = vec![];
         let mut messages = vec![];
-        for task in session.tasks.iter().filter(|t| t.kind == LIVE && t.state == db::TaskState::Pending) {
+        for task in session
+            .tasks
+            .iter()
+            .filter(|t| t.kind == LIVE && t.state == db::TaskState::Pending)
+        {
             let problem = if task.objects.len() != 2
-                || task.objects.iter().any(|id| !session.manifest.sheets.iter().any(|s| s.id == *id))
+                || task
+                    .objects
+                    .iter()
+                    .any(|id| !session.manifest.sheets.iter().any(|s| s.id == *id))
             {
                 crate::t!("Sheet no longer exists").into_owned()
             } else if let Err(e) = serde_json::from_str::<Intent>(&task.payload) {

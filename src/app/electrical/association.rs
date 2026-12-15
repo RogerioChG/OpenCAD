@@ -248,7 +248,13 @@ impl OpenCADStudio {
         }
     }
 
-    fn copy_identifiers(&mut self, i: usize, now: &mut drawing::Snapshot, added: &HashSet<u64>, mut tags: HashSet<String>) {
+    fn copy_identifiers(
+        &mut self,
+        i: usize,
+        now: &mut drawing::Snapshot,
+        added: &HashSet<u64>,
+        mut tags: HashSet<String>,
+    ) {
         let s = &now.schematic;
         tags.extend(s.components.iter().map(|c| c.tag.to_ascii_uppercase()));
         let mut rename = HashMap::new();
@@ -344,8 +350,11 @@ impl OpenCADStudio {
             let former = owners.get(&marker.handle).copied().flatten();
             // Na divisão, o trecho que ainda passa pelo marcador tem prioridade
             // entre os herdeiros da mesma rede. Cruzamentos alheios não o capturam.
-            let owner = marker.owner.filter(|w| former.is_some_and(|f| old_groups.get(&f) == old_groups.get(w)))
-                .or(former).or(marker.owner);
+            let owner = marker
+                .owner
+                .filter(|w| former.is_some_and(|f| old_groups.get(&f) == old_groups.get(w)))
+                .or(former)
+                .or(marker.owner);
             let Some(&n) = owner.and_then(|k| {
                 groups.get(&k).or_else(|| {
                     // Se um trecho foi apagado, os demais fios da rede retêm o número.
@@ -372,7 +381,11 @@ impl OpenCADStudio {
             // Um número fixo tem precedência no alocador e na escrita abaixo.
             markers[n].sort_by_key(|m| m.owner.is_none() || Some(m.owner) != owners.get(&m.handle).copied());
             let Some(marker) = markers[n].first() else { continue };
-            let prior = owners.get(&marker.handle).copied().flatten().and_then(|w| old_groups.get(&w));
+            let prior = owners
+                .get(&marker.handle)
+                .copied()
+                .flatten()
+                .and_then(|w| old_groups.get(&w));
             let moved = prior.is_some_and(|&k| {
                 if s.settings.wire_mode == el::settings::WireMode::Sequential
                     || old_nets[k].wires.len() != net.wires.len()
@@ -509,72 +522,101 @@ impl OpenCADStudio {
 
     fn move_labels(&mut self, i: usize, changes: &Changes, now: &Schematic) {
         let old = &changes.previous;
-        let mut moved = HashSet::new();
-        for label in old.wire_labels.iter().chain(&old.wire_size_marks) {
-            let Some(index) = old.schematic.wire_near(label.tip, 1.) else {
-                continue;
-            };
+        let labels: Vec<_> = old.wire_labels.iter().chain(&old.wire_size_marks).collect();
+        let tips: Vec<_> = labels.iter().map(|label| label.tip).collect();
+        let owners = el::connectivity::marker_owners(&old.schematic, &tips, 1.);
+        let wires: HashMap<_, _> = now.wires.iter().map(|w| (w.key, w)).collect();
+        let cell = |q: P2| ((q.x / TOL).floor() as i64, (q.y / TOL).floor() as i64);
+        let mut shifts = HashMap::new();
+        let mut tips_by_cell = HashMap::new();
+        for (label, index) in labels.into_iter().zip(owners) {
+            let Some(index) = index else { continue };
             let wire = &old.schematic.wires[index];
             if !changes.touched.contains(&wire.key) {
                 continue;
             }
-            let Some(new) = now.wires.iter().find(|w| w.key == wire.key) else {
-                continue;
-            };
+            let Some(new) = wires.get(&wire.key) else { continue };
             let fraction = el::geom::seg_dist(label.tip, wire.a, wire.b).1;
             let shift = new.a.add(new.b.sub(new.a).scale(fraction)).sub(label.tip);
             if shift.x.abs() + shift.y.abs() < TOL {
                 continue;
             }
-            let vector = v3(shift);
-            let parts: Vec<_> = self.tabs[i]
-                .scene
-                .session
-                .document
-                .entities()
-                .filter_map(|e| {
-                    let key = e.common().handle;
-                    if changes.touched.contains(&key.value()) || moved.contains(&key) {
-                        return None;
-                    }
-                    let record = drawing::record_of(e)?;
-                    let mut e = e.clone();
-                    let at = |v: document::types::Vector3| el::geom::p(v.x, v.y);
-                    match &mut e {
-                        EntityType::Text(t) if label.text == Some(key) => {
-                            t.insertion_point = t.insertion_point + vector;
-                            if let Some(pos) = &mut t.alignment_point {
-                                *pos = *pos + vector;
-                            }
-                        }
-                        EntityType::Line(l)
-                            if (record.kind == drawing::WIRE_LABEL && at(l.start).approx(label.tip, TOL))
-                                || (record.kind == drawing::WIRE_SIZE_MARK
-                                    && at(l.start).add(at(l.end)).scale(0.5).approx(label.tip, TOL)) =>
-                        {
-                            l.start = l.start + vector;
-                            l.end = l.end + vector;
-                        }
-                        EntityType::LwPolyline(pl)
-                            if record.kind == drawing::WIRE_LABEL
-                                && pl.vertices.first().is_some_and(|v| {
-                                    el::geom::p(v.location.x, v.location.y).approx(label.tip, TOL)
-                                }) =>
-                        {
-                            for vertex in &mut pl.vertices {
-                                vertex.location.x += shift.x;
-                                vertex.location.y += shift.y;
-                            }
-                        }
-                        _ => return None,
-                    }
-                    Some(e)
-                })
-                .collect();
-            for e in parts {
-                moved.insert(e.common().handle);
-                self.el_update(i, e);
+            if let Some(key) = label.text {
+                shifts.insert(key, shift);
             }
+            tips_by_cell
+                .entry(cell(label.tip))
+                .or_insert_with(Vec::new)
+                .push((label.tip, shift));
+        }
+        if tips_by_cell.is_empty() {
+            return;
+        }
+        let shift_at = |q: P2| {
+            let (x, y) = cell(q);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    let key = (x.saturating_add(dx), y.saturating_add(dy));
+                    if let Some(items) = tips_by_cell.get(&key) {
+                        if let Some((_, shift)) = items.iter().find(|(tip, _)| tip.approx(q, TOL)) {
+                            return Some(*shift);
+                        }
+                    }
+                }
+            }
+            None
+        };
+        // Uma passagem pelo desenho. Só clonamos as partes que vão se mover.
+        let parts: Vec<_> = self.tabs[i]
+            .scene
+            .session
+            .document
+            .entities()
+            .filter_map(|e| {
+                let key = e.common().handle;
+                if changes.touched.contains(&key.value()) {
+                    return None;
+                }
+                let at = |v: document::types::Vector3| el::geom::p(v.x, v.y);
+                let shift = match e {
+                    EntityType::Text(_) => *shifts.get(&key)?,
+                    EntityType::Line(l) => match drawing::record_of(e)?.kind.as_str() {
+                        drawing::WIRE_LABEL => shift_at(at(l.start))?,
+                        drawing::WIRE_SIZE_MARK => shift_at(at(l.start).add(at(l.end)).scale(0.5))?,
+                        _ => return None,
+                    },
+                    EntityType::LwPolyline(pl) if drawing::record_of(e)?.kind == drawing::WIRE_LABEL => {
+                        let v = pl.vertices.first()?;
+                        shift_at(el::geom::p(v.location.x, v.location.y))?
+                    }
+                    _ => return None,
+                };
+                let vector = v3(shift);
+                let mut e = e.clone();
+                match &mut e {
+                    EntityType::Text(t) => {
+                        t.insertion_point = t.insertion_point + vector;
+                        if let Some(pos) = &mut t.alignment_point {
+                            *pos = *pos + vector;
+                        }
+                    }
+                    EntityType::Line(l) => {
+                        l.start = l.start + vector;
+                        l.end = l.end + vector;
+                    }
+                    EntityType::LwPolyline(pl) => {
+                        for vertex in &mut pl.vertices {
+                            vertex.location.x += shift.x;
+                            vertex.location.y += shift.y;
+                        }
+                    }
+                    _ => unreachable!(),
+                }
+                Some(e)
+            })
+            .collect();
+        for e in parts {
+            self.el_update(i, e);
         }
     }
 

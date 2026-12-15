@@ -1,6 +1,6 @@
 //! Tipos de fio. Um destino recebe a rede física da seta, sem atravessar
 //! virtualmente o sinal na direção contrária.
-use super::{drawing, h, signals, OpenCADStudio};
+use super::{drawing, h, OpenCADStudio};
 use crate::app::layer_import::{self, ImportRow, LayerImportState, OnConflict};
 use document::{Document, EntityType};
 use ocs_electrical::{
@@ -8,6 +8,7 @@ use ocs_electrical::{
     settings::{Settings, WireType},
     signals::{Arrow, SignalKind},
 };
+use std::collections::HashMap;
 
 #[derive(Debug)]
 pub(super) struct Definition {
@@ -51,11 +52,79 @@ impl Definition {
     }
 }
 
-pub(super) fn physical(s: &el::model::Schematic, a: &Arrow) -> Option<Network> {
-    let w = s.wires_at(a.at).first().copied()?;
-    let mut local = s.clone();
-    local.links.clear();
-    local.networks().into_iter().find(|n| n.wires.contains(&w))
+/// Índices compartilhados por todas as setas desta leitura. A rede lógica
+/// fornece o número e a física limita a alteração de camada ao lado de destino.
+#[derive(Debug, Default)]
+pub(super) struct SignalIndex {
+    wires: HashMap<u64, usize>,
+    physical: Vec<Network>,
+    group: Vec<usize>,
+    numbers: HashMap<usize, String>,
+}
+
+impl SignalIndex {
+    pub fn new(snap: &drawing::Snapshot) -> Self {
+        if snap.arrows.is_empty() {
+            return Self::default();
+        }
+        let s = &snap.schematic;
+        let points: Vec<_> = snap.arrows.iter().map(|a| a.at).collect();
+        let owners = el::connectivity::marker_owners(s, &points, el::model::TOL);
+        let wires = snap
+            .arrows
+            .iter()
+            .zip(owners)
+            .filter_map(|(a, w)| Some((a.key, w?)))
+            .collect();
+        let logical = snap.networks();
+        let mut numbers = HashMap::new();
+        for net in &logical {
+            let text = net
+                .wires
+                .iter()
+                .find_map(|w| s.wires[*w].fixed.as_ref())
+                .or_else(|| net.wires.iter().find_map(|w| s.wires[*w].label.as_ref()));
+            if let Some(text) = text {
+                for &w in &net.wires {
+                    numbers.insert(w, text.clone());
+                }
+            }
+        }
+        let physical = if s.links.is_empty() {
+            logical
+        } else {
+            let mut local = s.clone();
+            local.links.clear();
+            local.networks()
+        };
+        let mut group = vec![0; s.wires.len()];
+        for (n, net) in physical.iter().enumerate() {
+            for &w in &net.wires {
+                group[w] = n;
+            }
+        }
+        Self {
+            wires,
+            physical,
+            group,
+            numbers,
+        }
+    }
+
+    pub fn wire(&self, a: &Arrow) -> Option<usize> {
+        self.wires.get(&a.key).copied()
+    }
+
+    pub fn physical(&self, a: &Arrow) -> Option<&Network> {
+        self.physical.get(self.group[self.wire(a)?])
+    }
+
+    pub fn number(&self, a: &Arrow) -> String {
+        self.wire(a)
+            .and_then(|w| self.numbers.get(&w))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 use ocs_electrical as el;
@@ -87,7 +156,7 @@ impl OpenCADStudio {
         self.el_refresh_wire_labels(i);
     }
 
-    pub(super) fn set_network_type(&mut self, i: usize, s: &el::model::Schematic, net: &Network, layer: &str) {
+    pub(super) fn set_network_type(&mut self, i: usize, s: &el::model::Schematic, net: &Network, layer: &str) -> bool {
         let mut changed = false;
         for &w in &net.wires {
             let wire = &s.wires[w];
@@ -103,30 +172,39 @@ impl OpenCADStudio {
                 changed = true;
             }
         }
-        if changed {
-            self.el_refresh_wire_labels(i);
-        }
+        changed
     }
 
     pub(super) fn sync_local_signals(&mut self, i: usize) {
-        let arrows = signals::read_arrows(&self.tabs[i].scene.session.document);
-        let s = self.electrical_snapshot(i).schematic;
-        for a in arrows.iter().filter(|a| a.kind == SignalKind::Destination) {
-            let Some(source) = el::signals::source_of(&arrows, a) else {
+        let snap = self.electrical_snapshot(i);
+        let s = &snap.schematic;
+        let index = SignalIndex::new(&snap);
+        let mut sources = HashMap::new();
+        for a in snap
+            .arrows
+            .iter()
+            .filter(|a| a.kind == SignalKind::Source && !a.code.trim().is_empty())
+        {
+            sources
+                .entry(a.code.trim().to_ascii_uppercase())
+                .and_modify(|v| *v = None)
+                .or_insert(Some(a));
+        }
+        let mut changed = false;
+        for a in snap.arrows.iter().filter(|a| a.kind == SignalKind::Destination) {
+            let Some(source) = sources.get(&a.code.trim().to_ascii_uppercase()) else {
                 continue;
             };
-            if arrows
-                .iter()
-                .filter(|x| x.kind == SignalKind::Source && x.code.trim().eq_ignore_ascii_case(a.code.trim()))
-                .count()
-                != 1
-            {
+            let Some(source) = source else {
                 self.el_error(crate::tf!("Multiple signal sources for {}", a.code));
                 continue;
+            };
+            if let (Some(w), Some(net)) = (index.wire(source), index.physical(a)) {
+                changed |= self.set_network_type(i, s, net, &s.wires[w].layer);
             }
-            if let (Some(&w), Some(net)) = (s.wires_at(source.at).first(), physical(&s, a)) {
-                self.set_network_type(i, &s, &net, &s.wires[w].layer);
-            }
+        }
+        if changed {
+            self.el_refresh_wire_labels(i);
         }
     }
 

@@ -549,9 +549,10 @@ impl OpenCADStudio {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
         let mut changed = 0;
-        for label in &snap.wire_labels {
-            let Some(handle) = label.text else { continue };
-            let Some(w) = s.wire_near(label.tip, 1.0) else { continue };
+        let tips: Vec<_> = snap.wire_labels.iter().chain(&snap.wire_size_marks).map(|l| l.tip).collect();
+        let owners = el::connectivity::marker_owners(s, &tips, 1.);
+        for (label, &owner) in snap.wire_labels.iter().zip(&owners) {
+            let (Some(handle), Some(w)) = (label.text, owner) else { continue };
             let text = s.settings.wire_type_label(&s.wires[w].layer);
             if text == label.value {
                 continue;
@@ -563,9 +564,8 @@ impl OpenCADStudio {
             }
         }
         // As marcas de seção: só a seção do tipo do fio ("—" num tipo sem seção).
-        for mark in &snap.wire_size_marks {
-            let Some(handle) = mark.text else { continue };
-            let Some(w) = s.wire_near(mark.tip, 1.0) else { continue };
+        for (mark, &owner) in snap.wire_size_marks.iter().zip(&owners[snap.wire_labels.len()..]) {
+            let (Some(handle), Some(w)) = (mark.text, owner) else { continue };
             let text = Some(s.settings.wire_size_label(&s.wires[w].layer)).filter(|t| !t.is_empty()).unwrap_or_else(|| "—".into());
             if text == mark.value {
                 continue;
