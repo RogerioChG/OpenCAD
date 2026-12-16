@@ -2305,7 +2305,11 @@ impl OpenCADStudio {
             let Some(mut replay) = self.tabs[i].history.take_replay(false) else {
                 break;
             };
-            last_label = replay.snapshot.display_label().into_owned();
+            // Redo replays a step oldest-first, so the user's command is the
+            // first entry; keep its label to mirror what Undo reported.
+            if last_label.is_empty() {
+                last_label = replay.snapshot.display_label().into_owned();
+            }
             let step_label = replay.snapshot.label().to_owned();
             match &mut replay.snapshot {
                 HistorySnapshot::Delta(d) => {

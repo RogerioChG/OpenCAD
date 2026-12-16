@@ -557,12 +557,19 @@ fn check_live_move(mode: el::reference::Mode, before: &str, after: &str) {
     feed(&mut a, &["MOVE", "0,0", "40,-30"]);
     assert_eq!(xref(&a), after);
     assert_eq!(a.tabs[i].history.undo_stack.step_labels(None).len(), steps + 1);
+    let last_output = |a: &OpenCADStudio| a.command_line.history.last().map(|e| e.text.clone()).unwrap_or_default();
     a.undo_steps(1);
     assert_eq!(xref(&a), before);
     assert_eq!(a.el_insert(i, parent).unwrap().insert_point, v3(p(10., -5.)));
+    let undo_msg = last_output(&a);
     a.redo_steps(1);
     assert_eq!(xref(&a), after);
     assert_eq!(a.el_insert(i, parent).unwrap().insert_point, v3(p(50., -35.)));
+    // F2-16: o REDO mostra o mesmo comando do UNDO (o passo do usuário), não a
+    // atualização ao vivo que entrou no mesmo passo.
+    let redo_msg = last_output(&a);
+    assert!(undo_msg.ends_with("MOVE"), "{undo_msg}");
+    assert!(redo_msg.ends_with("MOVE"), "{redo_msg}");
 }
 
 #[test]
