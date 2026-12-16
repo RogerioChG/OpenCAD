@@ -4,7 +4,7 @@
 #[path = "reference_commands.rs"]
 pub(super) mod reference_commands;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use document::Handle;
 use glam::DVec3;
@@ -746,7 +746,8 @@ pub(super) struct ComponentDialog {
 }
 
 impl ComponentDialog {
-    pub(super) fn insert(q: DocQueue, snap: &Snapshot, block: &str, at: P2) -> Dialog<ComponentDialog> {
+    /// `external`: tags dos pais das outras folhas do projeto (F2-10).
+    pub(super) fn insert(q: DocQueue, snap: &Snapshot, block: &str, at: P2, external: &HashSet<String>) -> Dialog<ComponentDialog> {
         let s = &snap.schematic;
         let (sym, vertical) = el::symbols::find(block).expect("library symbol");
         let o = sym.oriented(vertical);
@@ -757,7 +758,8 @@ impl ComponentDialog {
         let parents = parent_tags(s, &family);
         let tag = match sym.role {
             el::symbols::Role::Parent => {
-                let taken = el::tags::taken(s.components.iter().filter(|c| c.role == el::symbols::Role::Parent).map(|c| c.tag.as_str()));
+                let mut taken = el::tags::taken(s.components.iter().filter(|c| c.role == el::symbols::Role::Parent).map(|c| c.tag.as_str()));
+                taken.extend(external.iter().cloned());
                 if sym.category == el::symbols::Category::Terminals {
                     String::new()
                 } else {
@@ -2141,7 +2143,10 @@ fn audit_message(i: &el::audit::Issue) -> String {
     let m = i.message.as_str();
     let localized = match i.code {
         "NO_TAG" => m.strip_suffix(" has no tag").map(|s| crate::t!("%{symbol} has no tag", symbol = s)),
-        "DUP_TAG" => m.strip_prefix("Duplicate tag ").map(|t| crate::t!("Duplicate tag %{tag}", tag = t)),
+        "DUP_TAG" => m.strip_prefix("Duplicate tag ").map(|t| match t.strip_suffix(')').and_then(|t| t.split_once(" in the project (also on drawing ")) {
+            Some((tag, sheets)) => crate::t!("Duplicate tag %{tag} in the project (also on drawing %{sheets})", tag = tag, sheets = sheets),
+            None => crate::t!("Duplicate tag %{tag}", tag = t),
+        }),
         "NO_PARENT" => m.strip_suffix(" has no parent").and_then(|s| s.split_once(' ')).map(|(symbol, tag)| {
             let tag = if tag == "(untagged)" { crate::t!("(untagged)").into_owned() } else { tag.to_string() };
             crate::t!("%{symbol} %{tag} has no parent", symbol = symbol, tag = tag)

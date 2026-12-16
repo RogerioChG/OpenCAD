@@ -377,7 +377,9 @@ impl OpenCADStudio {
             Request::InsertLadder(l) => self.el_insert_ladder(i, l),
             Request::ComponentDialog { symbol, at } => {
                 let snap = self.electrical_snapshot(i);
-                let cmd = commands::ComponentDialog::insert(self.el_queue(i), &snap, &symbol, at);
+                // F2-10: a tag sugerida é única no projeto, como no ACADE.
+                let external = self.external_parent_tags(i);
+                let cmd = commands::ComponentDialog::insert(self.el_queue(i), &snap, &symbol, at, &external);
                 self.set_active_command(i, Box::new(cmd));
             }
             Request::InsertComponent { symbol, at, values } => self.el_insert_component(i, &symbol, at, values),
@@ -741,19 +743,45 @@ impl OpenCADStudio {
     fn el_retag(&mut self, i: usize) {
         let snap = self.electrical_snapshot(i);
         let s = &snap.schematic;
-        let renames = retag_plan(&snap);
+        let external = self.external_parent_tags(i);
+        let renames = retag_plan(&snap, &external);
         if renames.is_empty() {
             self.el_say(crate::t!("Every tag is already in order."));
             return;
         }
         self.el_undo(i, "AERETAG");
-        for (key, old, new) in &renames {
+        let doc = &self.tabs[i].scene.session.document;
+        let guid = |key: u64| {
+            doc.get_entity(document::Handle::new(key)).and_then(drawing::record_of).map(|r| r.id).unwrap_or_default()
+        };
+        let link = |key: u64| doc.get_entity(document::Handle::new(key)).and_then(drawing::parent_link);
+        // F2-10: o filho acompanha o pai do seu vínculo (GUID PARENT); a
+        // tag em texto só vale para o filho sem vínculo.
+        let follows: Vec<(u64, Vec<u64>)> = renames
+            .iter()
+            .map(|(key, old, _)| {
+                let parent = guid(*key);
+                let kids = s
+                    .components
+                    .iter()
+                    .filter(|c| c.role == el::symbols::Role::Child)
+                    .filter(|c| match link(c.key) {
+                        Some(l) => !parent.is_empty() && l == parent,
+                        None => !old.is_empty() && c.tag.eq_ignore_ascii_case(old),
+                    })
+                    .map(|c| c.key)
+                    .collect();
+                (*key, kids)
+            })
+            .collect();
+        for (key, _, new) in &renames {
             if let Some(mut ins) = self.el_insert(i, *key) {
                 drawing::set_attributes(&mut ins, &[("TAG1", new.clone())]);
                 self.el_update(i, EntityType::Insert(ins));
             }
             // Os filhos acompanham a nova tag do pai.
-            for c in s.components.iter().filter(|c| c.role == el::symbols::Role::Child && !old.is_empty() && c.tag.eq_ignore_ascii_case(old)) {
+            let kids = follows.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone()).unwrap_or_default();
+            for c in s.components.iter().filter(|c| kids.contains(&c.key)) {
                 if let Some(mut ins) = self.el_insert(i, c.key) {
                     drawing::set_attributes(&mut ins, &[("TAG2", new.clone())]);
                     self.el_update(i, EntityType::Insert(ins));
@@ -769,11 +797,24 @@ impl OpenCADStudio {
     /// projeto podem acompanhar. Senão, nada é gravado (F2-01).
     pub(super) fn retag_guard(&mut self, i: usize, planned: &drawing::Snapshot) -> Result<(), String> {
         #[cfg(feature = "electrical-project")]
-        return self.project_retag_guard(i, &retag_plan(planned));
+        return self.project_retag_guard(i, &retag_plan(planned, &self.external_parent_tags(i)));
         #[cfg(not(feature = "electrical-project"))]
         {
             let _ = (i, planned);
             Ok(())
+        }
+    }
+
+    /// F2-10: as tags dos pais das outras folhas do projeto (abertas e
+    /// fechadas, pela leitura compartilhada), em maiúsculas. Como no ACADE, a
+    /// tag de pai é única no projeto; fora de projeto, vazio (por desenho).
+    pub(super) fn external_parent_tags(&self, i: usize) -> std::collections::HashSet<String> {
+        #[cfg(feature = "electrical-project")]
+        return self.project_parent_tags(i);
+        #[cfg(not(feature = "electrical-project"))]
+        {
+            let _ = i;
+            Default::default()
         }
     }
 
@@ -1010,14 +1051,17 @@ mod tests;
 
 /// As novas tags dos pais de tag variável pela referência atual de cada um:
 /// (identificador, tag atual, nova tag). Tags fixas ficam e são reservadas primeiro.
-pub(super) fn retag_plan(snap: &drawing::Snapshot) -> Vec<(u64, String, String)> {
+/// `external` são as tags dos pais das outras folhas do projeto (F2-10): em
+/// colisão, o sufixo da lista TAG-RSUF (K102A, K102B…), como no ACADE.
+pub(super) fn retag_plan(snap: &drawing::Snapshot, external: &std::collections::HashSet<String>) -> Vec<(u64, String, String)> {
     let s = &snap.schematic;
-    let mut taken = el::tags::taken(
+    let mut taken = external.clone();
+    taken.extend(el::tags::taken(
         s.components
             .iter()
             .filter(|c| c.role == el::symbols::Role::Parent && (snap.fixed_tags.get(&c.key) == Some(&true) || c.is_terminal()))
             .map(|c| c.tag.as_str()),
-    );
+    ));
     let mut parents: Vec<&el::model::Component> = s
         .components
         .iter()

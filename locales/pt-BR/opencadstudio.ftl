@@ -12992,6 +12992,7 @@ electrical-cmd =
     .role-child = Filho
     .audit-no-tag = __ocs_arg_symbol__ não tem tag
     .audit-dup-tag = Tag duplicada __ocs_arg_tag__
+    .audit-dup-tag-project = Tag duplicada no projeto: __ocs_arg_tag__ (também no desenho __ocs_arg_sheets__)
     .audit-no-parent = __ocs_arg_symbol__ __ocs_arg_tag__ não tem pai
     .audit-untagged = (sem tag)
     .audit-no-child = __ocs_arg_tag__ não tem contatos

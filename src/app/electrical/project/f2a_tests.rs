@@ -1477,3 +1477,239 @@ fn f2ad_replay_over_independent_edit_is_guidance_not_error() {
     assert!(app.command_line.last_error.is_none(), "{:?}", app.command_line.last_error);
     assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
 }
+
+// ── F2-10: tag de pai única no projeto; o filho segue o pai do vínculo ────
+
+/// A aba aberta da folha `n`.
+fn tab_of(app: &OpenCADStudio, n: usize) -> usize {
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    app.live_tab(session, &session.manifest.sheets[n].id).unwrap()
+}
+
+fn key_of(app: &OpenCADStudio, i: usize, role: ocs_electrical::symbols::Role) -> u64 {
+    app.electrical_snapshot(i).schematic.components.iter().find(|c| c.role == role).unwrap().key
+}
+
+/// Troca o filho da folha `i` por um pai (bobina no degrau 100) com a tag
+/// digitada `tag`.
+fn child_to_parent(app: &mut OpenCADStudio, i: usize, tag: &str) {
+    use ocs_electrical::symbols::Role::*;
+    app.active_tab = i;
+    let child = key_of(app, i, Child);
+    app.electrical(i, Request::EraseComponents(vec![child]));
+    app.electrical(
+        i,
+        Request::InsertComponent { symbol: "HCR1".into(), at: p(60.0, 0.0), values: vec![("TAG1".into(), tag.into())] },
+    );
+    app.finish_all_pending_history();
+}
+
+fn update_live(app: &mut OpenCADStudio, i: usize) {
+    app.active_tab = i;
+    app.electrical(i, Request::UpdateLive);
+    app.finish_all_pending_history();
+}
+
+fn retag(app: &mut OpenCADStudio, i: usize) {
+    app.active_tab = i;
+    app.electrical(i, Request::Retag);
+    app.finish_all_pending_history();
+}
+
+fn audit(app: &mut OpenCADStudio, i: usize) -> Vec<(String, String)> {
+    let snap = app.electrical_snapshot(i);
+    let mut issues = ocs_electrical::audit::run(&snap.schematic);
+    app.project_orphans(i, &snap, &mut issues);
+    issues.into_iter().map(|x| (x.code.to_string(), x.message)).collect()
+}
+
+/// Projeto de 4 folhas: pai K100 na 1 com filho na 2; pai na 3 (tag
+/// digitada `third`) com filho na 4. Os filhos têm o vínculo PARENT.
+fn two_pairs(third: &str) -> (tempfile::TempDir, OpenCADStudio, [usize; 4]) {
+    use ocs_electrical::symbols::Role::*;
+    let (dir, mut app) = fixture(4);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    // A tag da fixture foi digitada (CR100); pela alocação, a bobina IEC no
+    // degrau 100 é K100, e o filho da folha 2 acompanha.
+    retag(&mut app, a);
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "K100");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100");
+    let c = open(&mut app, 2);
+    child_to_parent(&mut app, c, third);
+    let d = open(&mut app, 3);
+    type_child_tag(&mut app, d, third);
+    for i in [b, d] {
+        update_live(&mut app, i);
+        assert!(child_link(&app, i).is_some(), "o filho da folha {} tem vínculo", i);
+    }
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-100");
+    assert_eq!(component_attr(&app, d, Child, "XREF"), "3-100");
+    save(&mut app);
+    (dir, app, [a, b, c, d])
+}
+
+/// Passos 1 e 2 do relatório: a folha 3 refaz as tags (AERETAG, como a troca
+/// para escada) no mesmo degrau do pai K100 da folha 1 → K100A, e só o
+/// filho dela (folha 4) acompanha. A revisão da escada da folha 3 leva só o
+/// filho da folha 4, aberta ou fechada; o filho da folha 2 fica com o pai
+/// da folha 1, e o AEAUDIT não acusa NO_CHILD nem DUP_TAG.
+#[test]
+fn f2ad_parent_tag_is_unique_in_the_project_and_children_follow_their_own_parent() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app, [a, b, c, d]) = two_pairs("CR7");
+    retag(&mut app, c);
+    assert_eq!(component_attr(&app, c, Parent, "TAG1"), "K100A", "sufixo da lista TAG-RSUF");
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "K100");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), "K100A");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100", "o filho da folha 2 não vai junto");
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-100");
+    assert!(component_attr(&app, a, Parent, "XREFNO").contains("2-"));
+    assert!(!component_attr(&app, a, Parent, "XREFNO").contains("4-"), "{}", component_attr(&app, a, Parent, "XREFNO"));
+    assert!(component_attr(&app, c, Parent, "XREFNO").contains("4-"));
+    assert!(!component_attr(&app, c, Parent, "XREFNO").contains("2-"));
+    // AERETAG de novo não muda nada (K100 continua da folha 1).
+    retag(&mut app, c);
+    assert_eq!(component_attr(&app, c, Parent, "TAG1"), "K100A");
+    save(&mut app);
+    // Revisão da escada da folha 3 com a folha 2 fechada.
+    app.close_tab_at(b, None, false);
+    let (a, c, d) = (tab_of(&app, 0), tab_of(&app, 2), tab_of(&app, 3));
+    revise(&mut app, c, 500);
+    let moved = component_attr(&app, c, Parent, "TAG1");
+    assert!(moved.ends_with("500"), "{moved}");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), moved);
+    save(&mut app);
+    let b = open(&mut app, 1);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100", "o filho da folha 2 fica com o pai da folha 1");
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-100");
+    for i in [a, c] {
+        let found = audit(&mut app, i);
+        assert!(!found.iter().any(|(code, _)| code == "NO_CHILD" || code == "DUP_TAG"), "{found:?}");
+    }
+}
+
+/// O valor TAG sugerido pelo diálogo de inserção do componente.
+fn suggested_tag(app: &mut OpenCADStudio, i: usize, at: ocs_electrical::geom::P2) -> String {
+    app.active_tab = i;
+    app.electrical(i, Request::ComponentDialog { symbol: "HCR1".into(), at });
+    let def = app.tabs[i].active_cmd.as_ref().unwrap().dialog_command().unwrap().modal_dialog().unwrap();
+    let json = serde_json::to_value(&def).unwrap();
+    fn find(v: &serde_json::Value) -> Option<String> {
+        match v {
+            serde_json::Value::Object(m) => {
+                if m.get("id").and_then(|x| x.as_str()) == Some("TAG") {
+                    return m.get("default").and_then(|x| x.as_str()).map(str::to_string);
+                }
+                m.values().find_map(find)
+            }
+            serde_json::Value::Array(a) => a.iter().find_map(find),
+            _ => None,
+        }
+    }
+    let tag = find(&json).expect("campo TAG");
+    app.tabs[i].active_cmd = None;
+    tag
+}
+
+/// Passo 4 do relatório: a inserção comum de uma bobina no mesmo degrau de
+/// duas folhas não repete a tag (a segunda recebe o sufixo).
+#[test]
+fn f2ad_inserting_on_the_same_rung_of_two_sheets_gets_a_suffix() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    let first = suggested_tag(&mut app, a, p(60.0, -20.0));
+    assert_eq!(first, "K101");
+    app.electrical(a, Request::InsertComponent { symbol: "HCR1".into(), at: p(60.0, -20.0), values: vec![("TAG1".into(), first)] });
+    app.finish_all_pending_history();
+    assert_eq!(suggested_tag(&mut app, b, p(60.0, -20.0)), "K101A");
+    // Fechada, a folha 1 continua reservando a tag.
+    save(&mut app);
+    app.close_tab_at(a, None, false);
+    let b = tab_of(&app, 1);
+    assert_eq!(suggested_tag(&mut app, b, p(60.0, -20.0)), "K101A");
+}
+
+/// Projeto antigo (antes da correção) com a mesma tag em pais de duas
+/// folhas: o AEAUDIT aponta a duplicidade no projeto, o AERETAG resolve com
+/// o sufixo, e cada filho segue o pai do seu vínculo.
+#[test]
+fn f2ad_old_duplicate_parent_tag_is_audited_and_aeretag_resolves_it() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app, [a, b, c, d]) = two_pairs("CR7");
+    // Os dados de antes da correção: a folha 3 com K100, sem sufixo, e o
+    // filho dela com a mesma tag, ambos com o vínculo antigo.
+    for (i, role, name) in [(c, Parent, "TAG1"), (d, Child, "TAG2")] {
+        let key = key_of(&app, i, role);
+        let mut ins = app.el_insert(i, key).unwrap();
+        drawing::set_attributes(&mut ins, &[(name, "K100".to_string())]);
+        app.tabs[i].scene.update_entity(EntityType::Insert(ins));
+    }
+    assert!(child_link(&app, d).is_some() && child_link(&app, b).is_some());
+    for i in [a, c] {
+        let found = audit(&mut app, i);
+        assert!(
+            found.iter().any(|(code, m)| code == "DUP_TAG" && m.contains("K100") && m.contains("in the project")),
+            "{found:?}"
+        );
+    }
+    retag(&mut app, c);
+    assert_eq!(component_attr(&app, c, Parent, "TAG1"), "K100A");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), "K100A", "o filho do vínculo acompanha");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100", "o outro filho fica");
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "K100");
+    for i in [a, c] {
+        let found = audit(&mut app, i);
+        assert!(!found.iter().any(|(code, _)| code == "DUP_TAG" || code == "NO_CHILD"), "{found:?}");
+    }
+}
+
+/// Grava o override `key` da folha `n` (vazio: usar o projeto), como o
+/// AESHEETPROPERTIES.
+fn sheet_property(app: &mut OpenCADStudio, n: usize, key: &str, value: &str) {
+    let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+    if value.is_empty() {
+        next.sheets[n].overrides.remove(key);
+    } else {
+        next.sheets[n].overrides.insert(key.into(), value.into());
+    }
+    publish(app, next);
+    app.finish_all_pending_history();
+}
+
+/// Passos 1 a 3 do relatório pela troca do sistema de referência: a folha 3
+/// em zonas (X) passa a escada (L) e colide com o K100 da folha 1 → K100A;
+/// a revisão da escada e a volta para "usar projeto" (X) levam só o filho
+/// da folha 4. O filho da folha 2 nunca sai do pai da folha 1.
+#[test]
+fn f2ad_reference_mode_changes_keep_project_unique_tags_and_own_children() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app, [a, b, c, d]) = two_pairs("CR7");
+    let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+    next.sheets[2].overrides.insert("CHAR_H".into(), "C".into());
+    publish(&mut app, next);
+    sheet_property(&mut app, 2, "OCS_REFMODE", "X");
+    let zone = component_attr(&app, c, Parent, "TAG1");
+    assert_ne!(zone, "CR7", "a troca para X refaz a tag variável");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), zone);
+    sheet_property(&mut app, 2, "OCS_REFMODE", "L");
+    assert_eq!(component_attr(&app, c, Parent, "TAG1"), "K100A", "passo 1: sufixo, sem repetir o K100 da folha 1");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), "K100A");
+    assert_eq!(component_attr(&app, d, Child, "XREF"), "3-100");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100");
+    assert_eq!(component_attr(&app, b, Child, "XREF"), "1-100");
+    revise(&mut app, c, 500);
+    let revised = component_attr(&app, c, Parent, "TAG1");
+    assert!(revised.ends_with("500"), "{revised}");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), revised, "passo 2: o filho do vínculo");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100", "passo 2: o outro filho fica");
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), "K100");
+    sheet_property(&mut app, 2, "OCS_REFMODE", "");
+    sheet_property(&mut app, 2, "OCS_REFMODE", "X");
+    let back = component_attr(&app, c, Parent, "TAG1");
+    assert_eq!(component_attr(&app, d, Child, "TAG2"), back, "passo 3");
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K100", "passo 3: o filho da folha 2 fica");
+    assert!(component_attr(&app, a, Parent, "XREFNO").contains("2-"));
+    assert!(!component_attr(&app, a, Parent, "XREFNO").contains("4-"));
+}

@@ -9,6 +9,7 @@ ribbon: Electrical tab › Edit Components panel (Retag Components)
 
 ## Notes
 - Fixed tags (see [`AEFIXTAG`](AEFIXTAG-Command)) and terminals keep theirs, and their tags are reserved first.
-- The children (contacts) of a retagged parent take its new tag, and the cross-references are updated.
+- In a project, a parent tag is unique across all its drawings, open or closed: when the line-reference tag is already used by a parent on another drawing, the next suffix of the tag suffix list (`TAG-RSUF`) is used (`K102A`, `K102B`…). The same rule applies when inserting a component and when ladder revisions or reference-mode changes retag. Outside a project, uniqueness is per drawing.
+- The children (contacts) of a retagged parent take its new tag, on this drawing and on the other drawings of the project, and the cross-references are updated. A contact follows the parent it is linked to; the tag text decides only for a contact without that link.
 - The whole drawing is retagged: there is no selection or project scope yet.
 - Corresponds to AutoCAD Electrical's `AERETAG` (Retag Components) run on the active drawing.

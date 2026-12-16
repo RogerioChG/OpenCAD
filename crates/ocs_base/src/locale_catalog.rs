@@ -10453,6 +10453,7 @@ pub(super) fn message_attribute(source: &str) -> Option<(&'static str, &'static 
         "Missing Catalog" => Some(("electrical-cmd", "rb-missing-catalog")),
         "%{symbol} has no tag" => Some(("electrical-cmd", "audit-no-tag")),
         "Duplicate tag %{tag}" => Some(("electrical-cmd", "audit-dup-tag")),
+        "Duplicate tag %{tag} in the project (also on drawing %{sheets})" => Some(("electrical-cmd", "audit-dup-tag-project")),
         "%{symbol} %{tag} has no parent" => Some(("electrical-cmd", "audit-no-parent")),
         "(untagged)" => Some(("electrical-cmd", "audit-untagged")),
         "%{tag} has no contacts" => Some(("electrical-cmd", "audit-no-child")),

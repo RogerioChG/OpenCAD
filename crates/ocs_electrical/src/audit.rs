@@ -25,6 +25,19 @@ pub struct Issue {
     pub key: Option<u64>,
 }
 
+/// F2-10: a tag do pai `c` também está num pai de outra folha do projeto
+/// (`sheets`, os números das folhas). Como no ACADE, a tag de pai é única no
+/// projeto.
+pub fn project_duplicate(c: &crate::model::Component, sheets: &[&str]) -> Issue {
+    Issue {
+        severity: Severity::Error,
+        code: "DUP_TAG",
+        message: format!("Duplicate tag {} in the project (also on drawing {})", c.tag, sheets.join(", ")),
+        at: Some(c.at),
+        key: Some(c.key),
+    }
+}
+
 pub fn run(s: &Schematic) -> Vec<Issue> {
     run_with_networks(s, &s.networks())
 }

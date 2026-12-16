@@ -98,6 +98,9 @@ pub(in crate::app::electrical) struct View {
     definitions: HashMap<String, Definition>,
     /// GUID → identificador CAD dos pais desta folha.
     guids: HashMap<String, u64>,
+    /// F2-10: identificador CAD do filho → GUID do pai do seu vínculo
+    /// (atributo PARENT). Só os filhos com vínculo entram.
+    links: HashMap<u64, String>,
     /// Filhos desta folha que passam a seguir a nova tag do pai (F2-01): o
     /// identificador e o novo valor bruto de TAG2. O instantâneo já traz a
     /// nova tag, para as referências serem calculadas com ela.
@@ -129,9 +132,9 @@ fn parent_renames(doc: &Document, old: &Schematic, now: &Schematic, keys: &HashS
         .collect()
 }
 
-/// A tag atual de cada pai trocado, lida na origem: (antiga, atual). Uma
-/// troca desfeita (UNDO) ou um pai que já não existe não renomeia nada.
-fn resolve_renames(src: &View, renames: &[Rename]) -> Vec<(String, String)> {
+/// A tag atual de cada pai trocado, lida na origem: (antiga, atual, GUID do
+/// pai). Uma troca desfeita (UNDO) ou um pai que já não existe não renomeia nada.
+fn resolve_renames(src: &View, renames: &[Rename]) -> Vec<(String, String, String)> {
     renames
         .iter()
         .filter_map(|r| {
@@ -143,18 +146,27 @@ fn resolve_renames(src: &View, renames: &[Rename]) -> Vec<(String, String)> {
                 .iter()
                 .find(|c| c.key == key && c.role == Role::Parent && !c.is_terminal())?;
             (!parent.tag.is_empty() && !parent.tag.eq_ignore_ascii_case(&r.old))
-                .then(|| (r.old.clone(), parent.tag.clone()))
+                .then(|| (r.old.clone(), parent.tag.clone(), r.guid.clone()))
         })
         .collect()
 }
 
-/// Os filhos de `v` (outra folha que não a origem) com uma tag antiga passam
-/// à tag atual do pai, numa única passagem (uma permuta K1→K2, K2→K3 não
+/// Os filhos de `v` (outra folha que não a origem) do pai trocado passam à
+/// tag atual dele, numa única passagem (uma permuta K1→K2, K2→K3 não
 /// encadeia). Devolve a leitura ajustada, ou `None` se nada mudou.
-fn retag_view(v: &View, doc: Option<&Document>, map: &[(String, String)]) -> Option<View> {
+///
+/// F2-10: o filho é do pai do seu vínculo (GUID PARENT); a tag antiga em
+/// texto só decide para o filho sem vínculo (ou um pai sem GUID). Assim, uma
+/// tag repetida em outra folha (projeto antigo) não arrasta filhos alheios.
+fn retag_view(v: &View, doc: Option<&Document>, map: &[(String, String, String)]) -> Option<View> {
     let mut out = v.clone();
+    let links = &v.links;
     for c in out.snap.schematic.components.iter_mut().filter(|c| c.role == Role::Child && !c.is_terminal()) {
-        let Some((_, new)) = map.iter().find(|(old, _)| old.eq_ignore_ascii_case(&c.tag)) else {
+        let link = links.get(&c.key);
+        let Some((_, new, _)) = map.iter().find(|(old, _, guid)| match link {
+            Some(l) if !guid.is_empty() => l == guid,
+            _ => old.eq_ignore_ascii_case(&c.tag),
+        }) else {
             continue;
         };
         // O valor bruto mantém a forma do atributo: designação completa
@@ -292,6 +304,12 @@ fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &
         .map(|c| (guid_of(doc, c.key), c.key))
         .filter(|(g, _)| !g.is_empty())
         .collect();
+    let links = s
+        .components
+        .iter()
+        .filter(|c| c.role == Role::Child)
+        .filter_map(|c| Some((c.key, drawing::parent_link(doc.get_entity(document::Handle::new(c.key))?)?)))
+        .collect();
     View {
         sheet: sheet.clone(),
         tab,
@@ -299,6 +317,7 @@ fn capture(session: &Session, sheet: &project::Sheet, tab: Option<usize>, doc: &
         snap,
         definitions,
         guids,
+        links,
         retagged: vec![],
     }
 }
@@ -415,6 +434,30 @@ impl OpenCADStudio {
         Some(views)
     }
 
+    /// F2-10: as tags (efetivas, em maiúsculas) dos pais das outras folhas do
+    /// projeto, abertas e fechadas, pela mesma leitura compartilhada. Uma
+    /// folha ilegível não entra (a edição local continua).
+    pub(in crate::app::electrical) fn project_parent_tags(&self, i: usize) -> HashSet<String> {
+        let Some((session, _)) = self.live_project_sheet(i) else {
+            return HashSet::new();
+        };
+        let Ok(views) = self.live_views(session, Some(i)) else {
+            return HashSet::new();
+        };
+        views
+            .iter()
+            .flat_map(|v| {
+                v.snap
+                    .schematic
+                    .components
+                    .iter()
+                    .filter(|c| c.role == Role::Parent && !c.is_terminal() && !c.tag.is_empty())
+                    .map(|c| c.tag.to_ascii_uppercase())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// O número da rede de origem de cada código de sinal nas outras folhas,
     /// quando o projeto tem uma única origem para o código.
     pub(in crate::app::electrical) fn remote_source_numbers(&self, peers: &[Rc<View>]) -> HashMap<String, String> {
@@ -455,6 +498,13 @@ impl OpenCADStudio {
             .map(|c| c.tag.clone())
             .filter(|t| !t.is_empty())
             .collect();
+        // F2-10: (tag antiga, GUID) de cada pai, para achar os filhos pelo vínculo.
+        let doc = &self.tabs[i].scene.session.document;
+        let parents: Vec<(String, String)> = renames
+            .iter()
+            .filter_map(|(key, _, _)| now.schematic.components.iter().find(|c| c.key == *key))
+            .map(|c| (c.tag.clone(), guid_of(doc, c.key)))
+            .collect();
         if olds.is_empty() {
             return Ok(());
         }
@@ -472,7 +522,12 @@ impl OpenCADStudio {
         let views = self.live_views(session, Some(i)).map_err(|e| refuse(&e))?;
         for v in &views {
             let children = v.snap.schematic.components.iter().any(|c| {
-                c.role == Role::Child && !c.is_terminal() && olds.iter().any(|o| o.eq_ignore_ascii_case(&c.tag))
+                c.role == Role::Child
+                    && !c.is_terminal()
+                    && parents.iter().any(|(old, guid)| match v.links.get(&c.key) {
+                        Some(l) if !guid.is_empty() => l == guid,
+                        _ => !old.is_empty() && old.eq_ignore_ascii_case(&c.tag),
+                    })
             });
             if children && v.tab.is_some_and(|j| self.tabs[j].edit_lock_conflict) {
                 return Err(refuse(&crate::tf!("drawing {} is read-only", v.sheet.number)));
@@ -608,7 +663,8 @@ impl OpenCADStudio {
     /// AEAUDIT numa folha de projeto (F2-07): o pai de um filho pode estar em
     /// outra folha. NO_PARENT fica só para o filho órfão, sem pai em nenhuma
     /// folha (o que tem vínculo de GUID é reparado por AELIVEUPDATE e
-    /// AEPROJUPDATE).
+    /// AEPROJUPDATE). F2-10: NO_CHILD só sem filho em nenhuma folha, e
+    /// DUP_TAG também para a tag de pai repetida em outra folha.
     pub(in crate::app::electrical) fn project_orphans(
         &mut self,
         i: usize,
@@ -641,6 +697,50 @@ impl OpenCADStudio {
                     .and_then(|k| local.components.iter().find(|c| c.key == k))
                     .is_some_and(|c| !c.tag.is_empty() && parents.contains(&c.tag.to_ascii_uppercase()))
         });
+        // F2-10: NO_CHILD só para o pai sem filho em nenhuma folha: um filho
+        // de outra folha com a mesma tag (e sem vínculo com outro pai) conta,
+        // como a XREFNO do próprio pai já mostra.
+        let doc = &self.tabs[i].scene.session.document;
+        let has_child = |c: &ocs_electrical::model::Component| {
+            let guid = guid_of(doc, c.key);
+            views.iter().any(|v| {
+                v.snap.schematic.components.iter().any(|k| {
+                    k.role == Role::Child
+                        && k.tag.eq_ignore_ascii_case(&c.tag)
+                        && v.links.get(&k.key).is_none_or(|l| guid.is_empty() || *l == guid)
+                })
+            })
+        };
+        issues.retain(|x| {
+            x.code != "NO_CHILD"
+                || !x
+                    .key
+                    .and_then(|k| local.components.iter().find(|c| c.key == k))
+                    .is_some_and(|c| !c.tag.is_empty() && has_child(c))
+        });
+        // F2-10: como no ACADE, a tag de pai é única no projeto. Um pai com a
+        // mesma tag de um pai de outra folha (dados de antes da correção) é
+        // apontado; o AERETAG resolve com o sufixo.
+        for c in local
+            .components
+            .iter()
+            .filter(|c| c.role == Role::Parent && !c.is_terminal() && !c.tag.is_empty())
+        {
+            let sheets: Vec<&str> = views
+                .iter()
+                .filter(|v| {
+                    v.snap
+                        .schematic
+                        .components
+                        .iter()
+                        .any(|p| p.role == Role::Parent && !p.is_terminal() && p.tag.eq_ignore_ascii_case(&c.tag))
+                })
+                .map(|v| v.sheet.number.as_str())
+                .collect();
+            if !sheets.is_empty() {
+                issues.push(ocs_electrical::audit::project_duplicate(c, &sheets));
+            }
+        }
     }
 
     /// F2-07: UNDO e REDO de uma troca de tag passam pela mesma verificação
@@ -1112,9 +1212,16 @@ impl OpenCADStudio {
             }
         }
         let s = &v.snap.schematic;
-        // Os pais de `tag` em todas as folhas: (GUID do pai, contato, texto).
-        let parents_of = |tag: &str, role: Role| {
+        // F2-10: o GUID de um pai desta folha.
+        let own_guid = |key: u64| v.guids.iter().find(|(_, k)| **k == key).map(|(g, _)| g.clone());
+        // Os pais (ou filhos) de `tag` em todas as folhas: (GUID do pai,
+        // contato, texto). F2-10: com tag repetida entre folhas (projeto
+        // antigo), o vínculo PARENT do filho decide o par: o filho só fica
+        // com o pai do seu vínculo, e o pai só lista os filhos ligados a ele
+        // (ou sem vínculo). `key` é o componente de `v` em questão.
+        let parents_of = |tag: &str, role: Role, key: u64| {
             let mut found = vec![];
+            let mine = if role == Role::Child { v.links.get(&key).cloned() } else { own_guid(key) };
             for other in views {
                 let peer = &other.snap.schematic;
                 for p in peer
@@ -1122,10 +1229,24 @@ impl OpenCADStudio {
                     .iter()
                     .filter(|p| !p.is_terminal() && p.role != role && p.tag.eq_ignore_ascii_case(tag))
                 {
+                    let guid = other.guids.iter().find(|(_, k)| **k == p.key).map(|(g, _)| g.clone());
+                    if role == Role::Parent {
+                        if let (Some(link), Some(me)) = (other.links.get(&p.key), &mine) {
+                            if link != me {
+                                continue;
+                            }
+                        }
+                    }
                     let reference = peer.component_ref(p).map(|r| peer.settings.grid.text(r));
                     let text = peer.settings.xref_text(&p.tag, reference.as_deref().unwrap_or("?"), &other.sheet.number);
-                    let guid = other.guids.iter().find(|(_, k)| **k == p.key).map(|(g, _)| g.clone());
                     found.push((guid, p.contact, text));
+                }
+            }
+            if role == Role::Child {
+                if let Some(link) = &mine {
+                    if found.iter().any(|(g, _, _)| g.as_ref() == Some(link)) {
+                        found.retain(|(g, _, _)| g.as_ref() == Some(link));
+                    }
                 }
             }
             found
@@ -1134,7 +1255,7 @@ impl OpenCADStudio {
             !c.is_terminal()
                 && (intent.tags.contains(&c.tag.to_ascii_uppercase()) || v.retagged.iter().any(|(k, _)| *k == c.key))
         }) {
-            let mut locations = parents_of(&c.tag, c.role);
+            let mut locations = parents_of(&c.tag, c.role, c.key);
             if c.role == Role::Child {
                 let entity = self.tabs[i].scene.session.document.get_entity(document::Handle::new(c.key)).cloned();
                 // F2-07: um filho cuja tag não tem pai em nenhuma folha, mas com
@@ -1149,7 +1270,7 @@ impl OpenCADStudio {
                     if let (Some(parent), Some(EntityType::Insert(ins))) = (linked, entity.as_ref()) {
                         let value = drawing::child_tag_value(ins, &parent.tag, s.settings.combined_iec);
                         self.live_attributes(i, c.key, &[("TAG2", value)]);
-                        locations = parents_of(&parent.tag, c.role);
+                        locations = parents_of(&parent.tag, c.role, c.key);
                     }
                 }
                 // O vínculo é gravado quando o filho tem um só pai no projeto.
