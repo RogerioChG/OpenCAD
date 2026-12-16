@@ -1347,3 +1347,133 @@ fn f2ad_attribute_edit_on_an_unnumbered_project_sheet_inserts_no_wire_number() {
     app.finish_all_pending_history();
     assert!(app.electrical_snapshot(b).wire_numbers.is_empty());
 }
+
+/// Edita a TAG2 do filho como o painel Propriedades (passo CAD genérico).
+fn type_child_tag(app: &mut OpenCADStudio, b: usize, value: &str) {
+    use ocs_electrical::symbols::Role::*;
+    let key = app.electrical_snapshot(b).schematic.components.iter().find(|c| c.role == Child).unwrap().key;
+    let mut ins = app.el_insert(b, key).unwrap();
+    assert!(drawing::set_attributes(&mut ins, &[("TAG2", value.to_string())]));
+    app.active_tab = b;
+    app.el_undo(b, "ATTEDIT");
+    app.el_update(b, EntityType::Insert(ins));
+    app.finish_all_pending_history();
+}
+
+fn child_link(app: &OpenCADStudio, b: usize) -> Option<String> {
+    use ocs_electrical::symbols::Role::*;
+    let key = app.electrical_snapshot(b).schematic.components.iter().find(|c| c.role == Child).unwrap().key;
+    drawing::parent_link(app.tabs[b].scene.session.document.get_entity(document::Handle::new(key)).unwrap())
+}
+
+fn no_parent_issues(app: &mut OpenCADStudio, i: usize) -> usize {
+    let snap = app.electrical_snapshot(i);
+    let mut issues = ocs_electrical::audit::run(&snap.schematic);
+    app.project_orphans(i, &snap, &mut issues);
+    issues.into_iter().filter(|x| x.code == "NO_PARENT").count()
+}
+
+/// F2-14: a TAG2 digitada para uma tag sem pai fica (Online e Offline), o
+/// vínculo PARENT sai, o filho fica sem XREF e o AEAUDIT aponta NO_PARENT;
+/// o AELIVEUPDATE não volta a tag. UNDO/REDO sem mensagem de erro. Para a
+/// tag de um pai existente, o filho é reassociado a ele.
+#[test]
+fn f2ad_typed_child_tag_without_parent_stays_and_unlinks() {
+    use ocs_electrical::symbols::Role::*;
+    for live in ["ONLINE", "OFFLINE"] {
+        let (_dir, mut app) = fixture(2);
+        let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+        next.defaults.insert("OCS_LIVE".into(), live.into());
+        publish(&mut app, next);
+        let a = open(&mut app, 0);
+        let b = open(&mut app, 1);
+        revise(&mut app, a, 300);
+        let tag = component_attr(&app, a, Parent, "TAG1");
+        if live == "OFFLINE" {
+            app.electrical(b, Request::UpdateLive);
+            app.finish_all_pending_history();
+        }
+        assert_eq!(component_attr(&app, b, Child, "TAG2"), tag, "{live}");
+        assert!(child_link(&app, b).is_some(), "{live}: o filho tem vínculo");
+        type_child_tag(&mut app, b, "K9");
+        assert_eq!(component_attr(&app, b, Child, "TAG2"), "K9", "{live}: o valor digitado fica");
+        assert_eq!(child_link(&app, b), None, "{live}: o vínculo sai no mesmo passo");
+        app.active_tab = b;
+        app.electrical(b, Request::UpdateLive);
+        app.finish_all_pending_history();
+        assert_eq!(component_attr(&app, b, Child, "TAG2"), "K9", "{live}: AELIVEUPDATE não desfaz");
+        assert_eq!(component_attr(&app, b, Child, "XREF"), "", "{live}: sem XREF");
+        if live == "OFFLINE" {
+            // Offline, a folha do pai espera o próprio AELIVEUPDATE.
+            app.active_tab = a;
+            app.electrical(a, Request::UpdateLive);
+            app.finish_all_pending_history();
+            assert_eq!(component_attr(&app, b, Child, "TAG2"), "K9", "{live}");
+        }
+        assert!(!component_attr(&app, a, Parent, "XREFNO").contains("2-"), "{live}: o pai perde o filho");
+        assert_eq!(no_parent_issues(&mut app, b), 1, "{live}: NO_PARENT");
+        // Para a tag de um pai existente, o filho volta a ele (e ao vínculo).
+        type_child_tag(&mut app, b, &tag);
+        if live == "OFFLINE" {
+            app.electrical(b, Request::UpdateLive);
+            app.finish_all_pending_history();
+        }
+        assert_eq!(component_attr(&app, b, Child, "XREF"), "1-300", "{live}");
+        assert!(child_link(&app, b).is_some(), "{live}: vínculo com o pai da tag digitada");
+        assert_eq!(no_parent_issues(&mut app, b), 0, "{live}");
+    }
+}
+
+/// F2-14: o REDO da edição explícita da TAG2 (Online) é aplicado sem a
+/// mensagem "Um desenho relacionado mudou".
+#[test]
+fn f2ad_redo_of_typed_child_tag_applies_without_error() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    revise(&mut app, a, 300);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    type_child_tag(&mut app, b, "K9");
+    let xrefno = component_attr(&app, a, Parent, "XREFNO");
+    app.active_tab = b;
+    let start = app.command_line.history.len();
+    app.undo_steps(1);
+    app.finish_all_pending_history();
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    assert!(child_link(&app, b).is_some());
+    assert!(component_attr(&app, a, Parent, "XREFNO").contains("2-"), "o UNDO devolve o filho ao pai");
+    app.active_tab = b;
+    app.redo_steps(1);
+    app.finish_all_pending_history();
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), "K9");
+    assert_eq!(child_link(&app, b), None);
+    assert_eq!(component_attr(&app, a, Parent, "XREFNO"), xrefno);
+    let lines: Vec<_> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(!lines.iter().any(|l| l.contains("related drawing")), "{lines:?}");
+}
+
+/// F2-14: se a folha relacionada recebeu outra edição, o UNDO na origem é
+/// aplicado, a edição independente fica, e a orientação de executar
+/// AELIVEUPDATE sai como aviso, não como erro.
+#[test]
+fn f2ad_replay_over_independent_edit_is_guidance_not_error() {
+    let (_dir, mut app) = fixture(2);
+    let a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    move_parent(&mut app, a);
+    app.active_tab = b;
+    for line in ["LINE", "300,300", "320,320", ""] {
+        let _ = app.update(Message::CommandInput(line.into()));
+        let _ = app.update(Message::CommandLine(CommandLineMsg::Submit));
+    }
+    app.finish_all_pending_history();
+    app.command_line.last_error = None;
+    let start = app.command_line.history.len();
+    app.active_tab = a;
+    app.undo_steps(1);
+    let lines: Vec<_> = app.command_line.history[start..].iter().map(|e| e.text.clone()).collect();
+    assert!(lines.iter().any(|l| l.contains("related drawing has changed")), "{lines:?}");
+    assert!(app.command_line.last_error.is_none(), "{:?}", app.command_line.last_error);
+    assert_eq!(app.tabs[b].history.last_undo().unwrap().label(), "LINE");
+}

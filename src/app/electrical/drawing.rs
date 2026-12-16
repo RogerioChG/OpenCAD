@@ -165,6 +165,35 @@ pub(super) fn set_parent_link(e: &mut EntityType, guid: &str) -> bool {
     true
 }
 
+/// Retira do filho o vínculo com o pai (F2-14: TAG2 editada pelo usuário);
+/// devolve se havia vínculo.
+pub(super) fn clear_parent_link(e: &mut EntityType) -> bool {
+    let Some(mut record) = record_of(e) else {
+        return false;
+    };
+    if record.get(PARENT_LINK).is_none_or(str::is_empty) {
+        return false;
+    }
+    record.remove(PARENT_LINK);
+    set_record(e, &record);
+    true
+}
+
+/// A TAG2 de um bloco mudou entre `before` e `now` (sem diferença de
+/// maiúsculas nem de espaços nas pontas).
+pub(super) fn child_tag_changed(before: &EntityType, now: &EntityType) -> bool {
+    let tag2 = |e: &EntityType| match e {
+        EntityType::Insert(ins) => ins
+            .attributes
+            .iter()
+            .find(|a| a.tag.eq_ignore_ascii_case("TAG2"))
+            .map(|a| a.value.trim().to_ascii_uppercase()),
+        _ => None,
+    };
+    let (a, b) = (tag2(before), tag2(now));
+    a.is_some() && b.is_some() && a != b
+}
+
 /// O valor de TAG2 de um filho que passa a seguir `tag`: mantém a forma que
 /// o filho já guardava (designação completa ou só o produto, na IEC combinada).
 pub(super) fn child_tag_value(ins: &Insert, tag: &str, combined_iec: bool) -> String {

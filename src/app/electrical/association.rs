@@ -149,6 +149,33 @@ impl OpenCADStudio {
             let previous = drawing::previous(&self.tabs[i].scene.session.document, delta);
             self.el_request(i, |app| app.live_renames(i, previous));
         }
+        // F2-14: como no ACADE, a TAG2 digitada pelo usuário num filho fica:
+        // a edição explícita (Propriedades, ATTEDIT, AEEDITCOMPONENT) desfaz o
+        // vínculo com o pai antigo, no mesmo passo e em qualquer modo, para o
+        // reparo pelo vínculo nunca voltar a tag. Se a tag nova for de um pai
+        // existente, a associação abaixo grava o vínculo com ele.
+        if !label.starts_with("AE") || label == "AEEDITCOMPONENT" {
+            let unlinked: Vec<EntityType> = delta
+                .touched()
+                .filter_map(|k| {
+                    let now = self.tabs[i].scene.session.document.get_entity(k)?;
+                    let before = delta.before(k)?;
+                    (drawing::parent_link(now).is_some() && drawing::child_tag_changed(before, now)).then(|| {
+                        let mut e = now.clone();
+                        drawing::clear_parent_link(&mut e);
+                        e
+                    })
+                })
+                .collect();
+            if !unlinked.is_empty() {
+                self.el_request(i, |app| {
+                    for e in unlinked {
+                        app.el_undo(i, "AELIVEUPDATE");
+                        app.el_update(i, e);
+                    }
+                });
+            }
+        }
         if mode == LiveMode::Off || skipped {
             return;
         }
@@ -186,7 +213,7 @@ impl OpenCADStudio {
             self.el_say(crate::t!("Electrical updates pending. Run AELIVEUPDATE."));
             return;
         }
-        self.el_request(i, |app| app.reconcile_live(i, change));
+        self.el_request(i, |app| app.reconcile_live(i, change, false));
     }
 
     pub(super) fn apply_live_pending(&mut self, i: usize) {
@@ -215,7 +242,7 @@ impl OpenCADStudio {
             .take()
             .filter(|c| c.generation == generation)
         {
-            self.reconcile_live(i, *changes);
+            self.reconcile_live(i, *changes, true);
         } else {
             // Reconciliação explícita após reabrir um desenho avulso.
             let previous = drawing::read(&self.tabs[i].scene.session.document);
@@ -235,6 +262,7 @@ impl OpenCADStudio {
                     generic: true,
                     generation,
                 },
+                true,
             );
         }
         #[cfg(feature = "electrical-project")]
@@ -242,7 +270,9 @@ impl OpenCADStudio {
         self.el_say(crate::t!("Electrical updates applied."));
     }
 
-    fn reconcile_live(&mut self, i: usize, mut changes: Changes) {
+    /// `repair`: pedido explícito do AELIVEUPDATE, o único (com o
+    /// AEPROJUPDATE) que refaz um par quebrado pelo vínculo de GUID (F2-14).
+    fn reconcile_live(&mut self, i: usize, mut changes: Changes, repair: bool) {
         let mut now = self.electrical_snapshot(i);
         #[cfg(feature = "electrical-project")]
         {
@@ -326,6 +356,7 @@ impl OpenCADStudio {
                     &changes.previous,
                     &affected,
                     has_signals && (wires || settings_changed),
+                    repair,
                 );
             }
             return;

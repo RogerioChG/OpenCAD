@@ -46,6 +46,10 @@ struct Intent {
     /// (F2-06: propriedades da folha ou do projeto com a folha fechada).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     settings: BTreeMap<String, String>,
+    /// F2-14: pedido explícito do AELIVEUPDATE. Só ele refaz um par quebrado
+    /// pelo vínculo de GUID; a edição ao vivo nunca desfaz a TAG2 digitada.
+    #[serde(skip)]
+    repair: bool,
 }
 
 /// Uma troca de tag de pai: a tag antiga (designação efetiva) e a
@@ -770,7 +774,7 @@ impl OpenCADStudio {
         }
         let (mut tags, mut numbers) = (HashSet::new(), HashSet::new());
         if let Some(peers) = self.live_peers(i, &mut tags, &mut numbers) {
-            self.live_project(i, peers, &old, &keys, false);
+            self.live_project(i, peers, &old, &keys, false, false);
         }
     }
 
@@ -781,11 +785,13 @@ impl OpenCADStudio {
         old: &drawing::Snapshot,
         keys: &HashSet<u64>,
         types: bool,
+        repair: bool,
     ) {
         let mut now = self.electrical_snapshot(i);
         self.apply_live_settings(i, &mut now.schematic);
         let mut intent = Intent {
             types,
+            repair,
             ..Default::default()
         };
         for snap in [old, &now] {
@@ -1022,7 +1028,10 @@ impl OpenCADStudio {
                 || tab.history.checkpoint.current_token() != expected
                 || !matches!(next.map(|s| s.label()), Some("AELIVEUPDATE" | "AESYNCWIRETYPE"))
             {
-                self.el_error(crate::t!("A related drawing has changed. Run AELIVEUPDATE."));
+                // F2-14: o passo da origem já foi aplicado e a edição
+                // independente do destino é preservada; é uma orientação, não
+                // um erro (que diria que nada foi feito).
+                self.el_say(crate::t!("A related drawing has changed. Run AELIVEUPDATE."));
                 continue;
             }
             self.active_tab = j;
@@ -1130,7 +1139,7 @@ impl OpenCADStudio {
                 let entity = self.tabs[i].scene.session.document.get_entity(document::Handle::new(c.key)).cloned();
                 // F2-07: um filho cuja tag não tem pai em nenhuma folha, mas com
                 // vínculo de GUID a um pai existente, volta a seguir esse pai.
-                if locations.is_empty() {
+                if locations.is_empty() && intent.repair {
                     let linked = entity.as_ref().and_then(drawing::parent_link).and_then(|guid| {
                         views.iter().find_map(|other| {
                             let key = *other.guids.get(&guid)?;
@@ -1356,9 +1365,10 @@ impl OpenCADStudio {
             let Some(source) = task.objects.get(1).cloned() else {
                 continue;
             };
-            let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) else {
+            let Ok(mut intent) = serde_json::from_str::<Intent>(&task.payload) else {
                 continue;
             };
+            intent.repair = manual.is_some();
             // A fila guarda o par (tag antiga, pai); a tag atual vem da origem.
             // O destino entra com a leitura atual, já com as tarefas anteriores.
             let fresh: Vec<Rc<View>> = views
