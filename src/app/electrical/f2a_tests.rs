@@ -46,10 +46,18 @@ fn wire(app: &mut OpenCADStudio, i: usize, a: P2, b: P2) -> u64 {
     key
 }
 
+/// AEWIRENO "somente novos": inicia a numeração da folha. F2-13: sem ele,
+/// a edição ao vivo não numera nenhuma rede.
+fn start_numbering(app: &mut OpenCADStudio, i: usize) {
+    app.electrical(i, Request::WireNumbers { all: false, fixed: false });
+    app.finish_all_pending_history();
+}
+
 #[test]
 fn f2a_move_stretch_copy_erase_undo_redo() {
     let (mut a, i) = setup(LiveMode::Online);
     let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
+    start_numbering(&mut a, i);
     let before = a.electrical_snapshot(i).wire_numbers[0].clone();
     select(&mut a, key);
     feed(&mut a, &["MOVE", "0,0", "0,10"]);
@@ -86,6 +94,7 @@ fn f2a_merge_split_tees_fixed_and_untouched() {
     wire(&mut a, i, p(0., 0.), p(40., 0.));
     wire(&mut a, i, p(20., 20.), p(40., 20.));
     wire(&mut a, i, p(0., 60.), p(40., 60.));
+    start_numbering(&mut a, i);
     let snap = a.electrical_snapshot(i);
     let untouched = snap.wire_numbers[2].clone();
     a.electrical(
@@ -118,6 +127,7 @@ fn f2a_merge_split_tees_fixed_and_untouched() {
 fn f2a_rotation_mirror_and_label_follow_the_wire() {
     let (mut a, i) = setup(LiveMode::Online);
     let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
+    start_numbering(&mut a, i);
     let labels = drawing::wire_label_entities(p(10., 0.), p(25., 8.), "WIRES", 2.5);
     a.el_add(i, labels);
     select(&mut a, key);
@@ -136,16 +146,21 @@ fn f2a_rotation_mirror_and_label_follow_the_wire() {
 fn f2a_online_offline_off() {
     for mode in [LiveMode::Online, LiveMode::Offline, LiveMode::Off] {
         let (mut a, i) = setup(mode);
+        // F2-13: a primeira rede só ganha número pelo AEWIRENO.
         wire(&mut a, i, p(0., 0.), p(40., 0.));
+        assert!(a.electrical_snapshot(i).wire_numbers.is_empty(), "{mode:?}");
+        start_numbering(&mut a, i);
+        assert_eq!(a.electrical_snapshot(i).wire_numbers.len(), 1);
+        wire(&mut a, i, p(0., 30.), p(40., 30.));
         assert_eq!(
             a.electrical_snapshot(i).wire_numbers.len(),
-            usize::from(mode == LiveMode::Online)
+            1 + usize::from(mode == LiveMode::Online)
         );
         assert_eq!(a.tabs[i].electrical.pending_live.is_some(), mode == LiveMode::Offline);
         feed(&mut a, &["AELIVEUPDATE"]);
         assert_eq!(
             a.electrical_snapshot(i).wire_numbers.len(),
-            usize::from(mode != LiveMode::Off)
+            1 + usize::from(mode != LiveMode::Off)
         );
         assert!(a.tabs[i].electrical.pending_live.is_none());
     }
@@ -286,13 +301,8 @@ fn measure_2000(numbered: bool, connected: bool) {
     );
     assert_eq!(
         a.electrical_snapshot(i).wire_numbers.len(),
-        if numbered {
-            2000
-        } else if connected {
-            2
-        } else {
-            1
-        }
+        // F2-13: sem números, a folha nunca teve a numeração iniciada.
+        if numbered { 2000 } else { 0 }
     );
 }
 
@@ -306,6 +316,7 @@ fn f2a_signal_source_type_and_number() {
     a.finish_all_pending_history();
     let key = wire(&mut a, i, p(0., 0.), p(40., 0.));
     wire(&mut a, i, p(0., 30.), p(40., 30.));
+    start_numbering(&mut a, i);
     for (kind, at, side) in [(Source, p(40., 0.), 4), (Destination, p(0., 30.), 1)] {
         a.signal(
             i,
@@ -349,6 +360,8 @@ fn f2a_unnumbered_layer_and_fixed_copy() {
     a.finish_all_pending_history();
     assert!(a.electrical_snapshot(i).wire_numbers.is_empty());
     wire(&mut a, i, p(40., 0.), p(50., 0.));
+    assert!(a.electrical_snapshot(i).wire_numbers.is_empty(), "F2-13: sem AEWIRENO");
+    start_numbering(&mut a, i);
     assert_eq!(a.electrical_snapshot(i).wire_numbers.len(), 1);
     a.electrical(
         i,
@@ -474,6 +487,7 @@ fn f2ad_number_survives_growth_shrink_merge_and_split() {
         a.finish_all_pending_history();
     };
     wire(&mut a, i, p(0., 0.), p(40., 0.));
+    start_numbering(&mut a, i);
     set(&mut a, 0, "4");
     let extra = wire(&mut a, i, p(40., 0.), p(50., 0.));
     assert_eq!(a.electrical_snapshot(i).wire_numbers[0].text, "4");
@@ -702,6 +716,7 @@ fn f2ad_offline_wire_move_updates_grid_once_and_preserves_fixed_number() {
     a.electrical(i, Request::Settings(settings.clone()));
     a.finish_all_pending_history();
     let key = wire(&mut a, i, p(5., -5.), p(25., -5.));
+    start_numbering(&mut a, i);
     settings.live_mode = LiveMode::Offline;
     a.electrical(i, Request::Settings(settings));
     a.finish_all_pending_history();
@@ -865,6 +880,7 @@ fn two_numbered(mode: LiveMode) -> (OpenCADStudio, usize) {
     a.finish_all_pending_history();
     wire(&mut a, i, p(0., 0.), p(40., 0.));
     wire(&mut a, i, p(0., 20.), p(40., 20.));
+    start_numbering(&mut a, i);
     set_number(&mut a, i, p(20., 0.), "8", false);
     set_number(&mut a, i, p(20., 20.), "7", false);
     assert_eq!(texts(&a, i), ["7", "8"]);
@@ -954,4 +970,52 @@ fn f2ad_aewireno_new_only_consolidates_a_network_with_two_numbers() {
     assert_eq!(texts(&a, i), ["7", "8"]);
     let _ = a.update(Message::History(HistoryMsg::Redo));
     assert_eq!(texts(&a, i), ["7"]);
+}
+
+/// Edita um atributo do componente como o painel Propriedades (passo CAD
+/// genérico, não AE).
+fn edit_attribute(a: &mut OpenCADStudio, i: usize, key: u64, name: &str, value: &str) {
+    let mut ins = a.el_insert(i, key).unwrap();
+    assert!(drawing::set_attributes(&mut ins, &[(name, value.to_string())]));
+    a.el_undo(i, "ATTEDIT");
+    a.el_update(i, EntityType::Insert(ins));
+    a.finish_all_pending_history();
+}
+
+/// F2-13: escada com uma bobina num degrau, sem números. O AELIVEUPDATE e a
+/// edição de um atributo não numeram nada (os pontos T podem entrar); depois
+/// do AEWIRENO a numeração ao vivo mantém e ajusta as redes numeradas.
+#[test]
+fn f2ad_live_update_never_numbers_a_sheet_that_was_never_numbered() {
+    let (mut a, i) = setup(LiveMode::Online);
+    a.electrical(
+        i,
+        Request::InsertLadder(el::ladder::Ladder {
+            origin: p(0., 0.),
+            width: 200.,
+            spacing: 20.,
+            rungs: 4,
+            first_ref: 1,
+            increment: 1,
+            show_refs: true,
+            draw_rungs: true,
+            phases: 1,
+        }),
+    );
+    a.electrical(
+        i,
+        Request::InsertComponent { symbol: "HCR1".into(), at: p(60., -20.), values: vec![("TAG1".into(), "K1".into())] },
+    );
+    a.finish_all_pending_history();
+    assert!(a.electrical_snapshot(i).wire_numbers.is_empty());
+    feed(&mut a, &["AELIVEUPDATE"]);
+    assert!(a.electrical_snapshot(i).wire_numbers.is_empty(), "AELIVEUPDATE não numera");
+    let key = a.electrical_snapshot(i).schematic.components[0].key;
+    edit_attribute(&mut a, i, key, "DESC1", "Bomba");
+    assert!(a.electrical_snapshot(i).wire_numbers.is_empty(), "a edição de atributo não numera");
+    start_numbering(&mut a, i);
+    let numbered = a.electrical_snapshot(i).wire_numbers.len();
+    assert!(numbered > 0);
+    feed(&mut a, &["AELIVEUPDATE"]);
+    assert_eq!(a.electrical_snapshot(i).wire_numbers.len(), numbered, "a folha numerada continua");
 }

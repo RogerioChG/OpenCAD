@@ -291,7 +291,11 @@ impl OpenCADStudio {
             expand(old, &old_nets, &mut affected);
             expand(&now.schematic, &nets, &mut affected);
             // Os comandos de inserção AE mantêm a escolha de iniciar a numeração com AEWIRENO.
-            if changes.generic || (signals_changed && !changes.previous.wire_numbers.is_empty()) {
+            // F2-13: a edição genérica e o AELIVEUPDATE também: numa folha sem
+            // nenhum número de fio (a numeração nunca foi iniciada), nenhuma
+            // rede ganha número; os pontos T continuam abaixo.
+            let started = !changes.previous.wire_numbers.is_empty() || !now.wire_numbers.is_empty();
+            if started && (changes.generic || signals_changed) {
                 self.live_numbers(i, &mut now, &changes.previous, &nets, &old_nets, &affected, numbers);
             } else if wires {
                 // F2-09: um comando AE que une duas redes numeradas não numera

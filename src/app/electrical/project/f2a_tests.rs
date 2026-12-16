@@ -1325,3 +1325,25 @@ fn f2ad_sheet_properties_command_uses_the_active_drawing() {
     drive(&mut app, task);
     assert_eq!(form_value(&app, "number"), "1");
 }
+
+/// F2-13 em projeto: editar um atributo do contato numa folha que nunca foi
+/// numerada (nem por AELIVEUPDATE) não insere números de fio.
+#[test]
+fn f2ad_attribute_edit_on_an_unnumbered_project_sheet_inserts_no_wire_number() {
+    use ocs_electrical::symbols::Role::*;
+    let (_dir, mut app) = fixture(2);
+    let _a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    assert!(app.electrical_snapshot(b).wire_numbers.is_empty());
+    let key = app.electrical_snapshot(b).schematic.components.iter().find(|c| c.role == Child).unwrap().key;
+    let mut ins = app.el_insert(b, key).unwrap();
+    assert!(drawing::set_attributes(&mut ins, &[("DESC1", "Bomba".to_string())]));
+    app.active_tab = b;
+    app.el_undo(b, "ATTEDIT");
+    app.el_update(b, EntityType::Insert(ins));
+    app.finish_all_pending_history();
+    assert!(app.electrical_snapshot(b).wire_numbers.is_empty());
+    app.electrical(b, Request::UpdateLive);
+    app.finish_all_pending_history();
+    assert!(app.electrical_snapshot(b).wire_numbers.is_empty());
+}
