@@ -1292,3 +1292,36 @@ fn f2ad_stale_sheet_properties_task_rereads_the_current_manifest() {
     save(&mut app);
     assert_eq!(pending_live_for(&app, 0), 0);
 }
+
+fn form_value(app: &OpenCADStudio, key: &str) -> String {
+    let form = app.palettes.electrical.project.state.form.as_ref().unwrap();
+    form.fields.iter().find(|f| f.key == key).unwrap().value.clone()
+}
+
+/// Nota nova da 2ª ressimulação: AESHEETPROPERTIES pela linha de comando age
+/// sobre o desenho ativo (folha 2), não sobre a folha selecionada no
+/// gerenciador (folha 1); o botão do painel continua com a selecionada.
+#[test]
+fn f2ad_sheet_properties_command_uses_the_active_drawing() {
+    let (_dir, mut app) = fixture(2);
+    let _a = open(&mut app, 0);
+    let b = open(&mut app, 1);
+    let first = app.palettes.electrical.project.session.as_ref().unwrap().manifest.sheets[0].id.to_string();
+    app.palettes.electrical.project.state.selected = Some(first);
+    app.active_tab = b;
+    let task = app.dispatch_command("AESHEETPROPERTIES");
+    drive(&mut app, task);
+    assert_eq!(form_value(&app, "number"), "2", "o desenho ativo");
+    let first = app.palettes.electrical.project.session.as_ref().unwrap().manifest.sheets[0].id.to_string();
+    app.palettes.electrical.project.state.selected = Some(first);
+    let epoch = app.palettes.electrical.project.epoch;
+    let task = app.on_electrical_project(ProjectMsg::Command { epoch, name: "AESHEETPROPERTIES".into() });
+    drive(&mut app, task);
+    assert_eq!(form_value(&app, "number"), "1", "pelo gerenciador, a folha selecionada");
+    // Um desenho fora do projeto: vale a folha selecionada.
+    app.push_test_document();
+    app.active_tab = app.tabs.len() - 1;
+    let task = app.dispatch_command("AESHEETPROPERTIES");
+    drive(&mut app, task);
+    assert_eq!(form_value(&app, "number"), "1");
+}

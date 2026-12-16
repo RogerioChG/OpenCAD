@@ -422,6 +422,12 @@ impl OpenCADStudio {
 
 fn start(app:&mut OpenCADStudio,text:&str,_i:usize)->Option<Task<Message>>{
  let (name,args)=text.trim().split_once(char::is_whitespace).unwrap_or((text.trim(),""));
- Some(app.project_command(&name.to_ascii_uppercase(),args.trim()))
+ let name=name.to_ascii_uppercase();
+ // Como no ACADE, AESHEETPROPERTIES pela linha de comando ou pela faixa age
+ // sobre o desenho ativo quando ele é uma folha do projeto. A folha
+ // selecionada no gerenciador vale só pelo botão do próprio painel
+ // (ProjectMsg::Command), que equivale ao menu de contexto do gerenciador.
+ if name=="AESHEETPROPERTIES"{if let Some(task)=app.project_drawing_properties(app.active_tab){return Some(task);}}
+ Some(app.project_command(&name,args.trim()))
 }
 inventory::submit!(crate::app::commands::AppCommandStart::new(&["AEPROJECT","AENEWPROJECT","AEOPENPROJECT","AECLOSEPROJECT","AEPROJECTPROPERTIES","AEADDDRAWINGS","AEADDCURRENT","AENEWSHEET","AESHEETPROPERTIES","AEMOVESHEETUP","AEMOVESHEETDOWN","AEREMOVESHEET","AEPREV","AENEXT","AESAVEPROJECT","AEREBUILDINDEX","AEPROJUPDATE","AEUTILITIES","AESETUPTITLEBLOCK","AEUPDATETITLEBLOCK","AECOPYPROJECT","AEZIPPROJECT","AEDELETEPROJECT","AEIMPORTPROJECT","AEIMPORTWDP","AEEXPORTWDP","AESURF","AESURFCONT","AEPLANFUNCTION","AEPLACEFUNCTION","AEUNPLACEFUNCTION","AEPROJECTUNDO","AEPROJECTREDO"],start));
