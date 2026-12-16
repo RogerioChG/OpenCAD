@@ -232,10 +232,23 @@ fn pending_settings(session: &Session, sheet: &project::Sheet) -> BTreeMap<Strin
         t.kind == LIVE && t.state == db::TaskState::Pending && t.objects.first() == Some(&sheet.id)
     }) {
         if let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) {
-            out.extend(intent.settings);
+            out.extend(current_settings(session, sheet, &intent.settings));
         }
     }
     out
+}
+
+/// F2-11: a tarefa guarda só QUAIS chaves mudaram; o valor vem do manifesto
+/// atual da folha. Uma mudança posterior (AEXYGRID, outro AESHEETPROPERTIES,
+/// outra sessão) nunca é desfeita pelo valor antigo guardado na fila. Uma
+/// chave que o manifesto não define mais não é aplicada.
+fn current_settings(
+    session: &Session,
+    sheet: &project::Sheet,
+    queued: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let now = session.manifest.effective(sheet);
+    queued.keys().filter_map(|k| Some((k.clone(), now.get(k)?.clone()))).collect()
 }
 
 #[cfg(test)]
@@ -1326,9 +1339,14 @@ impl OpenCADStudio {
         for (i, task) in tasks {
             // F2-06: as propriedades da folha ou do projeto que chegaram com a
             // folha fechada vão para o WD_M dela, como as propriedades do desenho.
+            // F2-11: com os valores atuais do manifesto, não os da fila.
             if let Ok(intent) = serde_json::from_str::<Intent>(&task.payload) {
-                if !intent.settings.is_empty() {
-                    self.write_settings(i, &intent.settings);
+                let values = self
+                    .live_project_sheet(i)
+                    .map(|(session, sheet)| current_settings(session, sheet, &intent.settings))
+                    .unwrap_or_default();
+                if !values.is_empty() {
+                    self.write_settings(i, &values);
                 }
             }
             let Some((session, sheet)) = self.live_project_sheet(i) else {
@@ -1370,6 +1388,10 @@ impl OpenCADStudio {
     }
 
     /// Só o salvamento confirmado pode encerrar a tarefa do rascunho aplicado.
+    /// F2-11: o rascunho salvo contém a aplicação enquanto o passo dela não
+    /// foi desfeito; edições posteriores (AEXYGRID etc.) não impedem a
+    /// conclusão, senão a tarefa ficaria pendente para sempre e seria
+    /// reaplicada a cada nova abertura da folha.
     pub(super) fn applied_live_tasks(&self, session: &Session) -> Vec<db::LogicalOp> {
         session
             .tasks
@@ -1380,7 +1402,7 @@ impl OpenCADStudio {
                 if task.state != db::TaskState::Pending
                     || id != tab.id
                     || generation != tab.document_generation
-                    || token != tab.history.checkpoint.current_token()
+                    || !tab.history.checkpoint.on_undo_path(token)
                 {
                     return None;
                 }

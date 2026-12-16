@@ -1219,3 +1219,76 @@ fn f2ad_divergent_xy_drawing_with_ladder_manifest_uses_the_drawing_grid() {
     assert_eq!(component_attr(&app, b, Child, "XREF"), format!("1-{reference}"), "XREF pela grade do desenho");
     assert_eq!(sheet_override(&app, 0, "OCS_REFMODE").as_deref(), Some("XY"));
 }
+
+// ── Correções da 2ª ressimulação (F2-10 a F2-14) ───────────────────────────
+
+fn pending_live(app: &OpenCADStudio) -> usize {
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    session.tasks.iter().filter(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending).count()
+}
+
+/// Tarefas pendentes cujo destino é a folha `n`.
+fn pending_live_for(app: &OpenCADStudio, n: usize) -> usize {
+    let session = app.palettes.electrical.project.session.as_ref().unwrap();
+    let id = &session.manifest.sheets[n].id;
+    session
+        .tasks
+        .iter()
+        .filter(|t| t.kind == "electrical_live" && t.state == db::TaskState::Pending && t.objects.first() == Some(id))
+        .count()
+}
+
+/// F2-11: a sequência do relatório. Override mudado com a folha fechada →
+/// abrir (aplica) → salvar (conclui) → AEXYGRID → salvar → fechar → reabrir:
+/// nada volta e nenhuma tarefa fica pendente.
+#[test]
+fn f2ad_closed_sheet_properties_task_completes_and_never_reapplies_old_settings() {
+    use ocs_electrical::{reference::Mode, symbols::Role::*};
+    let (_dir, mut app) = fixture(2);
+    let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+    next.sheets[0].overrides.insert("OCS_REFMODE".into(), "X".into());
+    next.sheets[0].overrides.insert("CHAR_H".into(), "C".into());
+    publish(&mut app, next);
+    assert_eq!(pending_live(&app), 1, "a folha fechada recebe pela fila");
+    let a = open(&mut app, 0);
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::X, "aplicada ao abrir");
+    save(&mut app);
+    assert_eq!(pending_live_for(&app, 0), 0, "o AESAVEPROJECT conclui a tarefa aplicada");
+    xy_grid(&mut app, a, 40.);
+    let tag = component_attr(&app, a, Parent, "TAG1");
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::XY);
+    save(&mut app);
+    assert_eq!(pending_live_for(&app, 0), 0);
+    let a = reopen(&mut app, 0, a);
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::XY, "reabrir não desfaz o AEXYGRID");
+    assert_eq!(component_attr(&app, a, Parent, "TAG1"), tag);
+    assert_eq!(sheet_override(&app, 0, "OCS_REFMODE").as_deref(), Some("XY"));
+    assert_eq!(pending_live_for(&app, 0), 0);
+    let b = open(&mut app, 1);
+    assert_eq!(component_attr(&app, b, Child, "TAG2"), tag);
+    save(&mut app);
+    assert_eq!(pending_live(&app), 0, "nenhuma tarefa pendente no fim");
+}
+
+/// F2-11: uma tarefa antiga (ainda pendente) que encontra o manifesto já
+/// mudado depois dela não reaplica o valor antigo: relê o manifesto.
+#[test]
+fn f2ad_stale_sheet_properties_task_rereads_the_current_manifest() {
+    use ocs_electrical::reference::Mode;
+    let (_dir, mut app) = fixture(2);
+    let mut next = app.palettes.electrical.project.session.as_ref().unwrap().manifest.clone();
+    next.sheets[0].overrides.insert("OCS_REFMODE".into(), "X".into());
+    next.sheets[0].overrides.insert("CHAR_H".into(), "C".into());
+    publish(&mut app, next);
+    // Mudança posterior direto no manifesto (outra sessão), sem nova tarefa.
+    {
+        let session = app.palettes.electrical.project.session.as_mut().unwrap();
+        let mut next = session.manifest.clone();
+        next.sheets[0].overrides.insert("OCS_REFMODE".into(), "L".into());
+        run(session.save_manifest(next)).unwrap();
+    }
+    let a = open(&mut app, 0);
+    assert_eq!(app.electrical_snapshot(a).schematic.settings.grid.mode, Mode::Ladder, "vale o manifesto atual");
+    save(&mut app);
+    assert_eq!(pending_live_for(&app, 0), 0);
+}

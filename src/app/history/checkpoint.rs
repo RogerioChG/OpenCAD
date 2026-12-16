@@ -90,6 +90,15 @@ impl Checkpoint {
         self.current
     }
 
+    /// O conteúdo `token` está no caminho de desfazer do estado atual: é o
+    /// atual ou um estado anterior que o UNDO alcança. Um passo desfeito
+    /// (só no REDO) não conta.
+    pub(in crate::app) fn on_undo_path(&self, token: u64) -> bool {
+        token == self.current
+            || self.undo.first().is_some_and(|t| t.before == token)
+            || self.undo.iter().any(|t| t.after == token)
+    }
+
     pub(in crate::app) fn continue_at(&mut self, state: u64, invalidate_history: bool) {
         self.initialized = true;
         self.current = state;
