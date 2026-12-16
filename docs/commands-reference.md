@@ -392,7 +392,7 @@ Use `AEPROJECT` para o Gerenciador. Com sessão de projeto ativa, `AEXREF` e `AE
 | `AEREMOVESHEET` | — | Remove a folha selecionada da lista do projeto, preservando seu arquivo. |
 | `AESAVEPROJECT` | — | Salva alterações de desenhos abertos do projeto e atualiza o índice. |
 | `AESETUPTITLEBLOCK` | — | Grava o mapeamento de atributos do carimbo no projeto. |
-| `AESHEETPROPERTIES` | — | Edita metadados e substituições de uma folha selecionada do projeto. |
+| `AESHEETPROPERTIES` | — | Edita metadados e substituições da folha do projeto (o desenho ativo ou a folha selecionada no gerenciador). |
 | `AESURF` | — | Abre a busca Surfer por tag ou código de sinal. |
 | `AESURFCONT` | — | Avança de forma cíclica pelos resultados da consulta Surfer da sessão. |
 | `AEUNPLACEFUNCTION` | — | Solicita retirar a representação da função selecionada sem perder seus dados lógicos. |

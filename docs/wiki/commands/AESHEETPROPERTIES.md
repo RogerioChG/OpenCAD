@@ -1,5 +1,5 @@
 ---
-summary: Edita metadados e substituições de uma folha selecionada do projeto.
+summary: Edita metadados e substituições da folha do projeto (o desenho ativo ou a folha selecionada no gerenciador).
 related: AEPROJECTPROPERTIES, AEPROPERTIES, AEPROJECT
 ---
 
@@ -7,7 +7,7 @@ related: AEPROJECTPROPERTIES, AEPROPERTIES, AEPROJECT
 
 ## Uso
 
-Selecione uma folha no Gerenciador e execute AESHEETPROPERTIES; edite e aplique.
+Com uma folha do projeto ativa, execute AESHEETPROPERTIES pela linha de comando ou pela faixa: o formulário abre para o **desenho ativo**. Pelo botão **Propriedades da folha** do Gerenciador, o formulário abre para a folha selecionada no painel. Se o desenho ativo não for uma folha do projeto, o comando usa a folha selecionada no Gerenciador. Edite e aplique.
 
 ## Parâmetros
 
@@ -22,11 +22,10 @@ Selecione uma folha no Gerenciador e execute AESHEETPROPERTIES; edite e aplique.
 
 ## Resultado
 
-Grava os metadados e as substituições da folha no manifesto.
+Grava os metadados e as substituições da folha no manifesto e mantém o bloco WD_M do desenho coerente: com a folha aberta, no mesmo passo de histórico; com a folha fechada, por uma tarefa da fila aplicada ao abrir e concluída ao salvar o projeto. Se a mudança trocar o modo de referência, as tags variáveis dos pais e os filhos associados em outras folhas acompanham.
 
 ## Limites
 
 - Valor de substituição vazio usa o padrão do projeto; número e caminho da folha devem permanecer válidos e únicos.
 - A rota não renomeia fisicamente o arquivo de desenho ao editar número/descrição.
-- Salvar os metadados não equivale a atualizar automaticamente todas as entidades do desenho.
 - AEPROPERTIES edita os valores WD_M do documento da aba e possui escopo diferente.
