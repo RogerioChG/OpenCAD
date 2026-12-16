@@ -1856,6 +1856,8 @@ impl OpenCADStudio {
             .tool_focus
             .and_then(dialog_help_topic)
             .map(str::to_string)
+            // A form open in the electrical project manager panel.
+            .or_else(|| self.palettes.electrical.project.state.form.as_ref().map(|f| f.command.clone()))
     }
 }
 

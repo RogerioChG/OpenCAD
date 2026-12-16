@@ -607,4 +607,35 @@ mod tests {
         assert_eq!((back.x, back.y, back.w, back.h), (496.0, 307.0, 669.0, 381.0));
         assert_eq!(app.windows.focused_window, Some(id), "o foco volta ao formulário");
     }
+
+    /// F2-12: F1 num formulário do painel Gerenciador de projetos elétricos
+    /// (sem comando ativo nem janela própria) abre o artigo do comando do
+    /// formulário, não o índice.
+    #[test]
+    fn f2ad_f1_in_a_project_manager_form_opens_its_command() {
+        for name in [
+            "AEPROJECTPROPERTIES",
+            "AESHEETPROPERTIES",
+            "AENEWSHEET",
+            "AENEWPROJECT",
+            "AECOPYPROJECT",
+            "AEPROJUPDATE",
+            "AEIMPORTWDP",
+            "AEPLACEFUNCTION",
+            "AESURF",
+        ] {
+            let mut app = OpenCADStudio::new_for_test();
+            app.palettes.electrical.project.state.form = Some(crate::ui::window::electrical_project::Form {
+                command: name.into(),
+                title: name.into(),
+                fields: vec![],
+                tabs: vec![],
+                page: 0,
+            });
+            assert!(app.tabs[app.active_tab].active_cmd.is_none());
+            let _ = app.update(Message::Shortcut(ShortcutMsg::Pressed("F1".into())));
+            let help = app.local_help.as_ref().expect(name);
+            assert_eq!(help.page.map(|p| p.name), Some(name), "{name}");
+        }
+    }
 }
